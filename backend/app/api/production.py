@@ -19,6 +19,7 @@ from app.models.production import (
     ProductionTask,
     ProductionTaskLine,
     ProductionTaskLineAssignment,
+    ProductionTaskLineSource,
     ProductionTaskLineReport,
     ProductModel,
     ProductModelPart,
@@ -2267,6 +2268,7 @@ def create_task_line_report(
     (раздел про отключение распределения по дням): там распределений и не
     предполагается, отчёт принимается без assignment_id."""
     _check_report_sanity(db, line_id, [payload], user)
+    _check_previous_stage_confirmation(db, line_id, [payload])
     reports = _build_task_line_report(task_id, line_id, payload, db, user)
     _stamp_report_line(db, task_id, payload, reports)
     _stamp_report_film(payload, reports)
@@ -2298,32 +2300,11 @@ def _line_op_seq(db: Session, line: ProductionTaskLine, area: str | None) -> int
 def _close_previous_stages(
     db: Session, line_id: int, good_pieces: float, user: User
 ) -> None:
-    """Дозакрывает предыдущие незакрытые этапы по той же строке заказа (order_line_id),
-    если мастер отметил более поздний/конечный этап с подтверждением."""
+    """Дозакрывает предыдущие незакрытые этапы той же исходной строки заказа."""
     line = db.get(ProductionTaskLine, line_id)
-    if not line or not line.order_line_id or good_pieces <= 0:
+    if not line or good_pieces <= 0:
         return
-    task = db.get(ProductionTask, line.task_id)
-    if not task:
-        return
-    current_seq = _line_op_seq(db, line, task.area)
-    if current_seq <= 0:
-        return
-
-    prev_lines = (
-        db.query(ProductionTaskLine)
-        .filter(
-            ProductionTaskLine.order_line_id == line.order_line_id,
-            ProductionTaskLine.id != line.id,
-            ProductionTaskLine.is_closed.is_(False),
-        )
-        .all()
-    )
-    for prev_line in prev_lines:
-        prev_task = db.get(ProductionTask, prev_line.task_id)
-        prev_seq = _line_op_seq(db, prev_line, prev_task.area if prev_task else None)
-        if prev_seq >= current_seq or prev_seq <= 0:
-            continue
+    for prev_line, missing in _previous_stage_gaps(db, line, good_pieces):
         reported_good = float(
             db.query(func.coalesce(func.sum(ProductionTaskLineReport.good_pieces), 0.0))
             .filter(
@@ -2334,7 +2315,6 @@ def _close_previous_stages(
             or 0.0
         )
         target_qty = float(prev_line.quantity_pieces or 0.0)
-        missing = min(float(good_pieces), max(0.0, target_qty - reported_good))
         if missing > 0:
             db.add(
                 ProductionTaskLineReport(
@@ -2348,6 +2328,146 @@ def _close_previous_stages(
             )
             if reported_good + missing >= target_qty:
                 prev_line.is_closed = True
+
+
+def _previous_stage_gaps(
+    db: Session, line: ProductionTaskLine, good_pieces: float
+) -> list[tuple[ProductionTaskLine, float]]:
+    """Возвращает незакрытые количества предшествующих строк.
+
+    Источники ищутся и по прямой ссылке, и по долям агрегированной строки
+    задания участка (`ProductionTaskLineSource`).
+    """
+    if good_pieces <= 0:
+        return []
+    task = db.get(ProductionTask, line.task_id)
+    if task is None:
+        return []
+    current_seq = _line_op_seq(db, line, task.area)
+    if current_seq <= 0:
+        return []
+
+    current_sources = {
+        int(order_line_id): float(quantity or 0)
+        for order_line_id, quantity in db.query(
+            ProductionTaskLineSource.order_line_id,
+            ProductionTaskLineSource.quantity_pieces,
+        )
+        .filter(ProductionTaskLineSource.task_line_id == line.id)
+        .all()
+    }
+    if not current_sources and line.order_line_id:
+        current_sources[int(line.order_line_id)] = float(line.quantity_pieces or 0)
+    order_line_ids = set(current_sources)
+    if not order_line_ids:
+        return []
+
+    source_line_ids = db.query(ProductionTaskLineSource.task_line_id).filter(
+        ProductionTaskLineSource.order_line_id.in_(order_line_ids)
+    )
+    prev_lines = (
+        db.query(ProductionTaskLine)
+        .filter(
+            ProductionTaskLine.id != line.id,
+            ProductionTaskLine.is_closed.is_(False),
+            or_(
+                ProductionTaskLine.order_line_id.in_(order_line_ids),
+                ProductionTaskLine.id.in_(source_line_ids),
+            ),
+        )
+        .all()
+    )
+    out: list[tuple[ProductionTaskLine, float]] = []
+    current_source_total = sum(current_sources.values())
+    if current_source_total <= 0:
+        return []
+    for prev_line in prev_lines:
+        prev_task = db.get(ProductionTask, prev_line.task_id)
+        prev_seq = _line_op_seq(db, prev_line, prev_task.area if prev_task else None)
+        if prev_seq <= 0 or prev_seq >= current_seq:
+            continue
+        prev_sources = {
+            int(order_line_id): float(quantity or 0)
+            for order_line_id, quantity in db.query(
+                ProductionTaskLineSource.order_line_id,
+                ProductionTaskLineSource.quantity_pieces,
+            )
+            .filter(ProductionTaskLineSource.task_line_id == prev_line.id)
+            .all()
+        }
+        if not prev_sources and prev_line.order_line_id:
+            prev_sources[int(prev_line.order_line_id)] = float(prev_line.quantity_pieces or 0)
+        shared_sources = order_line_ids.intersection(prev_sources)
+        if not shared_sources:
+            continue
+        reported_good = float(
+            db.query(func.coalesce(func.sum(ProductionTaskLineReport.good_pieces), 0.0))
+            .filter(
+                ProductionTaskLineReport.task_line_id == prev_line.id,
+                ProductionTaskLineReport.counts_toward_line.is_(True),
+            )
+            .scalar()
+            or 0.0
+        )
+        prev_source_total = sum(prev_sources.values())
+        if prev_source_total <= 0:
+            continue
+        # Отчёт объединённой строки не содержит отдельного order_line_id,
+        # поэтому известный факт распределяем по тем же долям, что и её план.
+        missing = sum(
+            min(
+                float(good_pieces) * current_sources[source_id] / current_source_total,
+                max(0.0, prev_sources[source_id] - reported_good * prev_sources[source_id] / prev_source_total),
+            )
+            for source_id in shared_sources
+        )
+        if missing > 0:
+            out.append((prev_line, missing))
+    return out
+
+
+def _check_previous_stage_confirmation(
+    db: Session, line_id: int, payloads: list[ProductionTaskLineReportCreate]
+) -> None:
+    """Ask before a later-stage report fills unfinished earlier stages."""
+    if any(payload.close_previous_stages for payload in payloads):
+        return
+    line = db.get(ProductionTaskLine, line_id)
+    if line is None:
+        return
+    good = sum(
+        float(payload.good_pieces or 0)
+        for payload in payloads
+        if payload.counts_toward_line and payload.kind is None
+    )
+    if good <= 0:
+        return
+    gaps = _previous_stage_gaps(db, line, good)
+    _raise_previous_stage_confirmation({previous.id: (previous, missing) for previous, missing in gaps})
+
+
+def _task_previous_stage_gaps(db: Session, lines: list[ProductionTaskLine]) -> dict[int, tuple[ProductionTaskLine, float]]:
+    gaps: dict[int, tuple[ProductionTaskLine, float]] = {}
+    for line in lines:
+        for previous, missing in _previous_stage_gaps(db, line, float(line.quantity_pieces or 0)):
+            old = gaps.get(previous.id)
+            gaps[previous.id] = (previous, max(old[1] if old else 0.0, missing))
+    return gaps
+
+
+def _raise_previous_stage_confirmation(gaps: dict[int, tuple[ProductionTaskLine, float]]) -> None:
+    if not gaps:
+        return
+    names = sorted({line.part_name or "этап участка" for line, _ in gaps.values()})
+    preview = ", ".join(names[:4]) + (f" и ещё {len(names) - 4}" if len(names) > 4 else "")
+    total = sum(missing for _, missing in gaps.values())
+    raise HTTPException(
+        status.HTTP_409_CONFLICT,
+        detail={
+            "confirm": "close_previous_stages",
+            "message": f"Есть незакрытые предыдущие этапы ({preview}). Закрыть их автоматически на {total:g} шт вместе с закрытием?",
+        },
+    )
 
 
 def _close_used_up(db: Session, payload: ProductionTaskLineReportCreate, user: User) -> None:
@@ -2441,6 +2561,7 @@ def create_task_line_reports_batch(
     конце) — исходная строка просто остаётся как была, повторный клик
     безопасен."""
     _check_report_sanity(db, line_id, payloads, user)
+    _check_previous_stage_confirmation(db, line_id, payloads)
     _adjust_primary_film_for_extra_rolls(db, line_id, payloads)
     reports: list[ProductionTaskLineReport] = []
     for payload in payloads:
@@ -2788,7 +2909,10 @@ def archive_production_task(
 
 @router.post("/production-tasks/{task_id}/complete", response_model=ProductionTaskOut)
 def complete_production_task(
-    task_id: int, db: Session = Depends(get_db), user: User = Depends(manage_production)
+    task_id: int,
+    close_previous_stages: bool = Query(default=False),
+    db: Session = Depends(get_db),
+    user: User = Depends(manage_production),
 ) -> ProductionTaskOut:
     """«Закрыть: всё сделано» для одного задания (см. complete_tasks):
     остаток строк засчитывается без рулона, задание в архив."""
@@ -2796,7 +2920,12 @@ def complete_production_task(
     task = db.get(ProductionTask, task_id)
     if task is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Задание не найдено")
+    if not close_previous_stages:
+        _raise_previous_stage_confirmation(_task_previous_stage_gaps(db, task.lines))
     complete_tasks(db, [task], user.id)
+    if close_previous_stages:
+        for line in task.lines:
+            _close_previous_stages(db, line.id, float(line.quantity_pieces or 0), user)
     from app.services import film_reserve
 
     film_reserve.release_task(db, task, user.id, "задание закрыто")
@@ -2814,6 +2943,7 @@ class CompleteLineIn(BaseModel):
 
 class CompleteLinesIn(BaseModel):
     lines: list[CompleteLineIn] = Field(min_length=1)
+    close_previous_stages: bool = False
 
 
 @router.post("/production-tasks/{task_id}/complete-lines", response_model=ProductionTaskOut)
@@ -2831,11 +2961,25 @@ def complete_production_task_lines(
     if task is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Задание не найдено")
     by_id = {l.id: l for l in task.lines}
+    if not payload.close_previous_stages:
+        previous_gaps: dict[int, tuple[ProductionTaskLine, float]] = {}
+        for item in payload.lines:
+            line = by_id.get(item.line_id)
+            if line is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Строка {item.line_id} не из этого задания")
+            if item.close:
+                for previous, missing in _previous_stage_gaps(db, line, item.done_pieces):
+                    old = previous_gaps.get(previous.id)
+                    previous_gaps[previous.id] = (previous, max(old[1] if old else 0.0, missing))
+        _raise_previous_stage_confirmation(previous_gaps)
     for item in payload.lines:
         line = by_id.get(item.line_id)
         if line is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Строка {item.line_id} не из этого задания")
         close_line_done(db, line, item.done_pieces, user.id, close=item.close)
+        if item.close and payload.close_previous_stages:
+            db.flush()
+            _close_previous_stages(db, line.id, item.done_pieces, user)
         if item.close:
             film_reserve.release_lines(db, [line.id], user.id, "строка закрыта")
     if all(l.is_closed for l in task.lines):

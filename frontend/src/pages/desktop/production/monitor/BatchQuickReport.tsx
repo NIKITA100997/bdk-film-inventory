@@ -141,7 +141,7 @@ export default function BatchQuickReport({
 
       if (g > 0 || d > 0) {
         const opKey = newOpKey();
-        await sendReportWithConfirm((confirmed) =>
+        await sendReportWithConfirm((confirmed, closePreviousStages) =>
           createTaskLineReportsBatch(
             r.task_id,
             r.task_line_id,
@@ -152,6 +152,7 @@ export default function BatchQuickReport({
                 defect_pieces: d,
                 defect_reason: d > 0 ? dReason : undefined,
                 confirmed,
+                close_previous_stages: closePreviousStages,
               },
             ],
             opKey,
@@ -164,7 +165,7 @@ export default function BatchQuickReport({
       const lastRow = pool[pool.length - 1];
       if (lastRow) {
         const opKey = newOpKey();
-        await sendReportWithConfirm((confirmed) =>
+        await sendReportWithConfirm((confirmed, closePreviousStages) =>
           createTaskLineReportsBatch(
             lastRow.task_id,
             lastRow.task_line_id,
@@ -175,6 +176,7 @@ export default function BatchQuickReport({
                 defect_pieces: remDefect,
                 defect_reason: remDefect > 0 ? dReason : undefined,
                 confirmed,
+                close_previous_stages: closePreviousStages,
               },
             ],
             opKey,

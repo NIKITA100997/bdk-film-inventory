@@ -163,12 +163,12 @@ function TaskCardBody({
     qc.invalidateQueries({ queryKey: ["production-orders"] });
   };
   const completeMutation = useMutation({
-    mutationFn: () => completeProductionTask(id),
+    mutationFn: () => sendReportWithConfirm((_, closePreviousStages) => completeProductionTask(id, closePreviousStages)),
     onSuccess: () => {
       invalidate();
       message.success("Задание закрыто: всё сделано");
     },
-    onError: (e) => message.error(apiErrorMessage(e, "Не удалось закрыть задание")),
+    onError: (e) => (e instanceof ReportCancelled ? message.info("Закрытие задания отменено") : message.error(apiErrorMessage(e, "Не удалось закрыть задание"))),
   });
   const [supplyOpen, setSupplyOpen] = useState(false);
   const [jobCardOpen, setJobCardOpen] = useState(false);
@@ -444,11 +444,11 @@ function QuickLineReportModal({
     }
 
     try {
-      await sendReportWithConfirm((confirmed) =>
+      await sendReportWithConfirm((confirmed, closePreviousStages) =>
         createTaskLineReportsBatch(
           task.id,
           line.id,
-          payloads.map((p) => ({ ...p, confirmed })),
+          payloads.map((p) => ({ ...p, confirmed, close_previous_stages: closePreviousStages || p.close_previous_stages })),
           opKey,
         ),
       );
@@ -668,11 +668,11 @@ function TaskShiftReportModal({
             note: e.note || undefined,
           });
         }
-        await sendReportWithConfirm((confirmed) =>
+        await sendReportWithConfirm((confirmed, closePreviousStages) =>
           createTaskLineReportsBatch(
             task.id,
             l.id,
-            payloads.map((p) => ({ ...p, confirmed })),
+            payloads.map((p) => ({ ...p, confirmed, close_previous_stages: closePreviousStages || p.close_previous_stages })),
             opKey,
           ),
         );
@@ -756,6 +756,11 @@ function TaskShiftReportModal({
             render: (_, l) => (
               <Space direction="vertical" size={0}>
                 <ItemChars chars={l.item_chars} name={l.part_name} />
+                {(l.source_invoices?.length || l.invoice_no) && (
+                  <Typography.Text type="secondary" style={{ fontSize: 11.5 }}>
+                    Счёт: {l.source_invoices?.length ? l.source_invoices.join(", ") : l.invoice_no}
+                  </Typography.Text>
+                )}
                 {l.operation_name && <Typography.Text type="secondary" style={{ fontSize: 11 }}>{l.operation_name}</Typography.Text>}
               </Space>
             ),
@@ -907,7 +912,7 @@ function LinesTab({
     setSubmittingLineId(l.id);
     const opKey = newOpKey();
     try {
-      await sendReportWithConfirm((confirmed) =>
+      await sendReportWithConfirm((confirmed, closePreviousStages) =>
         createTaskLineReportsBatch(
           t.id,
           l.id,
@@ -918,6 +923,7 @@ function LinesTab({
               good_pieces: left,
               defect_pieces: 0,
               confirmed,
+              close_previous_stages: closePreviousStages,
             },
           ],
           opKey,
@@ -974,6 +980,11 @@ function LinesTab({
             render: (_, l) => (
               <Space direction="vertical" size={0}>
                 <ItemChars chars={l.item_chars} name={l.part_name} />
+                {(l.source_invoices?.length || l.invoice_no) && (
+                  <Typography.Text type="secondary" style={{ fontSize: 11.5 }}>
+                    Счёт: {l.source_invoices?.length ? l.source_invoices.join(", ") : l.invoice_no}
+                  </Typography.Text>
+                )}
                 {l.operation_name && <Typography.Text type="secondary">{l.operation_name}</Typography.Text>}
                 {l.program && <UiBadge color="geekblue">программа {l.program}</UiBadge>}
                 {l.instruction && <Typography.Text type="warning">⚑ {l.instruction}</Typography.Text>}

@@ -224,8 +224,8 @@ export default function ReportModal({
         });
       }
       if (payloads.length > 0)
-        await sendReportWithConfirm((confirmed) =>
-          createTaskLineReportsBatch(taskId, line.id, payloads.map((p) => ({ ...p, confirmed })), opKeys.get()),
+        await sendReportWithConfirm((confirmed, closePreviousStages) =>
+          createTaskLineReportsBatch(taskId, line.id, payloads.map((p) => ({ ...p, confirmed, close_previous_stages: closePreviousStages || p.close_previous_stages })), opKeys.get()),
         );
     },
     onSuccess: () => {

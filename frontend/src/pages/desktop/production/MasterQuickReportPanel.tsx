@@ -1,4 +1,5 @@
 import StripPoolAdjustModal from "../../../components/StripPoolAdjustModal";
+import { ItemChars } from "../../../components/ItemChars";
 import { useMemo, useRef, useState } from "react";
 import { useOpKeys } from "../../../utils/opKey";
 import { useDoubleSubmitGuard } from "../../../utils/useDoubleSubmitGuard";
@@ -362,8 +363,8 @@ export default function MasterQuickReportPanel({ area }: { area: string }) {
             });
           }
           if (payloads.length > 0)
-            await sendReportWithConfirm((confirmed) =>
-              createTaskLineReportsBatch(r.taskId, r.line.id, payloads.map((p) => ({ ...p, confirmed })), opKeys.get(r.key)),
+            await sendReportWithConfirm((confirmed, closePreviousStages) =>
+              createTaskLineReportsBatch(r.taskId, r.line.id, payloads.map((p) => ({ ...p, confirmed, close_previous_stages: closePreviousStages || p.close_previous_stages })), opKeys.get(r.key)),
             );
           return r.key;
         }),
@@ -522,7 +523,12 @@ export default function MasterQuickReportPanel({ area }: { area: string }) {
                   const available = availableForLine(r.line);
                   return (
                     <Space orientation="vertical" size={0}>
-                      <Typography.Text strong>{r.line.part_name ?? r.line.material}</Typography.Text>
+                      <ItemChars chars={r.line.item_chars} name={r.line.part_name ?? r.line.material} />
+                      {(r.line.source_invoices?.length || r.line.invoice_no) && (
+                        <Typography.Text type="secondary" style={{ fontSize: 11.5 }}>
+                          Счёт: {r.line.source_invoices?.length ? r.line.source_invoices.join(", ") : r.line.invoice_no}
+                        </Typography.Text>
+                      )}
                       <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                         {lineFilmLabel(r.line)} — произведено {r.line.produced_good_pieces} из{" "}
                         {r.line.quantity_pieces} шт

@@ -480,8 +480,8 @@ export function useFastReport({ area, orderId, taskId }: { area: string; orderId
           }
           if (lineForReport) for (const pl of payloads) pl.line_id = lineForReport;
           if (payloads.length)
-            await sendReportWithConfirm((confirmed) =>
-              createTaskLineReportsBatch(fl.task.id, fl.line.id, payloads.map((p) => ({ ...p, confirmed })), opKeys.get(String(fl.line.id))),
+            await sendReportWithConfirm((confirmed, closePreviousStages) =>
+              createTaskLineReportsBatch(fl.task.id, fl.line.id, payloads.map((p) => ({ ...p, confirmed, close_previous_stages: closePreviousStages || p.close_previous_stages })), opKeys.get(String(fl.line.id))),
             );
           if (e.close) await closeProductionLine(fl.task.id, fl.line.id, true);
           return fl.line.id;

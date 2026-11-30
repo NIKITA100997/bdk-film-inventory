@@ -3,6 +3,7 @@ import { Button, Checkbox, InputNumber, Modal, Space, Table, Typography, message
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { completeProductionTaskLines, type ProductionTask, type ProductionTaskLine } from "../../../api/production";
 import { apiErrorMessage } from "../../../utils/apiError";
+import { ReportCancelled, sendReportWithConfirm } from "../../../utils/reportConfirm";
 
 type Row = { line: ProductionTaskLine; already: number; done: number; close: boolean };
 const n = (v: number) => Math.round(v * 100) / 100;
@@ -26,9 +27,12 @@ export default function CloseByLinesModal({ task, onClose }: { task: ProductionT
   const all = (f: (r: Row) => Partial<Row>) => setRows((rs) => rs.map((r) => ({ ...r, ...f(r) })));
   const save = useMutation({
     mutationFn: () =>
-      completeProductionTaskLines(
-        task.id,
-        rows.filter((r) => r.close).map((r) => ({ line_id: r.line.id, done_pieces: r.done, close: true })),
+      sendReportWithConfirm((_, closePreviousStages) =>
+        completeProductionTaskLines(
+          task.id,
+          rows.filter((r) => r.close).map((r) => ({ line_id: r.line.id, done_pieces: r.done, close: true })),
+          closePreviousStages,
+        ),
       ),
     onSuccess: (t) => {
       qc.invalidateQueries({ queryKey: ["production-tasks"] });
@@ -36,7 +40,7 @@ export default function CloseByLinesModal({ task, onClose }: { task: ProductionT
       message.success(t.is_active ? "Строки закрыты, задание остаётся открытым" : "Все строки закрыты — задание в архиве");
       onClose();
     },
-    onError: (e) => message.error(apiErrorMessage(e, "Не удалось закрыть")),
+    onError: (e) => (e instanceof ReportCancelled ? message.info("Закрытие отменено") : message.error(apiErrorMessage(e, "Не удалось закрыть"))),
   });
   const toClose = rows.filter((r) => r.close).length;
   const added = rows.filter((r) => r.close).reduce((s, r) => s + Math.max(0, r.done - r.already), 0);

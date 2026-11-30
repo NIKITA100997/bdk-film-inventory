@@ -192,10 +192,22 @@ export default function OrderFlow({
             dataSource={rows}
             scroll={{ x: "max-content", y: "calc(100vh - 420px)" }}
             columns={[
-              { title: "Изделие", render: (_, r) => <div title={r.l.item_name}><ItemChars chars={r.l.item_chars} name={r.l.item_name} strong={false} showName={false} /></div> },
-              { title: "Операция", render: (_, r) => r.op.name },
+              {
+                title: "Изделие / счёт",
+                width: 340,
+                render: (_, r) => (
+                  <Space orientation="vertical" size={2} style={{ minWidth: 0 }}>
+                    <div title={r.l.item_name}>
+                      <ItemChars chars={r.l.item_chars} name={r.l.item_name} strong={false} showName={false} />
+                    </div>
+                    {r.l.invoice_no && <Tag color="purple" style={{ width: "fit-content", marginInlineEnd: 0 }}>счёт {r.l.invoice_no}</Tag>}
+                  </Space>
+                ),
+              },
+              { title: "Операция", width: 170, render: (_, r) => r.op.name },
               {
                 title: "Сделано",
+                width: 210,
                 render: (_, r) => (
                   <Space size={8}>
                     <Progress percent={pct(r.op.good, r.l.quantity)} size="small" style={{ width: 90, margin: 0 }} />
@@ -205,8 +217,8 @@ export default function OrderFlow({
                   </Space>
                 ),
               },
-              { title: "Брак", align: "right", render: (_, r) => (r.op.defect ? <Typography.Text type="danger">{r.op.defect}</Typography.Text> : "—") },
-              { title: "Осталось", align: "right", render: (_, r) => r.op.remaining },
+              { title: "Брак", width: 90, align: "right", render: (_, r) => (r.op.defect ? <Typography.Text type="danger">{r.op.defect}</Typography.Text> : "—") },
+              { title: "Осталось", width: 100, align: "right", render: (_, r) => r.op.remaining },
             ]}
           />
         )}
