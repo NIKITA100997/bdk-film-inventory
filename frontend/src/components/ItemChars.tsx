@@ -17,15 +17,21 @@ export function ItemChars({
   chars,
   name,
   showName = true,
+  showNameFallback = true,
   strong = true,
 }: {
   chars?: ItemChar[] | null;
   name?: string | null;
   // мелко под метками — полное название (для поиска глазами и сверки с 1С)
   showName?: boolean;
+  // Используется, когда название уже выведено отдельным заголовком карточки.
+  showNameFallback?: boolean;
   strong?: boolean;
 }) {
-  if (!chars || chars.length === 0) return strong ? <Typography.Text strong>{name ?? "—"}</Typography.Text> : <span>{name ?? "—"}</span>;
+  if (!chars || chars.length === 0) {
+    if (!showNameFallback) return null;
+    return strong ? <Typography.Text strong>{name ?? "—"}</Typography.Text> : <span>{name ?? "—"}</span>;
+  }
   const by = Object.fromEntries(chars.map((c) => [c.code, c]));
   const used = new Set(["серия", "толщина", "ширина", "высота", "цвет", "кромка", "цвет_кромки", "стекло"]);
   // размер — как в названиях позиций: толщина первой, через «х» (6х810х2010, 800х2000)
@@ -34,7 +40,11 @@ export function ItemChars({
       ? [by["толщина"]?.value, by["ширина"].value, by["высота"].value].filter(Boolean).map((v) => num(v)).join("х")
       : "";
   // позиция без серии (заготовка, деталь) — заголовок её название: в нём и вид, и размер
-  const head = by["серия"] ? [by["серия"].value, size].filter(Boolean).join(" ") : (name ?? size);
+  const head = by["серия"]
+    ? [by["серия"].value, size].filter(Boolean).join(" ")
+    : showNameFallback
+      ? (name ?? size)
+      : size;
   const edge = [by["кромка"] ? `кромка ${by["кромка"].value}` : "", by["цвет_кромки"]?.value ?? ""].filter(Boolean).join(" · ");
   // у позиции без серии заголовок — название: метки, которые в нём уже есть, не повторяем
   const inName = (v: string) => !by["серия"] && !!name && name.toLowerCase().includes(v.toLowerCase());

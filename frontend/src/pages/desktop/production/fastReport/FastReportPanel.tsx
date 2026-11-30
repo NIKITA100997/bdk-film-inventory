@@ -831,14 +831,16 @@ function Tiles({
     <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
       {groups.map(([gKey, gData]) => (
         <div key={gKey}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
-            <Typography.Text strong style={{ fontSize: 15 }}>
-              {gData.label}
-            </Typography.Text>
-            <span style={{ fontSize: 12, color: "#6B6B68" }}>
-              ({gData.lines.length} {gData.lines.length === 1 ? "строка" : "строк"})
-            </span>
-          </div>
+          {!gData.lines.every((fl) => (fl.line.part_name ?? "").trim().toLocaleLowerCase("ru") === gData.label.trim().toLocaleLowerCase("ru")) && (
+            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
+              <Typography.Text strong style={{ fontSize: 15 }}>
+                {gData.label}
+              </Typography.Text>
+              <span style={{ fontSize: 12, color: "#6B6B68" }}>
+                ({gData.lines.length} {gData.lines.length === 1 ? "строка" : "строк"})
+              </span>
+            </div>
+          )}
           <div
             style={{
               display: "grid",
@@ -885,7 +887,7 @@ function Tiles({
                       <div style={{ fontWeight: 600, fontSize: 14, lineHeight: 1.3 }}>
                         {fl.line.part_name || "Деталь"}
                       </div>
-                      <ItemChars chars={fl.line.item_chars} name={fl.line.part_name} showName={false} />
+                      <ItemChars chars={fl.line.item_chars} name={fl.line.part_name} showName={false} showNameFallback={false} />
                     </div>
                     <Space size={4} align="center">
                       <EntryBadge r={r} line={fl.line} />
