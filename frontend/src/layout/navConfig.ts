@@ -186,5 +186,5 @@ export const masterNav: NavItem[] = [
   { key: "scan-roll", path: "/m/unit-card", label: "🔍 Скан рулона", permissions: ["units.cut", "units.return", "units.issue"] },
   { key: "scan-pf", path: "/m/part-unit-card", label: "📦 Скан партии ПФ", permissions: ["part_units.manage", "part_units.view", "part_units.correct"] },
   { key: "pf-stock", path: "/stock?kind=pf", label: "📊 Остатки ПФ", permissions: ["part_units.manage", "part_units.view"] },
-  { key: "pf-demand", path: "/demand?tab=pf", label: "⚡ Потребность ПФ", permissions: ["production_tasks.manage", "part_units.manage"] },
+  { key: "pf-demand", path: "/production-tasks?tab=demand&sub=pf", label: "⚡ Потребность ПФ", permissions: ["production_tasks.manage", "part_units.manage"] },
 ];

@@ -34,7 +34,6 @@ const MaterialCardRedirect = lazyPage(() => import("./pages/desktop/ItemCard").t
 const PartCardRedirect = lazyPage(() => import("./pages/desktop/ItemCard").then((m) => ({ default: m.PartCardRedirect })));
 const PeriodClosing = lazyPage(() => import("./pages/desktop/PeriodClosing"));
 const Productivity = lazyPage(() => import("./pages/desktop/Productivity"));
-const ProductionMonitor = lazyPage(() => import("./pages/desktop/production/ProductionMonitor"));
 const SearchPage = lazyPage(() => import("./pages/desktop/SearchPage"));
 const ShipmentSchedule = lazyPage(() => import("./pages/desktop/ShipmentSchedule"));
 const CustomerOrdersHub = lazyPage(() => import("./pages/desktop/customerOrders/CustomerOrdersHub"));
@@ -60,6 +59,13 @@ function LegacyFilmRedirect({ tab, extra = {} }: { tab: string; extra?: Record<s
 function LegacySupplyRedirect() {
   const location = useLocation();
   return <Navigate to="/stock?tab=requests" replace state={location.state} />;
+}
+
+function LegacyProductionMonitorRedirect() {
+  const location = useLocation();
+  const params = new URLSearchParams(location.search);
+  params.set("tab", "monitor");
+  return <Navigate to={`/production-tasks?${params.toString()}`} replace state={location.state} />;
 }
 
 /** Экраны программы внутри шапки и меню. Отдельным списком, чтобы каждая
@@ -227,7 +233,7 @@ const appPageRoutes = (
     <Route
       path="/production-tasks"
       element={
-        <RequirePermission permissions={["production_tasks.manage", "production_tasks.view", "production_tasks.report"]}>
+        <RequirePermission permissions={["production_tasks.manage", "production_tasks.view", "production_tasks.report", "reports.view"]}>
           <ProductionTasks />
         </RequirePermission>
       }
@@ -306,7 +312,7 @@ const appPageRoutes = (
       path="/production-monitor"
       element={
         <RequirePermission permissions={["production_tasks.manage", "production_tasks.view", "production_tasks.report", "reports.view"]}>
-          <ProductionMonitor />
+          <LegacyProductionMonitorRedirect />
         </RequirePermission>
       }
     />
