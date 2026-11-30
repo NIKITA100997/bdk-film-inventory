@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { Button, Card, Empty, Progress, Segmented, Space, Tooltip, Typography, theme } from "antd";
 import { AppstoreOutlined, PlusOutlined, UnorderedListOutlined, UploadOutlined } from "@ant-design/icons";
 import { Link, useNavigate } from "react-router-dom";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import dayjs from "dayjs";
 import type { MonitorArea, MonitorOrder, MonitorRow } from "../../../../api/productionMonitor";
 import GroupedTable from "../../../../components/GroupedTable";
@@ -17,7 +17,7 @@ import PrintTasksModal, { type PrintableTask } from "../PrintTasksModal";
 import { usePersistentState } from "../../../../hooks/usePersistentState";
 import { useAuth } from "../../../../auth/AuthContext";
 import { hasPerm } from "../../../../auth/permissions";
-import { listProductionOrders } from "../../../../api/productionOrders";
+import { useInbox } from "../../../../components/InboxList";
 
 const r2 = (v: number) => Math.round(v * 100) / 100;
 const dm = (s: string | null | undefined) => (s ? dayjs(s).format("DD.MM") : "");
@@ -65,15 +65,10 @@ export default function AreasView({
   const [printOrderTasks, setPrintOrderTasks] = useState<{ tasks: PrintableTask[]; title: string } | null>(null);
 
   // Счётчик черновиков к запуску
-  const draftsQuery = useQuery({
-    queryKey: ["production-orders-drafts-count"],
-    queryFn: () => listProductionOrders(false),
-    staleTime: 60_000,
-  });
-  const draftsCount = useMemo(
-    () => (draftsQuery.data ?? []).filter((o) => o.status === "draft").length,
-    [draftsQuery.data]
-  );
+  // Счётчик черновиков уже входит в общий inbox, который загружает шапка.
+  // Не запрашиваем ради числа весь список заказов (полные составы, задания и планы).
+  const inboxQuery = useInbox();
+  const draftsCount = inboxQuery.data?.find((item) => item.key === "po_drafts")?.count ?? 0;
 
   const orderName = useMemo(() => new Map(orders.map((o) => [o.id, `№${o.id} «${o.name}»`])), [orders]);
 
@@ -452,7 +447,7 @@ export default function AreasView({
           onSaved={(o) => {
             setNewOrderOpen(false);
             qc.invalidateQueries({ queryKey: ["production-monitor"] });
-            qc.invalidateQueries({ queryKey: ["production-orders-drafts-count"] });
+            qc.invalidateQueries({ queryKey: ["inbox"] });
             if (onOpenOrder) onOpenOrder(o.id);
             else navigate(`/production-orders/${o.id}`);
           }}
@@ -466,7 +461,7 @@ export default function AreasView({
           onCreated={(order) => {
             setImportOpen(false);
             qc.invalidateQueries({ queryKey: ["production-monitor"] });
-            qc.invalidateQueries({ queryKey: ["production-orders-drafts-count"] });
+            qc.invalidateQueries({ queryKey: ["inbox"] });
             if (onOpenOrder) onOpenOrder(order.id);
             else navigate(`/production-orders/${order.id}`);
           }}

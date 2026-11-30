@@ -515,6 +515,15 @@ def film_issue_board(db: Session = Depends(get_db), user: User = Depends(view)) 
         area_units = area_units.filter(MaterialUnit.area == user.area)
     area_units = area_units.all()
     remaining_by_unit = _preload_issued_unit_remaining(db, area_units)
+    area_line_ids = list({u.production_task_line_id for u in area_units if u.production_task_line_id})
+    area_lines = (
+        db.query(ProductionTaskLine)
+        .options(joinedload(ProductionTaskLine.task))
+        .filter(ProductionTaskLine.id.in_(area_line_ids))
+        .all()
+        if area_line_ids else []
+    )
+    area_line_by_id = {line.id: line for line in area_lines}
     issued_at = dict(
         db.query(MaterialEvent.unit_id, func.max(MaterialEvent.timestamp))
         .filter(
@@ -525,7 +534,7 @@ def film_issue_board(db: Session = Depends(get_db), user: User = Depends(view)) 
     )
     for u in area_units:
         sku = u.material_sku
-        line = db.get(ProductionTaskLine, u.production_task_line_id) if u.production_task_line_id else None
+        line = area_line_by_id.get(u.production_task_line_id) if u.production_task_line_id else None
         rem = remaining_by_unit[u.id]
         rolls.append(AreaRollOut(
             unit_id=u.id, area=u.area, area_name=areas[u.area].name if u.area in areas else u.area,
