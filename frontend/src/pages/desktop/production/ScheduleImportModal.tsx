@@ -441,7 +441,7 @@ export default function ScheduleImportModal({
               <Alert
                 type="success"
                 showIcon
-                message={`Строк: ${preview.rows.length}, дверей: ${totalDoors}; новых позиций: ${newItems} — заведутся с техкартой по правилам типа`}
+                message={`Строк: ${preview.rows.length}, дверей: ${totalDoors}; новых позиций номенклатуры: ${newItems} — заведутся с техкартой по правилам типа`}
               />
             )}
             {(preview.merges ?? []).map((m) => (
@@ -503,7 +503,7 @@ export default function ScheduleImportModal({
                     ) : (
                       <Space size={4} wrap>
                         <span>{r.item_name}</span>
-                        {r.exists ? <Tag>есть</Tag> : <Tag color="green">новая</Tag>}
+                        {r.exists ? <Tag>есть</Tag> : <Tag color="green">новая позиция</Tag>}
                         {(r.notes ?? []).map((n) => (
                           <Tag key={n} color={n.includes("не найдена") ? "orange" : "blue"}>
                             {n}

@@ -105,6 +105,71 @@ def item_values(db: Session, item: Item) -> dict[int, object]:
     return out
 
 
+def _construction_signature(type_: ItemType, values: dict[int, object]) -> tuple:
+    """Стабильный ключ конструкции позиции; свойства исполнения не участвуют."""
+    signature = []
+    for prop in type_.properties:
+        if (prop.role or "construction") == "execution":
+            continue
+        raw = values.get(prop.id)
+        if prop.value_type == "bool":
+            value = bool(raw)
+        elif raw in (None, ""):
+            value = None
+        elif prop.value_type == "number":
+            # В БД числа свойств хранятся с точностью Numeric(14, 4).
+            value = round(float(raw), 4)
+        elif prop.value_type == "list":
+            value = int(raw)
+        else:
+            value = " ".join(str(raw).split()).casefold()
+        signature.append((prop.id, value))
+    return tuple(signature)
+
+
+def construction_item_index(db: Session, type_: ItemType) -> dict[tuple, list[Item]]:
+    """Индекс вариантов по конструкции; пригоден для массовой проверки строк импорта."""
+    from collections import defaultdict
+
+    candidates = (
+        db.query(Item)
+        .filter(
+            Item.kind_id == type_.kind_id,
+            Item.type_id == type_.id,
+            Item.is_model.is_(False),
+        )
+        .all()
+    )
+    if not candidates:
+        return {}
+    item_ids = [item.id for item in candidates]
+    stored: dict[int, dict[int, object]] = defaultdict(dict)
+    for row in db.query(ItemPropertyValue).filter(ItemPropertyValue.item_id.in_(item_ids)).all():
+        prop = next((p for p in type_.properties if p.id == row.property_id), None)
+        if prop is None:
+            continue
+        stored[row.item_id][row.property_id] = {
+            "number": float(row.value_number) if row.value_number is not None else None,
+            "text": row.value_text,
+            "bool": row.value_bool,
+            "list": row.option_id,
+        }[prop.value_type]
+    index: dict[tuple, list[Item]] = defaultdict(list)
+    for item in candidates:
+        index[_construction_signature(type_, stored[item.id])].append(item)
+    return dict(index)
+
+
+def find_items_by_values(
+    db: Session, type_: ItemType, values: dict[int, object], *, index: dict[tuple, list[Item]] | None = None
+) -> list[Item]:
+    """Находит варианты той же конструкции, даже если их старое имя включает
+    свойства исполнения (например, цвет кромки). Возвращает все совпадения,
+    чтобы вызывающий код не выбирал неоднозначный вариант молча."""
+    item_index = index if index is not None else construction_item_index(db, type_)
+    return item_index.get(_construction_signature(type_, values), [])
+
+
 def material_sibling(db: Session, name: str) -> Item | None:
     """Образец для нового материала: материал с тем же первым словом и
     ближайшим числом в названии («МДФ 32 мм» → «МДФ 30 мм»)."""
@@ -537,6 +602,16 @@ def ensure_item(db: Session, type_: ItemType, values: dict[int, object]) -> tupl
                 "добавьте в шаблон названия то, что их различает"
             ]
         return existing, False, []
+    matches = find_items_by_values(db, type_, values)
+    if len(matches) == 1:
+        return matches[0], False, []
+    if len(matches) > 1:
+        names = "; ".join(item.name for item in matches[:5])
+        suffix = " …" if len(matches) > 5 else ""
+        return None, False, [
+            f"Для этой конструкции найдено несколько существующих позиций: {names}{suffix}. "
+            "Выберите позицию вручную или уточните номенклатуру."
+        ]
     sp = db.begin_nested()
     if type_.kind.code == KIND_PF:
         # П/ф ведётся партиями через деталь (Part) — заводим её, позиция

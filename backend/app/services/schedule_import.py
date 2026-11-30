@@ -508,6 +508,7 @@ def import_schedule(
     row_types: list[ItemType] = []
     row_items: list[Item | None] = []  # изделие без серии — найдено по названию (погонаж)
     products: ProductIndex | None = None
+    construction_indexes: dict[int, dict[tuple, list[Item]]] = {}
     for r in rows:
         rt = detect_type(candidates, tpl, r) if len(candidates) > 1 else type_
         new_series_note = None
@@ -599,6 +600,26 @@ def import_schedule(
                 existing = db.query(Item).filter(Item.kind_id == rt.kind_id, func.lower(Item.name) == res.name.lower()).first()
                 ir.exists = existing is not None
                 ir.item_id = existing.id if existing else None
+                if existing is not None:
+                    ir.item_name = existing.name
+                else:
+                    item_index = construction_indexes.get(rt.id)
+                    if item_index is None:
+                        item_index = type_rules.construction_item_index(db, rt)
+                        construction_indexes[rt.id] = item_index
+                    matches = type_rules.find_items_by_values(db, rt, values, index=item_index)
+                    chosen_id = (item_choices or {}).get(r.name_text)
+                    chosen = next((item for item in matches if item.id == chosen_id), None)
+                    if chosen is not None:
+                        row_items[-1] = chosen
+                        ir.exists, ir.item_id, ir.item_name = True, chosen.id, chosen.name
+                    elif len(matches) == 1:
+                        match = matches[0]
+                        row_items[-1] = match
+                        ir.exists, ir.item_id, ir.item_name = True, match.id, match.name
+                    elif len(matches) > 1:
+                        ir.candidates = [{"id": item.id, "name": item.name} for item in matches]
+                        ir.errors.append("Найдено несколько позиций с такими конструктивными параметрами — выберите нужную")
         out.append(ir)
         values_by_row.append(values)
     if colors_out is not None:
