@@ -15,14 +15,15 @@ import { areaRequiresRoll, listAreas } from "../../../api/areas";
 import { useAuth } from "../../../auth/AuthContext";
 import ReportModal from "./ReportModal";
 import TaskCardDrawer from "./TaskCardDrawer";
+import FastReportPanel from "./fastReport/FastReportPanel";
 import { listPlanSlots } from "../../../api/planning";
 import { hasPerm } from "../../../auth/permissions";
 import { rollNo } from "../../../utils/lotNo";
 
-/** Рабочее место мастера участка. В основном режиме показаны открытые
- * задания, а отчёт и сведения о материале доступны в карточке задания.
- * Планировщик смены остаётся отдельным режимом для участков, где он
- * используется. Для просмотра от лица админа доступен выбор участка.
+/** Рабочее место мастера участка. По умолчанию открыт быстрый отчёт с
+ * поиском; общий список строк и сводка по заданиям доступны отдельными
+ * режимами. Планировщик смены остаётся отдельным режимом для участков,
+ * где он используется. Для просмотра от лица админа доступен выбор участка.
  * Раздел про просмотр от лица админа/без своего участка — у реального
  * мастера участок закреплён на аккаунте (user.area), но администратор
  * обычно логинится без привязки к участку и иначе никогда не увидит
@@ -38,7 +39,8 @@ export default function DailyPlanTab() {
   const [selectedDate, setSelectedDate] = useState<dayjs.Dayjs>(dayjs());
   const [viewArea, setViewArea] = useState<string | null>(null);
   const [smartBatchingOpen, setSmartBatchingOpen] = useState(false);
-  const [stationMode, setStationMode] = useState<"lines" | "tasks" | "plan">("lines");
+  const [stationMode, setStationMode] = useState<"report" | "lines" | "tasks" | "plan">("report");
+  const [reportCardTask, setReportCardTask] = useState<number | null>(null);
   const [reportTarget, setReportTarget] = useState<
     { taskId: number; line: ProductionTaskLine; assignmentId: number; area: string } | null
   >(null);
@@ -71,8 +73,9 @@ export default function DailyPlanTab() {
         {effectiveArea && (
           <Segmented
             value={stationMode}
-            onChange={(v) => setStationMode(v as "lines" | "tasks" | "plan")}
+            onChange={(v) => setStationMode(v as "report" | "lines" | "tasks" | "plan")}
             options={[
+              { value: "report", label: "Быстрый отчёт" },
               { value: "lines", label: "Все строки" },
               { value: "tasks", label: "По заданиям" },
               ...(areaRequiresDailyPlan(effectiveArea) ? [{ value: "plan", label: "📅 Суточный план" }] : []),
@@ -98,9 +101,16 @@ export default function DailyPlanTab() {
     return (
       <Space orientation="vertical" size="large" style={{ width: "100%" }}>
         {areaPicker}
-        <MasterNextStep area={effectiveArea} openLines={openLines} mode="tasks" />
+        <MasterNextStep area={effectiveArea} openLines={openLines} mode={stationMode === "report" ? "report" : "tasks"} />
         <div id="area-tasks">
-          {stationMode === "lines" ? (
+          {stationMode === "report" ? (
+            <>
+              <div id="area-report">
+                <FastReportPanel area={effectiveArea} allowLegacy onOpenTask={setReportCardTask} />
+              </div>
+              <TaskCardDrawer taskId={reportCardTask} onClose={() => setReportCardTask(null)} canManage={canManage} canReport={canReport} />
+            </>
+          ) : stationMode === "lines" ? (
             <AreaTaskLines tasks={tasks} canManage={canManage} canReport={canReport} />
           ) : (
             <AreaTasks tasks={tasks} canManage={canManage} canReport={canReport} />
@@ -560,7 +570,7 @@ function MasterNextStep({
 }: {
   area: string;
   openLines: number;
-  mode: "tasks" | "daily";
+  mode: "tasks" | "daily" | "report";
   isToday?: boolean;
   planned?: number;
   unreported?: number;
@@ -582,7 +592,7 @@ function MasterNextStep({
         title={`Отстаёте: ${mine.length} строк, ${Math.round(qty)} шт — с ${dayjs(since).format("DD.MM")}`}
         text="План прошедших дней не сделан. Сделали, но не отчитались — сдайте отчёт; не успели — скажите начальнику цеха, он перенесёт."
         actionLabel={mode === "tasks" ? "К заданиям ↓" : "К отчёту ↓"}
-        onAction={() => scrollToId(mode === "tasks" ? "area-tasks" : "area-daily")}
+        onAction={() => scrollToId(mode === "tasks" ? "area-tasks" : mode === "report" ? "area-report" : "area-daily")}
       />
     );
   }
@@ -591,6 +601,11 @@ function MasterNextStep({
     return (
       <NextStep tone="action" title={`Открытые строки: ${openLines}`} text="Откройте задание участка, чтобы увидеть строки заказа, материал и выданный штрипс. Отчёт вносится в карточке задания."
         actionLabel="К заданиям ↓" onAction={() => scrollToId("area-tasks")} />
+    );
+  if (mode === "report")
+    return (
+      <NextStep tone="action" title={`Открытых строк: ${openLines}`} text="Найдите нужную деталь через поиск и внесите быстрый отчёт прямо здесь."
+        actionLabel="К быстрому отчёту ↓" onAction={() => scrollToId("area-report")} />
     );
   if (!isToday) return null;
   if (!planned)
