@@ -17,6 +17,7 @@ import ReportModal from "./ReportModal";
 import TaskCardDrawer from "./TaskCardDrawer";
 import { listPlanSlots } from "../../../api/planning";
 import { hasPerm } from "../../../auth/permissions";
+import { rollNo } from "../../../utils/lotNo";
 
 /** Рабочее место мастера участка. В основном режиме показаны открытые
  * задания, а отчёт и сведения о материале доступны в карточке задания.
@@ -37,7 +38,7 @@ export default function DailyPlanTab() {
   const [selectedDate, setSelectedDate] = useState<dayjs.Dayjs>(dayjs());
   const [viewArea, setViewArea] = useState<string | null>(null);
   const [smartBatchingOpen, setSmartBatchingOpen] = useState(false);
-  const [stationMode, setStationMode] = useState<"touch" | "plan">("touch");
+  const [stationMode, setStationMode] = useState<"lines" | "tasks" | "plan">("lines");
   const [reportTarget, setReportTarget] = useState<
     { taskId: number; line: ProductionTaskLine; assignmentId: number; area: string } | null
   >(null);
@@ -70,10 +71,11 @@ export default function DailyPlanTab() {
         {effectiveArea && (
           <Segmented
             value={stationMode}
-            onChange={(v) => setStationMode(v as "touch" | "plan")}
+            onChange={(v) => setStationMode(v as "lines" | "tasks" | "plan")}
             options={[
-              { value: "touch", label: "Задания участка" },
-              { value: "plan", label: "📅 Суточный план" },
+              { value: "lines", label: "Все строки" },
+              { value: "tasks", label: "По заданиям" },
+              ...(areaRequiresDailyPlan(effectiveArea) ? [{ value: "plan", label: "📅 Суточный план" }] : []),
             ]}
           />
         )}
@@ -92,13 +94,17 @@ export default function DailyPlanTab() {
     </Space>
   );
 
-  if (effectiveArea && (stationMode === "touch" || !areaRequiresDailyPlan(effectiveArea))) {
+  if (effectiveArea && (stationMode !== "plan" || !areaRequiresDailyPlan(effectiveArea))) {
     return (
       <Space orientation="vertical" size="large" style={{ width: "100%" }}>
         {areaPicker}
         <MasterNextStep area={effectiveArea} openLines={openLines} mode="tasks" />
         <div id="area-tasks">
-          <AreaTasks tasks={tasks} canManage={canManage} canReport={canReport} />
+          {stationMode === "lines" ? (
+            <AreaTaskLines tasks={tasks} canManage={canManage} canReport={canReport} />
+          ) : (
+            <AreaTasks tasks={tasks} canManage={canManage} canReport={canReport} />
+          )}
         </div>
         <Collapse
           items={[
@@ -423,6 +429,114 @@ function AreaTasks({ tasks, canManage, canReport }: { tasks: ProductionTask[]; c
             {
               title: "",
               render: (_, r) => <Button type="primary" ghost style={{ minHeight: 44 }} onClick={() => setCardTask(r.t.id)}>Открыть задание</Button>,
+            },
+          ]}
+        />
+      )}
+      <TaskCardDrawer taskId={cardTask} onClose={() => setCardTask(null)} canManage={canManage} canReport={canReport} />
+    </Card>
+  );
+}
+
+/** Общий построчный вид открытой работы участка с цепочкой
+ * заказ клиента → задание производства → задание участка → строка. */
+function AreaTaskLines({ tasks, canManage, canReport }: { tasks: ProductionTask[]; canManage: boolean; canReport: boolean }) {
+  const [cardTask, setCardTask] = useState<number | null>(null);
+  const rows = tasks
+    .flatMap((task) =>
+      task.lines
+        .filter((line) => !line.is_closed && !line.production_closed)
+        .map((line) => ({ task, line })),
+    )
+    .sort((a, b) =>
+      (a.task.production_order_name ?? "").localeCompare(b.task.production_order_name ?? "", "ru") ||
+      a.task.id - b.task.id ||
+      (a.line.part_name ?? a.line.line_name).localeCompare(b.line.part_name ?? b.line.line_name, "ru"),
+    );
+
+  return (
+    <Card size="small" title={`Строки участка · ${rows.length}`}>
+      {rows.length === 0 ? (
+        <Typography.Text type="secondary">Открытых строк заданий нет.</Typography.Text>
+      ) : (
+        <ResponsiveTable
+          tableKey="my-area-task-lines"
+          cardBreakpoint="lg"
+          cardTitleColumn="Строка задания"
+          rowKey={(r) => r.line.id}
+          dataSource={rows}
+          pagination={rows.length > 20 ? { pageSize: 20, size: "small", showSizeChanger: true } : false}
+          size="small"
+          scroll={{ x: "max-content" }}
+          onRow={(r) => ({ onClick: () => setCardTask(r.task.id), style: { cursor: "pointer" } })}
+          columns={[
+            {
+              title: "Заказ клиента",
+              render: (_, r) => r.task.external_order_ref ? `№${r.task.external_order_ref}` : "—",
+            },
+            {
+              title: "Задание производства",
+              render: (_, r) => r.task.production_order_name ?? (r.task.production_order_id ? `№${r.task.production_order_id}` : "—"),
+            },
+            {
+              title: "Задание участка",
+              render: (_, r) => (
+                <Space direction="vertical" size={2}>
+                  <Typography.Text strong>№{r.task.id} · {r.task.name ?? r.task.product_model_name ?? "Задание"}</Typography.Text>
+                  {r.task.for_task_id && <UiBadge color="purple">п/ф для задания №{r.task.for_task_id}</UiBadge>}
+                </Space>
+              ),
+            },
+            {
+              title: "Строка задания",
+              render: (_, r) => (
+                <Space direction="vertical" size={2}>
+                  <Typography.Text strong>{r.line.part_name ?? r.line.line_name}</Typography.Text>
+                  {r.line.operation_name && <Typography.Text type="secondary">{r.line.operation_name}</Typography.Text>}
+                  {(r.line.invoice_no || r.line.source_invoices?.length) && (
+                    <Typography.Text type="secondary">Счета: {r.line.invoice_no ?? r.line.source_invoices?.join(", ")}</Typography.Text>
+                  )}
+                </Space>
+              ),
+            },
+            {
+              title: "Плёнка и выдача",
+              render: (_, r) => (
+                <Space direction="vertical" size={2}>
+                  <Typography.Text>{lineFilmLabel(r.line)}{r.line.strip_width_mm ? ` · штрипс ${r.line.strip_width_mm} мм` : ""}</Typography.Text>
+                  {r.line.issued_units.length ? r.line.issued_units.map((unit) => (
+                    <Typography.Text key={unit.id} type="secondary">
+                      №{rollNo(unit.id)} · {unit.width_mm} мм · {unit.length_m} м
+                    </Typography.Text>
+                  )) : r.line.material ? <Typography.Text type="secondary">Рулон ещё не выдан</Typography.Text> : null}
+                </Space>
+              ),
+            },
+            {
+              title: "Готово",
+              render: (_, r) => {
+                const planned = r.line.quantity_pieces;
+                const done = Math.min(r.line.produced_good_pieces, planned);
+                return (
+                  <Space size={8}>
+                    <Progress percent={planned ? Math.round(done / planned * 100) : 0} size="small" style={{ width: 90, margin: 0 }} />
+                    <span>{done} из {planned}</span>
+                  </Space>
+                );
+              },
+            },
+            {
+              title: "",
+              render: (_, r) => (
+                <Button
+                  type="primary"
+                  ghost
+                  style={{ minHeight: 44 }}
+                  onClick={(event) => { event.stopPropagation(); setCardTask(r.task.id); }}
+                >
+                  Открыть задание
+                </Button>
+              ),
             },
           ]}
         />
