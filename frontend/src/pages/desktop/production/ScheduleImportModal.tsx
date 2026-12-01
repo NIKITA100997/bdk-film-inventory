@@ -490,6 +490,18 @@ export default function ScheduleImportModal({
                         <Select
                           size="small"
                           style={{ width: "min(440px, 100%)" }}
+                          popupMatchSelectWidth={false}
+                          styles={{
+                            popup: {
+                              root: { maxWidth: "min(90vw, 900px)" },
+                              listItem: { height: "auto", whiteSpace: "normal" },
+                            },
+                          }}
+                          optionRender={(option) => (
+                            <div style={{ whiteSpace: "normal", overflowWrap: "anywhere", lineHeight: 1.4 }}>
+                              {option.label}
+                            </div>
+                          )}
                           placeholder="Выберите позицию"
                           value={itemChoices[r.name_text]}
                           onChange={(v) => {
