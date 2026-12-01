@@ -76,12 +76,18 @@ export default function Login() {
         )}
         {error && <Alert type="error" title={error} style={{ marginBottom: 16 }} />}
         {!forgot ? (
-          <Form form={form} layout="vertical" onFinish={onFinish}>
+          <Form form={form} name="login" autoComplete="on" layout="vertical" onFinish={onFinish}>
             <Form.Item name="username" label="Логин" rules={[{ required: true }]}>
-              <Input autoFocus />
+              <Input
+                name="username"
+                autoComplete="username"
+                autoCapitalize="none"
+                spellCheck={false}
+                autoFocus
+              />
             </Form.Item>
             <Form.Item name="password" label="Пароль" rules={[{ required: true }]}>
-              <Input.Password />
+              <Input.Password name="password" autoComplete="current-password" />
             </Form.Item>
             <Button type="primary" htmlType="submit" block loading={loading}>
               Войти
@@ -118,7 +124,7 @@ export default function Login() {
               Введите логин — администратор получит заявку на сброс пароля и выдаст вам временный.
             </Typography.Paragraph>
             <Form.Item name="username" label="Логин" rules={[{ required: true, message: "Введите логин" }]}>
-              <Input autoFocus />
+              <Input name="username" autoComplete="username" autoCapitalize="none" spellCheck={false} autoFocus />
             </Form.Item>
             <Button type="primary" htmlType="submit" block loading={loading}>
               Отправить заявку
