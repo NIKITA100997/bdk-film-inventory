@@ -212,7 +212,7 @@ export default function FastReportPanel({
       .filter((fl) => {
         if (narrow) return true;
         if (scope === "pins") return r.pins.has(fl.line.id);
-        if (scope === "work") return fl.onMachine || fl.today || isFilled(r.entryOf(fl.line));
+        if (scope === "work") return fl.line.remaining_pieces > 0 || isFilled(r.entryOf(fl.line));
         return true;
       })
       .filter((fl) => {
@@ -359,7 +359,7 @@ export default function FastReportPanel({
                 onChange={(v) => setScope(v as "pins" | "work" | "all")}
                 options={[
                   { value: "pins", label: `★ Мой набор ${r.pins.size}` },
-                  { value: "work", label: "На станке и на сегодня" },
+                  { value: "work", label: "Ещё в работе" },
                   { value: "all", label: "Все позиции" },
                 ]}
               />
@@ -655,7 +655,7 @@ export default function FastReportPanel({
                 scope === "pins" && !narrow
                   ? "Набор пуст — отметьте ★ позиции, с которыми работаете в эту смену («Все позиции» или «На станке»)."
                   : scope === "work" && !narrow
-                    ? "На станке ничего нет: рулонов не выдано и на сегодня не запланировано. Нажмите «Все позиции»."
+                    ? "Все незавершённые строки показаны. Нажмите «Все позиции», чтобы просмотреть готовые."
                     : "Позиций нет"
               }
             />
