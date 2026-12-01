@@ -536,6 +536,20 @@ def import_schedule(
                 products = products or ProductIndex(db)
                 item, err = products.find(r.name_text)
                 chosen = (item_choices or {}).get(r.name_text)
+                if item is None and chosen == 0 and products.last_candidates:
+                    # Оператор явно решил завести отдельную позицию, а не
+                    # связывать строку счёта с одним из похожих изделий.
+                    from app.services.naryad_import import base_name
+
+                    ir.item_name = " ".join(base_name(r.name_text).split())
+                    ir.exists, ir.type_name = False, "новое изделие"
+                    ir.series, ir.size = "", ""
+                    ir.color = decor_of(r.name_text) or ""
+                    ir.notes.append("новое изделие — заведётся без этапов («в работе» → «Готово»)")
+                    row_items[-1] = "__new__"
+                    out.append(ir)
+                    values_by_row.append({})
+                    continue
                 if item is None and chosen and any(c.id == chosen for c in products.last_candidates):
                     # выбрали в окне загрузки — запомнить синонимом, дальше найдётся сам
                     item, err = db.get(Item, chosen), None
@@ -610,7 +624,11 @@ def import_schedule(
                     matches = type_rules.find_items_by_values(db, rt, values, index=item_index)
                     chosen_id = (item_choices or {}).get(r.name_text)
                     chosen = next((item for item in matches if item.id == chosen_id), None)
-                    if chosen is not None:
+                    if chosen_id == 0 and len(matches) > 1:
+                        # Новый вариант с теми же конструктивными параметрами
+                        # создаётся по правилам типа и получает техкарту.
+                        row_items[-1] = "__force_new__"
+                    elif chosen is not None:
                         row_items[-1] = chosen
                         ir.exists, ir.item_id, ir.item_name = True, chosen.id, chosen.name
                     elif len(matches) == 1:
@@ -642,10 +660,10 @@ def import_schedule(
         if fixed == "__new__":
             item = new_product(db, r.name_text)
             ir.item_id, ir.item_name = item.id, item.name
-        elif fixed is not None:
+        elif fixed is not None and fixed != "__force_new__":
             item = fixed
         else:
-            item, created, errors = type_rules.ensure_item(db, rt, values)
+            item, created, errors = type_rules.ensure_item(db, rt, values, force_new=fixed == "__force_new__")
             if errors:
                 ir.errors.extend(errors)
                 return out, parse_errors, None

@@ -199,7 +199,12 @@ export default function ScheduleImportModal({
   return (
     <Modal
       open
-      width={1100}
+      width="100vw"
+      style={{ top: 0, maxWidth: "100vw", margin: 0, paddingBottom: 0 }}
+      styles={{
+        container: { height: "100dvh", borderRadius: 0, display: "flex", flexDirection: "column" },
+        body: { flex: 1, minHeight: 0, overflowY: "auto", padding: 16 },
+      }}
       title={
         forCustomer
           ? "Заказы клиентов из счёта 1С или графика"
@@ -209,7 +214,7 @@ export default function ScheduleImportModal({
       }
       onCancel={onClose}
       footer={
-        <Space>
+        <Space wrap>
           <Button onClick={onClose}>Закрыть</Button>
           <Button disabled={!text.trim() || effectiveType == null} loading={run.isPending && run.variables === true} onClick={() => run.mutate(true)}>
             Разобрать
@@ -462,7 +467,7 @@ export default function ScheduleImportModal({
               size="small"
               rowKey={(_, i) => String(i)}
               pagination={{ pageSize: 50 }}
-              scroll={{ y: 360, x: "max-content" }}
+              scroll={{ y: "calc(100dvh - 500px)", x: "max-content" }}
               dataSource={preview.rows}
               columns={[
                 { title: "Счёт", dataIndex: "invoice_no" },
@@ -481,11 +486,11 @@ export default function ScheduleImportModal({
                   render: (_, r) =>
                     (r.candidates ?? []).length > 0 ? (
                       <Space orientation="vertical" size={2}>
-                        <Typography.Text type="warning">Подходит несколько — выберите (запомнится):</Typography.Text>
+                        <Typography.Text type="warning">Подходит несколько — выберите существующую позицию или создайте новую:</Typography.Text>
                         <Select
                           size="small"
-                          style={{ width: 380 }}
-                          placeholder="Какая позиция"
+                          style={{ width: "min(440px, 100%)" }}
+                          placeholder="Выберите позицию"
                           value={itemChoices[r.name_text]}
                           onChange={(v) => {
                             // один выбор — на все строки с теми же вариантами (одна коробка в разных декорах)
@@ -495,7 +500,10 @@ export default function ScheduleImportModal({
                             setItemChoices(choicesRef.current);
                             run.mutate(true);
                           }}
-                          options={(r.candidates ?? []).map((c) => ({ value: c.id, label: c.name }))}
+                          options={[
+                            ...(r.candidates ?? []).map((c) => ({ value: c.id, label: c.name })),
+                            { value: 0, label: "＋ Создать новую позицию по этим параметрам" },
+                          ]}
                         />
                       </Space>
                     ) : r.errors.length > 0 ? (

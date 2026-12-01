@@ -571,7 +571,7 @@ def list_param_codes(type_: ItemType) -> dict[str, set[str]]:
 
 
 
-def ensure_item(db: Session, type_: ItemType, values: dict[int, object]) -> tuple[Item | None, bool, list[str]]:
+def ensure_item(db: Session, type_: ItemType, values: dict[int, object], *, force_new: bool = False) -> tuple[Item | None, bool, list[str]]:
     """Позиция по типу и значениям свойств (без commit): название — по
     шаблону типа, техкарта — по его правилам. Такая позиция уже есть —
     вернуть её (одна позиция на сочетание свойств). Возвращает (позиция,
@@ -603,9 +603,9 @@ def ensure_item(db: Session, type_: ItemType, values: dict[int, object]) -> tupl
             ]
         return existing, False, []
     matches = find_items_by_values(db, type_, values)
-    if len(matches) == 1:
+    if len(matches) == 1 and not force_new:
         return matches[0], False, []
-    if len(matches) > 1:
+    if len(matches) > 1 and not force_new:
         names = "; ".join(item.name for item in matches[:5])
         suffix = " …" if len(matches) > 5 else ""
         return None, False, [
