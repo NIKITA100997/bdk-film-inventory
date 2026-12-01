@@ -20,6 +20,9 @@ import { listPlanSlots } from "../../../api/planning";
 import { hasPerm } from "../../../auth/permissions";
 import { rollNo } from "../../../utils/lotNo";
 
+const isOpenProductionLine = (line: ProductionTaskLine) =>
+  !line.is_closed && !line.production_closed && line.remaining_pieces > 0.001;
+
 /** Рабочее место мастера участка. По умолчанию открыт быстрый отчёт с
  * поиском; общий список строк и сводка по заданиям доступны отдельными
  * режимами. Планировщик смены остаётся отдельным режимом для участков,
@@ -55,7 +58,7 @@ export default function DailyPlanTab() {
 
   const tasksQuery = useQuery({ queryKey: ["production-tasks", "active"], queryFn: listActiveProductionTasks });
   const tasks = (tasksQuery.data ?? []).filter((t) => (!effectiveArea || t.area === effectiveArea) && t.is_active);
-  const openLines = tasks.reduce((n, t) => n + t.lines.filter((l) => !l.is_closed && !l.production_closed).length, 0);
+  const openLines = tasks.reduce((n, t) => n + t.lines.filter(isOpenProductionLine).length, 0);
 
   const areaPicker = (
     <Space wrap align="center" style={{ width: "100%", justifyContent: "space-between" }}>
@@ -455,7 +458,7 @@ function AreaTaskLines({ tasks, canManage, canReport }: { tasks: ProductionTask[
   const rows = tasks
     .flatMap((task) =>
       task.lines
-        .filter((line) => !line.is_closed && !line.production_closed)
+        .filter(isOpenProductionLine)
         .map((line) => ({ task, line })),
     )
     .sort((a, b) =>
