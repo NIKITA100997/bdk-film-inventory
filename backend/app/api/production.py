@@ -2293,8 +2293,9 @@ def _line_op_seq(db: Session, line: ProductionTaskLine, area: str | None) -> int
         stage = db.get(PartStage, line.part_stage_id)
         if stage is not None:
             return int(stage.sequence_order or 0)
-    from app.api.production_monitor import _area_op_sequence
-    return int(_area_op_sequence(area or "") or 0)
+    from app.services.operation_sequence import area_operation_sequence
+
+    return area_operation_sequence(area or "", line.part_name)
 
 
 def _close_previous_stages(

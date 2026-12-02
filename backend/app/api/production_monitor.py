@@ -23,6 +23,7 @@ from app.models.production_orders import ORDER_RELEASED, ProductionOrder, Produc
 from app.models.sites import Site
 from app.services.door_cols import door_cols
 from app.services.item_attrs import effective_direction
+from app.services.operation_sequence import area_operation_sequence
 from app.services.task_line_sources import has_missing_order_source, source_allocations
 
 router = APIRouter(prefix="/production-monitor", tags=["production-monitor"])
@@ -254,51 +255,38 @@ def production_monitor(include_done: bool = False, db: Session = Depends(get_db)
                 op_name = "Окутка доборов (Фабрика)"
             else:
                 op_name = "Ламинация (Фабрика)"
-            op_sequence = 51
         elif t.area == "uchastok_membranno_vakuumnykh_pressov":
             op_name = "Ламинация (прессы)"
-            op_sequence = 50
         elif t.area == "skleyka_mdf_s_zagotovkoy":
             p_name = (ln.part_name or "").lower()
             if "распил" in p_name or "заготовк" in p_name:
                 op_name = "Распил заготовок"
-                op_sequence = 20
             else:
                 op_name = area_obj.name if area_obj else t.area
-                op_sequence = 25
         elif t.area == "frezerovka_laminirovannykh_paneley":
             op_name = "Фрезеровка ламинир."
-            op_sequence = 60
         elif t.area in ("frezerovka", "frezerovka_paneley"):
             op_name = "Фрезеровка"
-            op_sequence = 30
         elif t.area in ("shlifovka", "shlifovka_paneley"):
             op_name = "Шлифовка"
-            op_sequence = 40
         elif t.area == "sborka_karkasov":
             op_name = "Сборка каркаса"
-            op_sequence = 10
         elif t.area == "skleyka_shchitov":
             op_name = "Склейка щитов"
-            op_sequence = 70
         elif t.area == "frezerovka_perimetra_shchitov":
             op_name = "Фрезеровка периметра"
-            op_sequence = 75
         elif t.area == "kromka_shchitovykh_dverey":
             op_name = "Кромка"
-            op_sequence = 80
         elif t.area == "frezerovka_pod_zamok":
             op_name = "Фрезеровка под замок"
-            op_sequence = 85
         elif t.area == "sborka_shchitovykh_dverey":
             op_name = "Сборка"
-            op_sequence = 90
         elif t.area == "upakovka_shchitovykh_dverey":
             op_name = "Упаковка"
-            op_sequence = 95
         else:
             op_name = area_obj.name if area_obj else t.area
-            op_sequence = 100
+        if not stage_obj:
+            op_sequence = area_operation_sequence(t.area, ln.part_name)
 
         is_quick = bool(
             t.is_active and not ln.is_closed
