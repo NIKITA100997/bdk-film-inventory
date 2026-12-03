@@ -198,6 +198,8 @@ class ProductionTaskLine(Base):
     program: Mapped[str | None] = mapped_column(String(128), nullable=True)
     instruction: Mapped[str | None] = mapped_column(String(255), nullable=True)
     manual_changes: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    # Маршрут при запуске начинается со следующей операции после готовой заготовки.
+    starts_part_after_blank: Mapped[bool] = mapped_column(default=False, server_default="false")
 
     task: Mapped[ProductionTask] = relationship(back_populates="lines")
     reports: Mapped[list["ProductionTaskLineReport"]] = relationship(

@@ -14,6 +14,7 @@
     не трогает.
 Мощность участков пока не задаётся (решение пользователя)."""
 
+import re
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -122,6 +123,49 @@ class PfNeed:
     factory_area: str | None = None
     factory_min_pieces: float | None = None
     mdf: tuple[str, ...] = ()
+
+
+_SHIELD_PANELS = {"Панель щитовая фрезерованная", "Панель щитовая ламинированная"}
+_BLANK_SIZE = re.compile(r"(\d+(?:[.,]\d+)?)\s*[хx×]\s*\d+\s*[хx×]\s*\d+", re.I)
+
+
+def _starts_after_blank(db: Session, part: Part, stages: list[PartStage]) -> bool:
+    """Убираем первый распил панели только при однозначном распиле её заготовки."""
+    if len(stages) < 3 or stages[0].name != "Распил" or not stages[0].area:
+        return False
+    panel = part.item
+    if panel is None or panel.type is None or panel.type.name not in _SHIELD_PANELS:
+        return False
+    next_stage = stages[1]
+    if next_stage.name not in {"Фрезеровка", "Шлифовка"} or not next_stage.area:
+        return False
+    components = db.query(ItemComponent).filter_by(parent_item_id=panel.id).all()
+    if len(components) != 1:
+        return False
+    c = components[0]
+    if c.stage_id != next_stage.id or c.qty_per_unit != 1 or c.alt_group is not None or c.from_defect:
+        return False
+    blank = db.query(Part).filter_by(item_id=c.component_item_id, is_active=True).first()
+    if blank is None or blank.item is None or blank.item.type is None or blank.item.type.name != "Заготовка МДФ":
+        return False
+    if not part.width_mm or not part.length_m or (blank.width_mm, blank.length_m) != (part.width_mm, part.length_m):
+        return False
+    panel_size, blank_size = _BLANK_SIZE.search(part.name), _BLANK_SIZE.search(blank.name)
+    if not panel_size or not blank_size or float(panel_size[1].replace(",", ".")) != float(blank_size[1].replace(",", ".")):
+        return False
+    from app.services.type_rules import item_chars_cached
+
+    def mdf(item_id: int) -> str | None:
+        return next((c["value"] for c in item_chars_cached(db, item_id) if c["code"] == "мдф"), None)
+
+    panel_mdf = mdf(panel.id)
+    if not panel_mdf or panel_mdf != mdf(blank.item_id):
+        return False
+    blank_stages = sorted(blank.stages, key=lambda s: s.sequence_order)
+    return (
+        len(blank_stages) == 2 and blank_stages[0].name == "Распил"
+        and blank_stages[0].area == stages[0].area and not blank_stages[1].area
+    )
 
 
 def _pf_components(db: Session, item: Item) -> list[tuple[Part, float, int]]:
@@ -258,6 +302,7 @@ def release_pf(
     # для какой ламинации (20.10): панель — её площадка; заготовка под панель — площадка панели
     dest_of: dict[tuple[int, int], str] = {}
     site_names = {a.code: (db.get(Site, a.site_id).name if a.site_id else a.name) for a in db.query(Area)}
+    starts_after_blank: dict[int, bool] = {}
     # Сначала верхний уровень — чтобы у вложенных было «под» какое задание и какая ламинация.
     for pick in sorted(picks, key=lambda p: depth_of.get((p.order_line_id, p.part_id, p.consumer_part_id), 0 if p.consumer_part_id is None else 1)):
         part = db.get(Part, pick.part_id)
@@ -271,6 +316,11 @@ def release_pf(
             continue
         stages = sorted(part.stages, key=lambda s: s.sequence_order)
         ops = stages[:-1] if len(stages) > 1 else stages
+        if part.id not in starts_after_blank:
+            starts_after_blank[part.id] = _starts_after_blank(db, part, stages)
+        starts_from_blank = starts_after_blank[part.id]
+        if starts_from_blank:
+            ops = ops[1:]
         fs = film_stage(part.stages)
         lam_choice = pick.lamination_area
         if fs is not None:
@@ -313,6 +363,7 @@ def release_pf(
             film = lamination_line_film(db, part, stage, area) if is_film(stage) else {}
             line = ProductionTaskLine(
                 quantity_pieces=qty, part_stage_id=stage.id, part_id=part.id, part_name=part.name,
+                starts_part_after_blank=starts_from_blank and stage is ops[0],
                 width_mm=float(part.width_mm or 0), length_m=film.pop("length_m", 0), order_line_id=pick.order_line_id,
                 **film,
             )
@@ -374,17 +425,24 @@ class OrderChains:
 
 
 def order_chains(db: Session, order: ProductionOrder) -> OrderChains:
+    from app.services.task_line_sources import source_allocations
+
     tasks = db.query(ProductionTask).filter(ProductionTask.production_order_id == order.id).all()
     lines = [ln for t in tasks for ln in t.lines]
     stage_of = {
         s.id: s for s in db.query(PartStage).filter(PartStage.id.in_({ln.part_stage_id for ln in lines if ln.part_stage_id}))
     } if lines else {}
     task_of = {ln.id: t for t in tasks for ln in t.lines}
+    sources = source_allocations(db, lines)
+    by_source: dict[int | None, list[ProductionTaskLine]] = defaultdict(list)
     chains: dict[ChainKey, list[ProductionTaskLine]] = defaultdict(list)
     for ln in lines:
         stage = stage_of.get(ln.part_stage_id) if ln.part_stage_id else None
         owner = stage.part_id if stage is not None and stage.part_id else None
-        chains[(ln.order_line_id, owner)].append(ln)
+        # После объединения строк одна операция может обслуживать несколько дверей.
+        for source_id in sources.get(ln.id) or [ln.order_line_id]:
+            chains[(source_id, owner)].append(ln)
+            by_source[source_id].append(ln)
     for chain in chains.values():
         chain.sort(key=lambda ln: stage_of[ln.part_stage_id].sequence_order if ln.part_stage_id in stage_of else 0)
     parts = {p.id: p for p in db.query(Part).filter(Part.id.in_({o for _, o in chains if o}))} if chains else {}
@@ -396,9 +454,7 @@ def order_chains(db: Session, order: ProductionOrder) -> OrderChains:
         comps = db.query(ItemComponent).filter(ItemComponent.component_item_id == part.item_id).all() if part and part.item_id else []
         found = []
         for c in comps:
-            for ln in lines:
-                if ln.order_line_id != ol:
-                    continue
+            for ln in by_source[ol]:
                 st = stage_of.get(ln.part_stage_id)
                 if st is None or st.item_id != c.parent_item_id:
                     continue
@@ -448,7 +504,8 @@ def schedule_order(db: Session, order: ProductionOrder, user_id: int, today: dat
             ln = chain[i]
             area = task_of[ln.id].area
             d = to_workday(d, forward=False, area=area)
-            dates[ln.id] = d
+            # Общая партия должна быть готова к самому раннему из её потребителей.
+            d = dates[ln.id] = min(d, dates.get(ln.id, d))
             d = add_workdays(d, -max(1, lead.get(area, 1)), area)
 
     # Двери и строки без операций — от последнего дня.
@@ -456,22 +513,20 @@ def schedule_order(db: Session, order: ProductionOrder, user_id: int, today: dat
         if owner is None:
             place_chain(chain, last_day)
     # П/ф — к операции, на которой расходуются; вложенные — после своих родителей.
-    pending = [(ol, owner) for ol, owner in chains if owner is not None]
+    part_keys = [(ol, owner) for ol, owner in chains if owner is not None]
     for _ in range(MAX_DEPTH + 1):
-        rest = []
-        for ol, owner in pending:
+        previous = dates.copy()
+        for ol, owner in part_keys:
             consumer_dates = [dates[x] for x in oc.consumers.get((ol, owner), []) if x in dates]
             if consumer_dates:
                 chain = chains[(ol, owner)]
                 end = add_workdays(min(consumer_dates), -max(1, lead.get(task_of[chain[-1].id].area, 1)))
                 place_chain(chain, end)
-            elif any(ln.id not in dates for ln in chains[(ol, owner)]):
-                rest.append((ol, owner))
-        if not rest or rest == pending:
-            for ol, owner in rest:  # потребитель не нашёлся — к последнему дню
-                place_chain(chains[(ol, owner)], add_workdays(last_day, -1))
+        if dates == previous:
             break
-        pending = rest
+    for key in part_keys:
+        if any(ln.id not in dates for ln in chains[key]):
+            place_chain(chains[key], add_workdays(last_day, -1))
 
     # Не успеваем (или отгрузки нет) — сдвиг вперёд до сегодня.
     earliest = min(dates.values())

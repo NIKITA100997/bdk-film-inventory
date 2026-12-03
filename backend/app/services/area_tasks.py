@@ -101,12 +101,13 @@ def apply_report_to_part_units(
     note: str | None,
     user_id: int,
     occurred_at: datetime,
+    starts_part_after_blank: bool = False,
 ) -> None:
     """Одна транзакция вызывающего кода; сессия с autoflush=False, поэтому
     flush после каждой фазы — иначе брак не увидел бы, что хорошие уже ушли."""
     stages = _ordered_stages(stage)
     idx = next(i for i, s in enumerate(stages) if s.id == stage.id)
-    is_first = idx == 0
+    is_first = idx == 0 or starts_part_after_blank
     has_next = idx + 1 < len(stages)
 
     if good_pieces > 0:

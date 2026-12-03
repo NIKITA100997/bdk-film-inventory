@@ -29,6 +29,7 @@ def _merge_key(ln: ProductionTaskLine) -> tuple:
     return (
         ln.part_id, ln.part_stage_id, ln.material_id, ln.color_id, ln.thickness_id, f(ln.strip_width_mm), f(ln.length_m),
         ln.program or None, ln.instruction or None,
+        ln.starts_part_after_blank,
     )
 
 

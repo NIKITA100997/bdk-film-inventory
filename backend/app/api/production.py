@@ -1633,6 +1633,7 @@ def _build_operation_report(
                     db, stage=stage, area=line.task.area, good_pieces=payload.good_pieces,
                     defect_pieces=payload.defect_pieces, defect_reason=payload.defect_reason, note=payload.note,
                     user_id=user.id, occurred_at=datetime.now(timezone.utc),
+                    starts_part_after_blank=line.starts_part_after_blank,
                 )
             # Комплектующие, которые по составу расходуются на этой операции
             # (единая модель, п.4): и на годные, и на брак.
