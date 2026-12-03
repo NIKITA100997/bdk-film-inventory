@@ -121,33 +121,7 @@ class PfNeed:
     lamination_area: str | None = None
     factory_area: str | None = None
     factory_min_pieces: float | None = None
-    # ламинация только на этой площадке (20.10): панель фрезеруют после
-    # ламинации (ПЭТ, молдинг М5х3/М3х3) — фрезеровка на Фабрике, значит и
-    # ламинация там; выбор площадки не нужен
-    lam_forced: str | None = None
     mdf: tuple[str, ...] = ()
-
-
-def lam_forced_area(db: Session, consumer: Part | None, target: str | None, stage_id: int) -> str | None:
-    """Фрезеровка после ламинации (20.10): у детали-потребителя есть
-    операция фрезеровки (нужна программа) на площадке, куда уходят крупные
-    партии ламинации (Фабрика) — ламинация только там."""
-    from app.services.operation_roles import needs_program
-
-    if consumer is None or not target:
-        return None
-    t = db.get(Area, target)
-    if t is None or t.site_id is None:
-        return None
-    use_stage = next((st for st in consumer.stages if st.id == stage_id), None)
-    if use_stage is None:
-        return None
-    for st in consumer.stages:
-        if st.sequence_order >= use_stage.sequence_order and needs_program(st) and st.area:
-            a = db.get(Area, st.area)
-            if a is not None and a.site_id == t.site_id:
-                return target
-    return None
 
 
 def _pf_components(db: Session, item: Item) -> list[tuple[Part, float, int]]:
@@ -226,8 +200,6 @@ def order_pf_needs(db: Session, order: ProductionOrder) -> list[PfNeed]:
                     lamination_area=lam.area if target else None,
                     factory_area=target,
                     factory_min_pieces=min_pieces,
-                    lam_forced=lam_forced_area(db, db.get(Part, consumer_part_id) if consumer_part_id else None, target, stage_id)
-                    if lam is not None else None,
                     mdf=mdf_for(part.item_id) if part.item_id else (),
                 )
             )
@@ -282,7 +254,6 @@ def release_pf(
     tasks: dict[tuple, ProductionTask] = {}
     all_needs = order_pf_needs(db, order) if needs is None else needs
     consumer_stage = {(n.order_line_id, n.part_id, n.consumer_part_id): n.consumer_stage_id for n in all_needs}
-    forced = {(n.order_line_id, n.part_id, n.consumer_part_id): n.lam_forced for n in all_needs if n.lam_forced}
     depth_of = {(n.order_line_id, n.part_id, n.consumer_part_id): n.depth for n in all_needs}
     # для какой ламинации (20.10): панель — её площадка; заготовка под панель — площадка панели
     dest_of: dict[tuple[int, int], str] = {}
@@ -301,7 +272,7 @@ def release_pf(
         stages = sorted(part.stages, key=lambda s: s.sequence_order)
         ops = stages[:-1] if len(stages) > 1 else stages
         fs = film_stage(part.stages)
-        lam_choice = forced.get((pick.order_line_id, pick.part_id, pick.consumer_part_id)) or pick.lamination_area
+        lam_choice = pick.lamination_area
         if fs is not None:
             dest = lam_choice or fs.area
         else:

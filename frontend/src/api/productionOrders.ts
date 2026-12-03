@@ -178,8 +178,6 @@ export interface PfNeed {
   lamination_area: string | null;
   factory_area: string | null;
   factory_min_pieces: number | null;
-  /** площадка ламинации задана маршрутом (20.10): фрезеровка после ламинации — на Фабрике */
-  lam_forced?: string | null;
   mdf?: string[];
   /** Предложено взять со склада (в резерв под заказ) и запустить; режим детали. */
   from_stock?: number;

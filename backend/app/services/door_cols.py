@@ -12,78 +12,60 @@ def _num(v) -> str:
     return re.sub(r"\s*мм$", "", str(v or "")).strip()
 
 
-def edge_label(by: dict, text: str = "") -> str:
-    """«ABS 2 мм, черная» / «алюминий Black»."""
-    p = edge_parts(by, text)
-    if not p.get("edge_type"):
-        return ""
-    if "?" in p["edge_type"]:
-        return p["edge_type"] + (f" ({p['edge_color']})" if p.get("edge_color") else "")
-    return p["edge_type"] + (f", {p['edge_color']}" if p.get("edge_color") else "")
+_EDGE = re.compile(r"\bкромк[а-яё]*\s+", re.I)
+_SIDES = re.compile(r"^(?:с\s+)?([24])\s*(?:[-–]?\s*[хx](?!\d)(?:\s+сторон\w*)?|сторон\w*)", re.I)
+_EDGE_KIND = re.compile(r"\b(?:abs|абс|пэт|pet|алюмин\w*|alum\w*)\b", re.I)
 
 
-_SIDES = re.compile(r"(?<!\d)([24])\s*-?\s*(?:х|x|сторон\w*)", re.I)
+def _edge_fields(text: str) -> tuple[str, str, str]:
+    material = _EDGE_KIND.search(text)
+    thickness = _THICK.search(text)
+    kind = material.group().lower() if material else ""
+    color = " ".join(_THICK.sub(" ", _EDGE_KIND.sub(" ", text)).split()).strip(" ,.:—-")
+    return kind, thickness.group(1).replace(".", ",") if thickness else "", color
 
 
-def edge_parts(by: dict, text: str) -> dict:
-    """Кромка по столбцам (20.10, лист «Кромка»): тип с толщиной («ABS 2 мм»,
-    «ПЭТ 1 мм», «алюминий»), цвет и сколько сторон — из наименования
-    («кромка 4х», «кромка с 2-х сторон»)."""
-    kind = str(by.get("кромка") or "").lower()
-    color = str(by.get("цвет_кромки") or "").strip()
-    m = _SIDES.search(text or "")
-    sides = int(m.group(1)) if m else None
+def _edge_clause(text: str) -> tuple[str, str, str, int | None]:
+    kind = thickness = color = ""
+    sides = None
+    for clause in _EDGE.split(text or "")[1:]:
+        clause = re.split(r"[();]|,(?!\d)|\s+[—–-]\s+", clause, maxsplit=1)[0].strip(" :")
+        side = _SIDES.match(clause)
+        if side:
+            sides = int(side.group(1))
+            clause = clause[side.end():].lstrip(" ,:")
+        if not clause or clause[0].isdigit():
+            # После количества сторон часто идут размеры двери и декор.
+            if not _THICK.match(clause):
+                continue
+        k, t, c = _edge_fields(clause)
+        kind, thickness, color = k or kind, t or thickness, c or color
+    return kind, thickness, color, sides
 
-    if not kind and not color:
-        # Извлечение параметров кромки из текста (названия детали или строки заказа)
-        m_edge = re.search(r"кромк[а-я]*\s+([^,;]+)", text or "", re.I)
-        edge_raw = m_edge.group(1).strip() if m_edge else ""
-        if not edge_raw and ("алюм" in (text or "").lower() or "alum" in (text or "").lower()):
-            edge_raw = "алюминий"
-        if not edge_raw:
-            return {"edge_type": "", "edge_color": "", "edge_sides": sides}
 
-        th_m = _THICK.search(edge_raw)
-        th_val = th_m.group(1).replace(".", ",") if th_m else ""
-        pet = bool(re.search(r"(?i)\bпэт\b|\bpet\b", edge_raw))
-        alum = bool(re.search(r"(?i)алюм|alum", edge_raw))
-        abs_kind = bool(re.search(r"(?i)\babs\b|\bабс\b", edge_raw))
-
-        if alum:
-            edge_type = "алюминий"
-        elif pet:
-            edge_type = f"ПЭТ {th_val or '1'} мм"
-        elif abs_kind or th_val:
-            edge_type = f"ABS {th_val or '2'} мм"
-        else:
-            edge_type = "ABS 2 мм" if edge_raw else ""
-
-        color_clean = edge_raw
-        color_clean = re.sub(r"(?i)\babs\b|\bабс\b|\bпэт\b|\bpet\b|алюмин\w*|alum\w*", "", color_clean)
-        color_clean = re.sub(r"\d+(?:[.,]\d+)?\s*мм", "", color_clean, flags=re.I)
-        color_clean = re.sub(r"(?:с\s*)?\d\s*-?\s*(?:х|x|сторон\w*)", "", color_clean, flags=re.I)
-        color_clean = " ".join(color_clean.split()).strip()
-
-        return {
-            "edge_type": edge_type,
-            "edge_color": color_clean,
-            "edge_sides": sides,
-        }
-
-    if "алюм" in kind or "alum" in kind:
-        return {"edge_type": "алюминий", "edge_color": color, "edge_sides": sides}
-    th = _THICK.search(color) or _THICK.search(text or "")
-    pet = bool(re.search(r"(?i)пэт|pet", color) or re.search(r"(?i)пэт|pet", kind) or re.search(r"(?i)пэт|pet", text or ""))
-    rest = re.sub(r"(?i)\babs\b|пэт|\bpet\b", " ", _THICK.sub(" ", color))
-    rest = " ".join(rest.split())
-    base = "ПЭТ" if pet else "ABS"
-    default_th = "1" if pet else "2"
-    th_val = th.group(1).replace(".", ",") if th else default_th
-    return {
-        "edge_type": f"{base} {th_val} мм",
-        "edge_color": rest,
-        "edge_sides": sides,
-    }
+def edge_parts(by: dict, text: str, fallback_text: str = "") -> dict:
+    """Исполнение кромки из строки заказа, затем из свойств позиции."""
+    src_kind, src_thickness, src_color, sides = _edge_clause(text)
+    saved_kind, saved_thickness, _ = _edge_fields(str(by.get("кромка") or ""))
+    value_kind, value_thickness, value_color = _edge_fields(str(by.get("цвет_кромки") or ""))
+    fallback_kind, fallback_thickness, fallback_color, fallback_sides = _edge_clause(fallback_text)
+    kind = src_kind or value_kind or saved_kind or fallback_kind
+    color = src_color or value_color or fallback_color
+    thickness = src_thickness
+    if not thickness and (not src_kind or src_kind == (value_kind or saved_kind)):
+        thickness = value_thickness or saved_thickness
+    if not thickness and (not kind or kind == fallback_kind):
+        thickness = fallback_thickness
+    sides = sides if sides is not None else fallback_sides
+    if kind.startswith(("алюм", "alum")):
+        edge_type = "алюминий"
+    elif kind in ("пэт", "pet"):
+        edge_type = f"ПЭТ {thickness or '1'} мм"
+    elif kind or color or thickness or sides or by.get("кромка"):
+        edge_type = f"ABS {thickness or '2'} мм"
+    else:
+        edge_type = ""
+    return {"edge_type": edge_type, "edge_color": color, "edge_sides": sides}
 
 
 def door_cols(chars: list[dict], source: str | None = None, fallback_name: str | None = None) -> dict:
@@ -127,13 +109,12 @@ def door_cols(chars: list[dict], source: str | None = None, fallback_name: str |
         if half > 0 and parts[:half] == parts[half:half*2]:
             col = " ".join(parts[:half])
 
-    combined_text = " ".join(filter(None, [source, fallback_name]))
-    ep = edge_parts(by, combined_text)
+    ep = edge_parts(by, source or "", fallback_name or "")
     return {
         "series": str(by.get("серия") or "") or (re.search(r"\b([А-ЯA-Z]-\d+(?:\.\d+)?)\b", src).group(1) if re.search(r"\b([А-ЯA-Z]-\d+(?:\.\d+)?)\b", src) else ""),
         "size": size_str,
         "color": col,
         "source": src,
-        "edge": edge_label(by, combined_text),
+        "edge": ", ".join(filter(None, [ep["edge_type"], ep["edge_color"]])) if ep["edge_type"] else "",
         **ep,
     }

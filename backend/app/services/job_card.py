@@ -53,6 +53,8 @@ def build_job_card(
 
     # Группировка материалов: (material, color, thickness, strip_width_mm) -> dict
     materials_map: dict[tuple, dict] = {}
+    order_source = {line.id: line.source_text for line in order.lines} if order else {}
+    source_by_task_line = {line.id: order_source.get(line.order_line_id) for line in task.lines}
 
     for l in task_out.lines:
         total_qty += l.quantity_pieces
@@ -100,7 +102,7 @@ def build_job_card(
         mat_label = " · ".join(mat_parts) if mat_parts else "—"
 
         # Извлечение параметров кромки (ABS/ПЭТ/алюминий, цвет, стороны)
-        edge_data = door_cols(l.item_chars, None, l.part_name)
+        edge_data = door_cols(l.item_chars, source_by_task_line.get(l.id), l.part_name)
 
         lines_out.append(
             JobCardLineOut(

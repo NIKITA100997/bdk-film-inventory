@@ -1,7 +1,7 @@
 import type { ItemChar } from "../components/ItemChars";
 
 const THICK_RE = /(\d+(?:[.,]\d+)?)\s*мм/i;
-const SIDES_RE = /(?<!\d)([24])\s*-?\s*(?:х|x|сторон\w*)/i;
+const SIDES_RE = /^(?:с\s+)?([24])\s*(?:[-–]?\s*[хx](?!\d)(?:\s+сторон[а-яё]*)?|сторон[а-яё]*)/i;
 
 export interface DoorEdgeInfo {
   edge_type: string | null;
@@ -21,84 +21,42 @@ export interface DoorColsInfo extends DoorEdgeInfo {
   filler?: string | null;
 }
 
-export function parseEdgeInfo(chars?: ItemChar[] | null, text?: string | null): DoorEdgeInfo {
-  const by: Record<string, string> = {};
-  for (const c of chars ?? []) {
-    by[c.code] = c.value;
-  }
+const EDGE_KIND = /(?<![а-яёa-z])(?:abs|абс|пэт|pet|алюмин[а-яё]*|alum[a-z]*)(?![а-яёa-z])/i;
 
-  const rawText = text || "";
-  const sidesMatch = rawText.match(SIDES_RE);
-  const sides = sidesMatch ? parseInt(sidesMatch[1], 10) : null;
-
-  const kind = (by["кромка"] || "").toLowerCase();
-  const color = (by["цвет_кромки"] || "").trim();
-
-  if (!kind && !color) {
-    const edgeMatch = rawText.match(/кромк[а-я]*\s+([^,;]+)/i);
-    let edgeRaw = edgeMatch ? edgeMatch[1].trim() : "";
-    if (!edgeRaw && (/алюм/i.test(rawText) || /alum/i.test(rawText))) {
-      edgeRaw = "алюминий";
-    }
-    if (!edgeRaw) {
-      return { edge_type: null, edge_color: null, edge_sides: sides, edge_label: null };
-    }
-
-    const thMatch = edgeRaw.match(THICK_RE);
-    const thVal = thMatch ? thMatch[1].replace(".", ",") : "";
-    const isPet = /\bпэт\b|\bpet\b/i.test(edgeRaw);
-    const isAlum = /алюм|alum/i.test(edgeRaw);
-    const isAbs = /\babs\b|\bабс\b/i.test(edgeRaw);
-
-    let edgeType = "ABS 2 мм";
-    if (isAlum) edgeType = "алюминий";
-    else if (isPet) edgeType = `ПЭТ ${thVal || "1"} мм`;
-    else if (isAbs || thVal) edgeType = `ABS ${thVal || "2"} мм`;
-    else if (edgeRaw) edgeType = "ABS 2 мм";
-
-    let colorClean = edgeRaw
-      .replace(/\babs\b|\bабс\b|\bпэт\b|\bpet\b|алюмин\w*|alum\w*/gi, "")
-      .replace(/\d+(?:[.,]\d+)?\s*мм/gi, "")
-      .replace(/(?:с\s*)?\d\s*-?\s*(?:х|x|сторон\w*)/gi, "")
-      .trim();
-
-    const labelParts = [edgeType, colorClean, sides ? `${sides}х` : null].filter(Boolean);
-    return {
-      edge_type: edgeType,
-      edge_color: colorClean || null,
-      edge_sides: sides,
-      edge_label: labelParts.join(" · ") || null,
-    };
-  }
-
-  if (kind.includes("алюм") || kind.includes("alum")) {
-    const labelParts = ["алюминий", color, sides ? `${sides}х` : null].filter(Boolean);
-    return {
-      edge_type: "алюминий",
-      edge_color: color || null,
-      edge_sides: sides,
-      edge_label: labelParts.join(" · ") || null,
-    };
-  }
-
-  const thMatch = color.match(THICK_RE) || rawText.match(THICK_RE);
-  const isPet = /пэт|pet/i.test(color) || /пэт|pet/i.test(kind) || /пэт|pet/i.test(rawText);
-  const base = isPet ? "ПЭТ" : "ABS";
-  const defaultTh = isPet ? "1" : "2";
-  const thVal = thMatch ? thMatch[1].replace(".", ",") : defaultTh;
-  const edgeType = `${base} ${thVal} мм`;
-  const cleanColor = color
-    .replace(/\babs\b|пэт|\bpet\b/gi, " ")
-    .replace(THICK_RE, " ")
-    .trim();
-
-  const labelParts = [edgeType, cleanColor, sides ? `${sides}х` : null].filter(Boolean);
+function edgeFields(text: string) {
   return {
-    edge_type: edgeType,
-    edge_color: cleanColor || null,
-    edge_sides: sides,
-    edge_label: labelParts.join(" · ") || null,
+    kind: text.match(EDGE_KIND)?.[0].toLowerCase() ?? "",
+    thickness: text.match(THICK_RE)?.[1].replace(".", ",") ?? "",
+    color: text.replace(EDGE_KIND, " ").replace(THICK_RE, " ").replace(/\s+/g, " ").replace(/^[ ,.:—-]+|[ ,.:—-]+$/g, ""),
   };
+}
+
+export function parseEdgeInfo(chars?: ItemChar[] | null, text?: string | null): DoorEdgeInfo {
+  const by = Object.fromEntries((chars ?? []).map(c => [c.code, c.value]));
+  let source = {kind:"", thickness:"", color:""};
+  let sides: number | null = null;
+  for (const raw of (text ?? "").split(/(?<![а-яё])кромк[а-яё]*\s+/i).slice(1)) {
+    let clause = raw.split(/[();]|,(?!\d)|\s+[—–-]\s+/)[0].replace(/^[ :]+|[ :]+$/g, "");
+    const side = clause.match(SIDES_RE);
+    if (side) {
+      sides = Number(side[1]);
+      clause = clause.slice(side[0].length).replace(/^[ ,:]+/, "");
+    }
+    if (!clause || (/^\d/.test(clause) && clause.match(THICK_RE)?.index !== 0)) continue;
+    const fields = edgeFields(clause);
+    source = {kind: fields.kind || source.kind, thickness: fields.thickness || source.thickness, color: fields.color || source.color};
+  }
+  const saved = edgeFields(by["кромка"] ?? "");
+  const value = edgeFields(by["цвет_кромки"] ?? "");
+  const kind = source.kind || value.kind || saved.kind;
+  const color = source.color || value.color;
+  const thickness = source.thickness || (!source.kind || source.kind === (value.kind || saved.kind) ? value.thickness || saved.thickness : "");
+  let edgeType = "";
+  if (/^(алюм|alum)/.test(kind)) edgeType = "алюминий";
+  else if (kind === "пэт" || kind === "pet") edgeType = "ПЭТ " + (thickness || "1") + " мм";
+  else if (kind || color || thickness || sides || by["кромка"]) edgeType = "ABS " + (thickness || "2") + " мм";
+  const labelParts = [edgeType, color, sides ? sides + "х" : null].filter(Boolean);
+  return {edge_type: edgeType || null, edge_color: color || null, edge_sides: sides, edge_label: labelParts.join(" · ") || null};
 }
 
 export function extractDoorCols(

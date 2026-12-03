@@ -1132,7 +1132,6 @@ class PfNeedOut(BaseModel):
     lamination_area: str | None
     factory_area: str | None
     factory_min_pieces: float | None
-    lam_forced: str | None = None  # площадка ламинации задана маршрутом (фрезеровка после ламинации — Фабрика)
     mdf: list[str] = Field(default_factory=list)
 
 

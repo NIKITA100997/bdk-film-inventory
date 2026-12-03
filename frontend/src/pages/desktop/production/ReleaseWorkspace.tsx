@@ -114,7 +114,6 @@ export default function ReleaseWorkspace({
     for (const n of needsQuery.data) {
       const k = keyOf(n);
       next[k] = saved?.pf?.[k] ?? { picked: true, qty: n.launch ?? n.quantity, stock: n.from_stock ?? 0, lam: null };
-      if (n.lam_forced) next[k] = { ...next[k], lam: n.lam_forced };
     }
     setPf(next);
     setOverrides(saved?.overrides ?? {});
@@ -152,7 +151,7 @@ export default function ReleaseWorkspace({
   const setAllLam = (pick: (n: PfNeed) => string | null) =>
     setPf((prev) => {
       const next = { ...prev };
-      for (const n of lamRows) next[keyOf(n)] = { ...st(n), lam: n.lam_forced ?? pick(n) };
+      for (const n of lamRows) next[keyOf(n)] = { ...st(n), lam: pick(n) };
       return next;
     });
   const picks: PfPick[] = useMemo(
@@ -177,7 +176,7 @@ export default function ReleaseWorkspace({
   const setLamFor = (rows: PfNeed[], v: string) =>
     setPf((prev) => {
       const next = { ...prev };
-      for (const n of rows) next[keyOf(n)] = { ...st(n), lam: n.lam_forced ?? v };
+      for (const n of rows) next[keyOf(n)] = { ...st(n), lam: v };
       return next;
     });
   // разбивка группы по площадкам: «Фабрика 120 · Прессы 40 · не выбрано 8»
@@ -494,13 +493,7 @@ export default function ReleaseWorkspace({
                       key: "site",
                       title: "Площадка",
                       sortValue: (n) => (st(n).lam ? (areaName(st(n).lam ?? null) ?? "") : ""),
-                      render: (_, n) =>
-                        n.lam_forced ? (
-                          <Space orientation="vertical" size={0}>
-                            <UiBadge color="blue">{areaName(n.lam_forced)}</UiBadge>
-                            <Typography.Text type="secondary">По маршруту: фрезеровка после ламинации</Typography.Text>
-                          </Space>
-                        ) : (
+                      render: (_, n) => (
                           <LaminationAreaSelect
                             row={{ lamination_area: n.lamination_area, factory_area: n.factory_area, factory_min_pieces: n.factory_min_pieces } as PfDemandRow}
                             value={st(n).lam ?? undefined}
@@ -512,12 +505,8 @@ export default function ReleaseWorkspace({
                       groupRender: (rows) => {
                         const vals = new Set(rows.map((n) => st(n).lam ?? ""));
                         const common = vals.size === 1 ? [...vals][0] : "";
-                        const editable = rows.filter(n => !n.lam_forced);
-                        const first = editable[0];
-                        if (!first) {
-                          return <Typography.Text type="secondary">{lamBreakdown(rows)} · задано маршрутом</Typography.Text>;
-                        }
-                        const sameChoices = editable.every(n => n.lamination_area === first.lamination_area && n.factory_area === first.factory_area);
+                        const first = rows[0];
+                        const sameChoices = rows.every(n => n.lamination_area === first.lamination_area && n.factory_area === first.factory_area);
                         if (!sameChoices) {
                           return <Typography.Text type="secondary">Разные маршруты · выберите площадку в строках</Typography.Text>;
                         }
@@ -526,12 +515,11 @@ export default function ReleaseWorkspace({
                             <LaminationAreaSelect
                               row={{ lamination_area: first.lamination_area, factory_area: first.factory_area, factory_min_pieces: first.factory_min_pieces } as PfDemandRow}
                               value={common || undefined}
-                              placeholder={editable.length !== rows.length ? "выбрать для доступных" : "выбрать для всех"}
+                              placeholder={vals.size > 1 ? "разные — выбрать для всех" : "выбрать для всех"}
                               areaName={areaName}
                               disabled={!canManage}
-                              onChange={(v) => setLamFor(editable, v)}
+                              onChange={(v) => setLamFor(rows, v)}
                             />
-                            {editable.length < rows.length && <Typography.Text type="secondary">По маршруту: {rows.length - editable.length} строк</Typography.Text>}
                             {vals.size > 1 && (
                               <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                                 {lamBreakdown(rows)}
