@@ -17,6 +17,7 @@
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import date, timedelta
+from functools import lru_cache
 
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -124,9 +125,10 @@ class PfNeed:
     # ламинации (ПЭТ, молдинг М5х3/М3х3) — фрезеровка на Фабрике, значит и
     # ламинация там; выбор площадки не нужен
     lam_forced: str | None = None
+    mdf: tuple[str, ...] = ()
 
 
-def lam_forced_area(db: Session, consumer: Part | None, target: str | None) -> str | None:
+def lam_forced_area(db: Session, consumer: Part | None, target: str | None, stage_id: int) -> str | None:
     """Фрезеровка после ламинации (20.10): у детали-потребителя есть
     операция фрезеровки (нужна программа) на площадке, куда уходят крупные
     партии ламинации (Фабрика) — ламинация только там."""
@@ -137,8 +139,11 @@ def lam_forced_area(db: Session, consumer: Part | None, target: str | None) -> s
     t = db.get(Area, target)
     if t is None or t.site_id is None:
         return None
+    use_stage = next((st for st in consumer.stages if st.id == stage_id), None)
+    if use_stage is None:
+        return None
     for st in consumer.stages:
-        if needs_program(st) and st.area:
+        if st.sequence_order >= use_stage.sequence_order and needs_program(st) and st.area:
             a = db.get(Area, st.area)
             if a is not None and a.site_id == t.site_id:
                 return target
@@ -171,6 +176,7 @@ def order_pf_needs(db: Session, order: ProductionOrder) -> list[PfNeed]:
     готовым, заново из комплектующих не делается."""
     from app.models.items import ItemKind, ItemType
     from app.services import item_attrs
+    from app.services.components import planned_components
     from app.services.operation_roles import big_batch, film_stage
     from app.services.pf_demand import _state  # noqa: PLC2701 — остаток и резервы, как на экранах
 
@@ -178,6 +184,18 @@ def order_pf_needs(db: Session, order: ProductionOrder) -> list[PfNeed]:
     pool = {pid: max(0.0, qty - st.reserved.get(pid, 0.0)) for pid, qty in st.stock.items()}
     kind_code = {k.id: k.code for k in db.query(ItemKind)}
     out: list[PfNeed] = []
+
+    @lru_cache(maxsize=None)
+    def mdf_for(item_id: int, depth: int = 0) -> tuple[str, ...]:
+        item = db.get(Item, item_id)
+        if item is None:
+            return ()
+        if item.name.casefold().startswith("мдф "):
+            return (item.name,)
+        if depth >= MAX_DEPTH:
+            return ()
+        components = planned_components(db.query(ItemComponent).filter(ItemComponent.parent_item_id == item_id).all())
+        return tuple(sorted({name for c in components for name in mdf_for(c.component_item_id, depth + 1)}))
 
     def mode_of(part: Part) -> str | None:
         it = db.get(Item, part.item_id) if part.item_id else None
@@ -208,8 +226,9 @@ def order_pf_needs(db: Session, order: ProductionOrder) -> list[PfNeed]:
                     lamination_area=lam.area if target else None,
                     factory_area=target,
                     factory_min_pieces=min_pieces,
-                    lam_forced=lam_forced_area(db, db.get(Part, consumer_part_id) if consumer_part_id else None, target)
+                    lam_forced=lam_forced_area(db, db.get(Part, consumer_part_id) if consumer_part_id else None, target, stage_id)
                     if lam is not None else None,
+                    mdf=mdf_for(part.item_id) if part.item_id else (),
                 )
             )
             if part.item_id and launch > 0:

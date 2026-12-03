@@ -52,6 +52,13 @@ const sumOf = <T,>(rows: T[], f: (r: T) => number | null | undefined) => r2(rows
 // панель «Панель щитовой двери 6х610х2010 (ПЭТ Белый)»: размер и цвет из названия
 const panelSize = (name: string) => name.match(/(\d+(?:[.,]\d+)?)\s*[хx×]\s*(\d+)\s*[хx×]\s*(\d+)/i)?.slice(1, 4).join("х") ?? "";
 const nameColor = (name: string) => name.match(/\(([^)]+)\)\s*$/)?.[1]?.trim() ?? "";
+const mdfOf = (n: PfNeed) => n.mdf?.join(", ") || "";
+const groupMdf = (rows: PfNeed[]) => {
+  const values = [...new Set(rows.map(mdfOf))];
+  return values.length > 1 ? "Разный МДФ" : values[0] || "—";
+};
+const lineMdf = (l: OrderLine) =>
+  [...new Set((l.composition ?? []).map(c => c.name).filter(name => /^мдф\s/i.test(name)))].join(", ");
 const charOf = (l: OrderLine | undefined, code: string) => l?.item_chars?.find((c) => c.code === code)?.value ?? "";
 const lineSize = (l: OrderLine | undefined) => {
   const w = charOf(l, "ширина").replace(/\s*мм$/, "");
@@ -166,7 +173,7 @@ export default function ReleaseWorkspace({
   const lineOf = (id: number) => order.lines.find((l) => l.id === id);
   const lineName = (id: number) => lineOf(id)?.item_name ?? "";
   const invoiceOf = (n: PfNeed) => lineOf(n.order_line_id)?.invoice_no ?? "";
-  const colorOf = (n: PfNeed) => nameColor(n.part_name) || charOf(lineOf(n.order_line_id), "цвет");
+  const colorOf = (n: PfNeed) => nameColor(n.part_name).replace(/,\s*(Беларусь|Kastamonu)$/i, "") || charOf(lineOf(n.order_line_id), "цвет");
   const setLamFor = (rows: PfNeed[], v: string) =>
     setPf((prev) => {
       const next = { ...prev };
@@ -283,6 +290,7 @@ export default function ReleaseWorkspace({
             storageKey="release.pf"
             dims={[
               { key: "part", label: "Деталь", value: (n) => n.part_name },
+              { key: "mdf", label: "МДФ", value: mdfOf },
               { key: "invoice", label: "Счёт", value: invoiceOf },
               { key: "item", label: "Для изделия", value: (n) => lineName(n.order_line_id) },
               { key: "mode", label: "Как", value: (n) => (n.mode === "stock" ? "на склад" : n.mode ? "под заказ" : "") },
@@ -336,6 +344,7 @@ export default function ReleaseWorkspace({
                   </Space>
                 ),
               },
+              { key: "mdf", title: "МДФ", sortValue: mdfOf, render: (_, n) => mdfOf(n) || "—", groupRender: groupMdf },
               {
                 key: "need",
                 title: "Нужно",
@@ -459,6 +468,7 @@ export default function ReleaseWorkspace({
                   dims={[
                     { key: "size", label: "Размер панели", value: (n) => panelSize(n.part_name) },
                     { key: "color", label: "Цвет", value: colorOf },
+                    { key: "mdf", label: "МДФ", value: mdfOf },
                     { key: "invoice", label: "Счёт", value: invoiceOf },
                     { key: "item", label: "Изделие", value: (n) => lineName(n.order_line_id) },
                     { key: "site", label: "Площадка", value: (n) => (st(n).lam ? (areaName(st(n).lam ?? null) ?? "") : "не выбрана") },
@@ -471,6 +481,7 @@ export default function ReleaseWorkspace({
                   scroll={{ x: "max-content", y: 560 }}
                   columns={[
                     { key: "panel", title: "Панель", sortValue: (n) => n.part_name, render: (_, n) => n.part_name },
+                    { key: "mdf", title: "МДФ", sortValue: mdfOf, render: (_, n) => mdfOf(n) || "Не указан в составе", groupRender: groupMdf },
                     {
                       key: "qty",
                       title: "Шт",
@@ -485,9 +496,10 @@ export default function ReleaseWorkspace({
                       sortValue: (n) => (st(n).lam ? (areaName(st(n).lam ?? null) ?? "") : ""),
                       render: (_, n) =>
                         n.lam_forced ? (
-                          <span title="Панель фрезеруют после ламинации (ПЭТ, молдинг М5х3/М3х3) — фрезеровка на Фабрике, ламинация там же">
-                            <UiBadge color="blue">{areaName(n.lam_forced)} · фрезеровка после</UiBadge>
-                          </span>
+                          <Space orientation="vertical" size={0}>
+                            <UiBadge color="blue">{areaName(n.lam_forced)}</UiBadge>
+                            <Typography.Text type="secondary">По маршруту: фрезеровка после ламинации</Typography.Text>
+                          </Space>
                         ) : (
                           <LaminationAreaSelect
                             row={{ lamination_area: n.lamination_area, factory_area: n.factory_area, factory_min_pieces: n.factory_min_pieces } as PfDemandRow}
@@ -500,17 +512,26 @@ export default function ReleaseWorkspace({
                       groupRender: (rows) => {
                         const vals = new Set(rows.map((n) => st(n).lam ?? ""));
                         const common = vals.size === 1 ? [...vals][0] : "";
-                        const first = rows.find((n) => n.lamination_area && n.factory_area) ?? rows[0];
+                        const editable = rows.filter(n => !n.lam_forced);
+                        const first = editable[0];
+                        if (!first) {
+                          return <Typography.Text type="secondary">{lamBreakdown(rows)} · задано маршрутом</Typography.Text>;
+                        }
+                        const sameChoices = editable.every(n => n.lamination_area === first.lamination_area && n.factory_area === first.factory_area);
+                        if (!sameChoices) {
+                          return <Typography.Text type="secondary">Разные маршруты · выберите площадку в строках</Typography.Text>;
+                        }
                         return (
                           <Space orientation="vertical" size={2}>
                             <LaminationAreaSelect
                               row={{ lamination_area: first.lamination_area, factory_area: first.factory_area, factory_min_pieces: first.factory_min_pieces } as PfDemandRow}
                               value={common || undefined}
-                              placeholder={vals.size > 1 ? "разные — выбрать для всех" : "выбрать для всех"}
+                              placeholder={editable.length !== rows.length ? "выбрать для доступных" : "выбрать для всех"}
                               areaName={areaName}
                               disabled={!canManage}
-                              onChange={(v) => setLamFor(rows, v)}
+                              onChange={(v) => setLamFor(editable, v)}
                             />
+                            {editable.length < rows.length && <Typography.Text type="secondary">По маршруту: {rows.length - editable.length} строк</Typography.Text>}
                             {vals.size > 1 && (
                               <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                                 {lamBreakdown(rows)}
@@ -922,6 +943,7 @@ function LinesSection({ order, canManage, onEditLines }: { order: ProductionOrde
           { key: "series", label: "Серия", value: (l) => charOf(l, "серия") },
           { key: "size", label: "Размер", value: lineSize },
           { key: "color", label: "Цвет", value: (l) => charOf(l, "цвет") },
+          { key: "mdf", label: "МДФ", value: lineMdf },
           { key: "route", label: "Маршрут", value: routeOf },
         ]}
         defaultDims={[]}
@@ -932,6 +954,7 @@ function LinesSection({ order, canManage, onEditLines }: { order: ProductionOrde
         dataSource={order.lines}
         scroll={{ x: "max-content", y: 600 }}
         columns={[
+          { key: "mdf", title: "МДФ", sortValue: lineMdf, render: (_, l) => lineMdf(l) || "—" },
           {
             key: "item",
             title: "Изделие",
