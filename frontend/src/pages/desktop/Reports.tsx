@@ -23,6 +23,7 @@ import { useWarehouseFilter } from "../../hooks/useWarehouseFilter";
 import { UnitLink, PartUnitLink } from "../../components/EntityLink";
 import { fmtDate, fmtDateTime } from "../../utils/dates";
 import Economics from "./Economics";
+import StripManagementReport from "./StripManagementReport";
 
 function StockSummaryTab() {
   const { warehouseId, picker: warehousePicker } = useWarehouseFilter();
@@ -443,6 +444,7 @@ export default function Reports() {
       label: "Склад",
       tabs: [
         { key: "summary", label: "Остатки по материалу", children: <StockSummaryTab /> },
+        { key: "strip-management", label: "Учёт штрипсов", children: <StripManagementReport /> },
         { key: "width", label: "Остатки по ширине", children: <StockByWidthTab /> },
         { key: "rolls-vs-strips", label: "Рулоны и штрипсы", children: <RollsVsStripsTab /> },
         { key: "stale", label: "Давно не двигались", children: <StaleUnitsTab /> },

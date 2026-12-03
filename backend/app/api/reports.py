@@ -1,7 +1,7 @@
 import datetime as dt
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import case, func
 from sqlalchemy.orm import Session
 
@@ -52,6 +52,22 @@ from app.services.plan_fact import fetch_consumed_length_by_unit, fetch_event_to
 from app.services.warehouses import filter_by_warehouse as _filter_by_warehouse
 
 router = APIRouter(prefix="/reports", tags=["reports"])
+
+
+@router.get("/strip-stock", dependencies=[Depends(require_permission("reports.view"))])
+def strip_management_stock(db: Session = Depends(get_db)):
+    from app.services.strip_management import stock
+
+    return stock(db)
+
+
+@router.get("/strip-movements", dependencies=[Depends(require_permission("reports.view"))])
+def strip_management_movements(date_from: dt.date, date_to: dt.date, db: Session = Depends(get_db)):
+    from app.services.strip_management import movements
+
+    if not 0 <= (date_to - date_from).days < 366:
+        raise HTTPException(422, "Выберите период от одного дня до года")
+    return movements(db, date_from, date_to)
 
 
 @router.get("/stock-summary", response_model=list[StockSummaryLine])
