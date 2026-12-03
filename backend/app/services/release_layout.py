@@ -8,6 +8,7 @@
 приблизительный расчёт. Здесь ничего не коммитится."""
 
 from collections import defaultdict
+import re
 
 from sqlalchemy.orm import Session
 
@@ -39,6 +40,28 @@ def is_standard(db: Session, item: Item) -> bool | None:
 from app.services.planning import PfPick, release_pf, schedule_order
 from app.services.production_orders import release_order
 from app.services.warehouses import area_home_warehouse_id, filter_by_warehouse
+
+
+_PANEL_NAME = re.compile(
+    r"^(?:(?P<series>\S+)\s+)?(?P<kind>панель щитовой двери|заготовка МДФ)\s+"
+    r"(?P<size>\d+(?:[.,]\d+)?\s*[хx×]\s*\d+\s*[хx×]\s*\d+)(?P<details>.*)$",
+    re.I,
+)
+
+
+def panel_layout_name(name: str, chars: list[dict]) -> str:
+    match = _PANEL_NAME.match(name)
+    if not match:
+        return name
+    kind = match["kind"]
+    size = re.sub(r"\s+", "", match["size"].lower()).replace("x", "х").replace("×", "х")
+    details = match["details"].strip().removeprefix("(").removesuffix(")")
+    fields = [field.strip() for field in details.split(", ") if field.strip()]
+    # Исторические названия могли хранить производителя только в свойствах.
+    mdf = next((str(c["value"]) for c in chars if c["code"] == "мдф" and c["value"]), "")
+    if mdf and mdf not in fields:
+        fields.append(mdf)
+    return " · ".join(filter(None, [kind, match["series"], size, *fields]))
 
 
 
@@ -130,7 +153,8 @@ def build_release_layout(
                 part = db.get(Part, ln.part_id) if ln.part_id else None
                 sheet["rows"].append({
                     "key": line_key(ln), "area": t.area, "program": ln.program, "instruction": ln.instruction, "manual": True,
-                    "name": ln.part_name or (part.name if part else ""), "qty": float(ln.quantity_pieces), "chars": [],
+                    "name": panel_layout_name(ln.part_name or (part.name if part else ""), []),
+                    "qty": float(ln.quantity_pieces), "chars": [],
                     "door": items[ln.order_line_id].name if ln.order_line_id in items else None, "note": None,
                     "date_from": None, "date_to": None, "film": None, "operation": stage.name if stage is not None else None,
                     "skipped": True,
@@ -150,7 +174,8 @@ def build_release_layout(
                 "program": ln.program,
                 "instruction": ln.instruction,
                 "manual": bool(ln.manual_changes),
-                "name": ln.part_name or (item.name if item else ""),
+                "name": panel_layout_name(ln.part_name or (item.name if item else ""), chars(item)) if ln.part_id
+                else (ln.part_name or (item.name if item else "")),
                 "qty": float(ln.quantity_pieces),
                 "chars": chars(item),
                 "door": items[ln.order_line_id].name if ln.part_id and ln.order_line_id in items else None,
