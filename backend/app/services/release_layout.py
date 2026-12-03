@@ -49,7 +49,7 @@ _PANEL_NAME = re.compile(
 )
 
 
-def panel_layout_name(name: str, chars: list[dict]) -> str:
+def panel_layout_name(name: str, chars: list[dict], operation: str | None = None) -> str:
     match = _PANEL_NAME.match(name)
     if not match:
         return name
@@ -59,6 +59,9 @@ def panel_layout_name(name: str, chars: list[dict]) -> str:
     fields = [field.strip() for field in details.split(", ") if field.strip()]
     # Исторические названия могли хранить производителя только в свойствах.
     mdf = next((str(c["value"]) for c in chars if c["code"] == "мдф" and c["value"]), "")
+    if operation and operation.strip().casefold() == "распил":
+        manufacturer = mdf or next((field for field in fields if field.casefold() in {"беларусь", "kastamonu"}), "")
+        return " · ".join(filter(None, ["Заготовка МДФ", size, manufacturer]))
     if mdf and mdf not in fields:
         fields.append(mdf)
     return " · ".join(filter(None, [kind, match["series"], size, *fields]))
@@ -154,6 +157,7 @@ def build_release_layout(
                 sheet["rows"].append({
                     "key": line_key(ln), "area": t.area, "program": ln.program, "instruction": ln.instruction, "manual": True,
                     "name": panel_layout_name(ln.part_name or (part.name if part else ""), []),
+                    "display_name": panel_layout_name(ln.part_name or (part.name if part else ""), [], stage.name) if part and stage else None,
                     "qty": float(ln.quantity_pieces), "chars": [],
                     "door": items[ln.order_line_id].name if ln.order_line_id in items else None, "note": None,
                     "date_from": None, "date_to": None, "film": None, "operation": stage.name if stage is not None else None,
@@ -186,6 +190,8 @@ def build_release_layout(
                 "operation": stage.name if stage is not None else None,
                 "invoice_no": ol.invoice_no if ol is not None else None,
             }
+            if ln.part_id and stage is not None:
+                row["display_name"] = panel_layout_name(ln.part_name or (item.name if item else ""), chars(item), stage.name)
             if not ln.part_id and ol is not None:
                 # дверь — столбцы как в Excel (13.10)
                 row.update(door_cols(row["chars"], ol.source_text, item.name if item else None))
@@ -325,7 +331,7 @@ def build_release_layout(
         for m in sorted(by_name.values(), key=lambda m: (m["group"] != "Комплектующие", m["group"], m["name"]))
     ]
     # на лист участка — что на нём расходуется (вкладка «Комплектующие»)
-    from app.services.task_print import _cut_comment
+    from app.services.task_print import _cut_comment, component_sort_key
 
     for m in materials:
         for a in m["areas"]:
@@ -334,6 +340,9 @@ def build_release_layout(
                 sh.setdefault("components", []).append(
                     {"name": m["name"], "qty": a["qty"], "unit": m["unit"], "group": m["group"], "comment": _cut_comment(m["name"]) or m.get("comment")}
                 )
+    for sh in sheets.values():
+        if sh.get("components"):
+            sh["components"].sort(key=lambda c: (c["group"] != "Комплектующие", c["group"], *component_sort_key(c["name"])))
 
     # п/ф заказа: сколько нужно, сколько со склада, сколько в работу и для
     # скольких строк заказа — откуда берутся детали на листах участков

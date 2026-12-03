@@ -123,6 +123,18 @@ def _panel_info(db: Session, ln: ProductionTaskLine, ol, cache: dict) -> dict | 
     return info
 
 
+def _frame_thickness(name: str) -> float | None:
+    if not re.search(r"каркас|брусок|поперечина|стойка", name, re.I):
+        return None
+    match = re.search(r"(\d+(?:[.,]\d+)?)\s*[хx×]\s*\d+\s*[хx×]\s*\d+", name, re.I)
+    return float(match[1].replace(",", ".")) if match else None
+
+
+def component_sort_key(name: str) -> tuple[float, str]:
+    thickness = _frame_thickness(name)
+    return thickness if thickness is not None else float("inf"), name.casefold()
+
+
 def _cut_comment(name: str) -> str | None:
     """Деталь каркаса пилят толще и вышлифовывают (07.10): целая толщина —
     +1 мм, дробная — +1,5 мм. «Стойка каркаса 24х50х2010» → «Пилим 25 мм /
@@ -132,11 +144,8 @@ def _cut_comment(name: str) -> str | None:
         m_th = re.search(r"(\d+(?:[.,]\d+)?)\s*мм", name)
         th = m_th.group(1) if m_th else ""
         return f"Пенопласт {th} мм: раскрой в размер каркаса (−100 мм по ширине и высоте)"
-    if "каркас" in low or "брусок" in low or "поперечина" in low or "стойка" in low:
-        m = re.search(r"(\d+(?:[.,]\d+)?)\s*х", name)
-        if not m:
-            return None
-        t = float(m.group(1).replace(",", "."))
+    t = _frame_thickness(name)
+    if t is not None:
         cut = t + (1 if t == int(t) else 1.5)
         f = lambda v: f"{v:g}".replace(".", ",")  # noqa: E731
         return f"Пилим {f(cut)} мм / шлифуем {f(t)} мм"
@@ -395,6 +404,7 @@ def print_sheets(db: Session, tasks: list[ProductionTask]) -> list[dict]:
             for g in sorted(s["groups"].values(), key=lambda g: g["label"])
         ]
         s["components"] = [
-            {"name": n, "qty": round(q, 2), "comment": _cut_comment(n)} for n, q in sorted(s["components"].items())
+            {"name": n, "qty": round(q, 2), "comment": _cut_comment(n)}
+            for n, q in sorted(s["components"].items(), key=lambda pair: component_sort_key(pair[0]))
         ]
     return sorted(out, key=lambda s: (min((r["date_from"] or "9999") for r in s["rows"]) if s["rows"] else "9999", s["area_name"]))

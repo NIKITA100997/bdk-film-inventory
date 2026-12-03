@@ -310,6 +310,7 @@ export interface LineOverride {
 }
 
 export interface ReleaseLayoutRow {
+  display_name?: string;
   key: string;
   area: string;
   program: string | null;

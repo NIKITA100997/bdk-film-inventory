@@ -196,7 +196,7 @@ export function SheetTable({
         if (r.date_to && (!a.date_to || r.date_to > a.date_to)) a.date_to = r.date_to;
       } else m.set(k, { ...r, film: r.film ? { ...r.film } : null, rowKey: k, keys: [r.key], lines: 1 });
     }
-    return [...m.values()].sort((a, b) => a.name.localeCompare(b.name, "ru"));
+    return [...m.values()].sort((a, b) => (a.display_name ?? a.name).localeCompare(b.display_name ?? b.name, "ru"));
   }, [sheet, mode]);
   // Несколько операций на одном участке — один лист, разбитый по операциям
   // (порядок — как в маршруте), с подытогом у каждой.
@@ -367,7 +367,7 @@ export function SheetTable({
                 key: "name",
                 title: "Наименование",
                 width: doors ? 300 : 360,
-                sortValue: (r: Agg) => (r.series ? r.source || r.name : r.name),
+                sortValue: (r: Agg) => (r.series ? r.source || r.name : r.display_name ?? r.name),
                 // п/ф — название (размер в нём уже есть) и признаки, которых в нём
                 // нет; дверь — характеристики крупно, длинное название мелко. Одинаково
                 // у строки под одну дверь и у объединённой (08.10).
@@ -375,7 +375,10 @@ export function SheetTable({
                 // столбцами); п/ф — название детали (13.10: без повторов)
                 render: (_: unknown, r: Agg) => (
                   <Space orientation="vertical" size={2} style={{ wordBreak: "break-word" }}>
-                    <span style={r.skipped ? { opacity: 0.5, textDecoration: "line-through" } : undefined}>{r.series ? r.source || r.name : r.name}</span>
+                    <span title={r.display_name !== r.name ? r.name : undefined}
+                      style={r.skipped ? { opacity: 0.5, textDecoration: "line-through" } : undefined}>
+                      {r.series ? r.source || r.name : r.display_name ?? r.name}
+                    </span>
                     {r.skipped && <Tag>не делаем</Tag>}
                     {(r.manual || r.keys.some((k) => overrides[k])) && <Tag color="orange">изменено вручную</Tag>}
                   </Space>
