@@ -335,7 +335,16 @@ def _set_values(db: Session, item: Item, type_: ItemType, values: dict[int, obje
     db.refresh(item)
 
 
-def apply(db: Session, item: Item, _depth: int = 0) -> RulesResult:
+def _reuse_configured_component(db: Session, child: Item, child_type: ItemType, values: dict[int, object]) -> bool:
+    return (
+        child.is_active
+        and child.type_id == child_type.id
+        and bool(child.stages)
+        and item_values(db, child) == values
+    )
+
+
+def apply(db: Session, item: Item, _depth: int = 0, *, reuse_configured_components: bool = False) -> RulesResult:
     """Применить правила типа позиции (без commit). При ошибках в данных
     самой позиции — ничего не пишет и возвращает их; ошибки компонентов со
     своим типом тоже возвращаются — вызывающий код откатывает всё
@@ -405,13 +414,18 @@ def apply(db: Session, item: Item, _depth: int = 0) -> RulesResult:
                 # Компонент со своим типом: тип, значения свойств и его
                 # собственные правила (маршрут, состав) — вглубь.
                 child = db.get(Item, comp_item_id)
-                _set_values(db, child, db.get(ItemType, c.child_type_id), c.child_values or {})
-                guess_group(db, child)
-                sub = apply(db, child, _depth + 1)
-                if sub.errors:
-                    res.errors.extend(f"«{c.name}»: {e}" for e in sub.errors)
-                    return res
-                pin_film(db, child)
+                child_type = db.get(ItemType, c.child_type_id)
+                values = c.child_values or {}
+                # Импорт привязывает готовую деталь с теми же параметрами.
+                # Её маршрут может содержать этапы действующих партий.
+                if not (reuse_configured_components and _reuse_configured_component(db, child, child_type, values)):
+                    _set_values(db, child, child_type, values)
+                    guess_group(db, child)
+                    sub = apply(db, child, _depth + 1, reuse_configured_components=reuse_configured_components)
+                    if sub.errors:
+                        res.errors.extend(f"«{c.name}»: {e}" for e in sub.errors)
+                        return res
+                    pin_film(db, child)
             db.add(
                 ItemComponent(
                     parent_item_id=item.id, component_item_id=comp_item_id, qty_per_unit=c.qty,
@@ -571,7 +585,10 @@ def list_param_codes(type_: ItemType) -> dict[str, set[str]]:
 
 
 
-def ensure_item(db: Session, type_: ItemType, values: dict[int, object], *, force_new: bool = False) -> tuple[Item | None, bool, list[str]]:
+def ensure_item(
+    db: Session, type_: ItemType, values: dict[int, object], *, force_new: bool = False,
+    reuse_configured_components: bool = False,
+) -> tuple[Item | None, bool, list[str]]:
     """Позиция по типу и значениям свойств (без commit): название — по
     шаблону типа, техкарта — по его правилам. Такая позиция уже есть —
     вернуть её (одна позиция на сочетание свойств). Возвращает (позиция,
@@ -632,7 +649,7 @@ def ensure_item(db: Session, type_: ItemType, values: dict[int, object], *, forc
         db.add(item)
     db.flush()
     _set_values(db, item, type_, {pid: v for pid, v in values.items() if v not in (None, "")})
-    applied = apply(db, item)
+    applied = apply(db, item, reuse_configured_components=reuse_configured_components)
     if applied.errors:
         sp.rollback()
         return None, False, applied.errors

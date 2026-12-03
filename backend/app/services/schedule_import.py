@@ -663,7 +663,9 @@ def import_schedule(
         elif fixed is not None and fixed != "__force_new__":
             item = fixed
         else:
-            item, created, errors = type_rules.ensure_item(db, rt, values, force_new=fixed == "__force_new__")
+            item, created, errors = type_rules.ensure_item(
+                db, rt, values, force_new=fixed == "__force_new__", reuse_configured_components=True,
+            )
             if errors:
                 ir.errors.extend(errors)
                 return out, parse_errors, None
