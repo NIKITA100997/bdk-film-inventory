@@ -146,7 +146,8 @@ def _cut_comment(name: str) -> str | None:
         return f"Пенопласт {th} мм: раскрой в размер каркаса (−100 мм по ширине и высоте)"
     t = _frame_thickness(name)
     if t is not None:
-        cut = t + (1 if t == int(t) else 1.5)
+        specified_cut = re.search(r" · распил (\d+(?:[.,]\d+)?) мм$", name)
+        cut = float(specified_cut[1].replace(",", ".")) if specified_cut else t + (1 if t == int(t) else 1.5)
         f = lambda v: f"{v:g}".replace(".", ",")  # noqa: E731
         return f"Пилим {f(cut)} мм / шлифуем {f(t)} мм"
     return None

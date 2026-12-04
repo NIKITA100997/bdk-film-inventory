@@ -10,6 +10,8 @@ def area_operation_sequence(area: str, part_name: str | None = None) -> int:
     name = (part_name or "").lower()
     if area == "sborka_karkasov":
         return 10
+    if area == "raspil_paneley_fabrika":
+        return 20
     if area == "skleyka_mdf_s_zagotovkoy":
         return 20 if any(word in name for word in ("распил", "заготовк")) else 25
     if area in ("frezerovka", "frezerovka_paneley"):

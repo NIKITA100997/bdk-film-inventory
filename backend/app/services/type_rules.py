@@ -208,7 +208,7 @@ def _find_part(db: Session, name: str) -> Part | None:
     key = normalize_name(name)
     return (
         db.query(Part)
-        .filter(func.replace(func.lower(func.trim(Part.name)), "ё", "е") == key)
+        .filter((Part.name == name) | (func.replace(func.lower(func.trim(Part.name)), "ё", "е") == key))
         .order_by(Part.id)
         .first()
     )
@@ -296,7 +296,7 @@ def compute(db: Session, type_: ItemType, ctx: dict) -> RulesResult:
         part = _find_part(db, name)
         existing_item = None
         if part is None:
-            existing_item = db.query(Item).filter(func.lower(Item.name) == name.lower()).first()
+            existing_item = db.query(Item).filter((Item.name == name) | (func.lower(Item.name) == name.lower())).first()
         res.components.append(
             PlannedComponent(
                 rule_id=rule.id, name=name, qty=qty, width_mm=width, length_mm=length, strip_width_mm=strip,
@@ -407,7 +407,7 @@ def apply(db: Session, item: Item, _depth: int = 0, *, reuse_configured_componen
                 again = _find_part(db, c.name)
                 comp_item_id = again.item_id if again else None
             if comp_item_id is None and c.create_material:
-                again = db.query(Item).filter(func.lower(Item.name) == c.name.lower()).first()
+                again = db.query(Item).filter((Item.name == c.name) | (func.lower(Item.name) == c.name.lower())).first()
                 comp_item_id = (again or new_material(db, c.name)).id
             if comp_item_id is None:
                 rule = next(r for r in type_.component_rules if r.id == c.rule_id)
@@ -625,7 +625,7 @@ def ensure_item(
     res = compute(db, type_, context_from_values(db, type_, values))
     if res.errors:
         return None, False, res.errors
-    existing = db.query(Item).filter(Item.kind_id == type_.kind_id, _func.lower(Item.name) == res.name.lower()).first()
+    existing = db.query(Item).filter(Item.kind_id == type_.kind_id, (Item.name == res.name) | (_func.lower(Item.name) == res.name.lower())).first()
     if existing is not None:
         if existing.type_id not in (None, type_.id):
             other = db.get(ItemType, existing.type_id)

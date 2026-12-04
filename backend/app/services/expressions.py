@@ -72,6 +72,16 @@ class OptionRef:
         return str(item).lower() in self.value.lower()
 
 
+def _option_param(option: OptionRef, key: str, default):
+    if not isinstance(option, OptionRef) or not isinstance(key, str):
+        raise ExpressionError("«параметр» принимает свойство-список и код параметра")
+    value = option.params.get(key)
+    return default if value is None or value == "" else value
+
+
+_FUNCS["параметр"] = _option_param
+
+
 def _parse(expr: str) -> ast.Expression:
     try:
         return ast.parse(expr.strip(), mode="eval")
@@ -177,6 +187,9 @@ def _fmt(v) -> str:
     if isinstance(v, float):
         return f"{v:g}" if v != int(v) else str(int(v))
     return str(v)
+
+
+_FUNCS["текст"] = _fmt
 
 
 def render_template(template: str, ctx: dict) -> str:
