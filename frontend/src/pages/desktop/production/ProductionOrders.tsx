@@ -132,7 +132,7 @@ function OrdersList() {
   const canManage = hasPerm(user, "production_tasks.manage");
   const [includeClosed, setIncludeClosed] = useState(false);
   // ?order=ID (сквозной поиск по номеру) — сразу открыть страницу заказа.
-  const [params] = useSearchParams();
+  const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const openOrder = (id: number) => navigate(`/production-orders/${id}`);
   useEffect(() => {
@@ -147,7 +147,13 @@ function OrdersList() {
     queryKey: ["production-orders", includeClosed || includeClosedDefault],
     queryFn: () => listProductionOrders(includeClosed || includeClosedDefault),
   });
-  const [listFilter, setListFilter] = useState<ListFilter>("all");
+  const listFilter = LIST_FILTERS.find(([key]) => key === params.get("filter"))?.[0] ?? "all";
+  const setListFilter = (filter: ListFilter) => setParams((current) => {
+    const next = new URLSearchParams(current);
+    if (filter === "all") next.delete("filter");
+    else next.set("filter", filter);
+    return next;
+  }, { replace: true });
   const [areaFilter, setAreaFilter] = useState<string | null>(null);
   const areasQuery = useQuery({ queryKey: ["areas"], queryFn: listAreas });
   const [q, setQ] = useState("");

@@ -179,9 +179,9 @@ export default function AreasView({
                 </Button>
               </>
             )}
-            {draftsCount > 0 && (
+            {canManage && draftsCount > 0 && (
               <Tooltip title="Черновики заказов, готовые к настройке и запуску на участки">
-                <Link to="/customer-orders?tab=production">
+                <Link to="/customer-orders?section=production&filter=draft">
                   <UiBadge color="gold">
                     ⏳ Черновиков к запуску: {draftsCount}
                   </UiBadge>
