@@ -442,6 +442,7 @@ def _operation_demand_by_part(db: Session) -> dict[int, list[PfDemandSource]]:
     уже списаны."""
     from app.models.items import Item, ItemComponent
     from app.models.production_orders import ProductionOrder
+    from app.services.component_snapshot import snapshot_components
     from app.services.components import planned_components
     from app.services.shield_sanding import sanding_input_stage
 
@@ -492,7 +493,10 @@ def _operation_demand_by_part(db: Session) -> dict[int, list[PfDemandSource]]:
         .filter(PartStage.id.in_(stage_ids))
         .all()
     } if stage_ids else {}
-    parent_item_ids = {stage.item_id for stage in stages.values()}
+    parent_item_ids = {
+        stages[line.part_stage_id].item_id for line, _ in rows
+        if line.component_snapshot is None and line.part_stage_id in stages
+    }
     components_by_parent: dict[int, list] = defaultdict(list)
     if parent_item_ids:
         for component in (
@@ -516,10 +520,16 @@ def _operation_demand_by_part(db: Session) -> dict[int, list[PfDemandSource]]:
         order = orders.get(task.production_order_id) if task.production_order_id else None
         input_stage = sanding_input_stage(order, line, stage)
         stage_ids = {stage.id} if input_stage is None else {stage.id, input_stage.id}
-        comps = [
-            c for c in planned_by_parent.get(stage.item_id, [])
-            if (c.stage_id or first_id) in stage_ids
-        ]
+        if line.component_snapshot is None:
+            comps = [
+                c for c in planned_by_parent.get(stage.item_id, [])
+                if (c.stage_id or first_id) in stage_ids
+            ]
+        else:
+            comps = [
+                c for c in planned_components(snapshot_components(line.component_snapshot))
+                if c.stage_id in stage_ids
+            ]
         if not comps:
             continue
         done = float(done_by_line.get(line.id, 0))

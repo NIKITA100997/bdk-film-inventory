@@ -169,6 +169,8 @@ class ProductionTaskLine(Base):
     # Операция техкарты (этап детали), которую выполняет строка — отчёт по
     # строке без плёнки двигает партии этой детали по её маршруту.
     part_stage_id: Mapped[int | None] = mapped_column(ForeignKey("part_stages.id"), nullable=True)
+    # Состав на момент запуска. NULL — строка без зафиксированной техкарты.
+    component_snapshot: Mapped[list[dict] | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     # Строка заказа на производство, из которой родилась строка задания.
     order_line_id: Mapped[int | None] = mapped_column(ForeignKey("production_order_lines.id"), nullable=True, index=True)
 

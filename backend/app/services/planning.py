@@ -29,6 +29,7 @@ from app.models.items import Item, ItemComponent
 from app.models.production import PlanSlot, ProductionTask, ProductionTaskLine, ProductionTaskLineReport
 from app.models.production_orders import ProductionOrder, ProductionOrderLine
 from app.models.sites import Site
+from app.services.component_snapshot import capture_components
 from app.services.shield_sanding import PANEL_TYPES, sanding_successors, uses_untracked_sanding
 
 FAR_AHEAD_WORKDAYS = 250  # опорная дата, когда отгрузка не задана
@@ -308,6 +309,7 @@ def release_pf(
     starts_after_blank: dict[int, bool] = {}
     # Сначала верхний уровень — чтобы у вложенных было «под» какое задание и какая ламинация.
     untracked_sanding = uses_untracked_sanding(order)
+    components_cache: dict[int, list[dict]] = {}
     for pick in sorted(picks, key=lambda p: depth_of.get((p.order_line_id, p.part_id, p.consumer_part_id), 0 if p.consumer_part_id is None else 1)):
         part = db.get(Part, pick.part_id)
         if part is None or not part.stages:
@@ -371,6 +373,7 @@ def release_pf(
                 quantity_pieces=qty, part_stage_id=stage.id, part_id=part.id, part_name=part.name,
                 starts_part_after_blank=starts_part and stage is ops[0],
                 width_mm=float(part.width_mm or 0), length_m=film.pop("length_m", 0), order_line_id=pick.order_line_id,
+                component_snapshot=capture_components(db, part.item, components_cache) if part.item else None,
                 **film,
             )
             task.lines.append(line)

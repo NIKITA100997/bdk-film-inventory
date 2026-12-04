@@ -159,6 +159,12 @@ def _components(db: Session, ln: ProductionTaskLine) -> list[tuple[str, float]]:
     from app.models.dictionaries import Part
     from app.models.items import Item, ItemComponent
 
+    if ln.component_snapshot is not None:
+        return [
+            (row["print_name"], row["qty_per_unit"] * float(ln.quantity_pieces))
+            for row in ln.component_snapshot if row["print_name"] is not None
+        ]
+
     part = db.get(Part, ln.part_id) if ln.part_id else None
     item_id = part.item_id if part and part.item_id else None
     if not item_id and ln.order_line_id:

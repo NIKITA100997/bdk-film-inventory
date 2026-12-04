@@ -1649,6 +1649,7 @@ def _build_operation_report(
                 db, stage=stage, area=line.task.area, quantity=payload.good_pieces + payload.defect_pieces,
                 user_id=user.id, task_id=line.task_id, task_line_id=line.id,
                 input_stage_id=input_stage.id if input_stage else None,
+                component_snapshot=line.component_snapshot,
             )
         except ValueError as e:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e)) from e

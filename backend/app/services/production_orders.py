@@ -20,6 +20,7 @@ from app.models.items import Item, ItemComponent
 from app.models.part_units import PartUnit, PartUnitStatus
 from app.models.production import REPORT_CLOSE, ProductionTask, ProductionTaskLine
 from app.models.production_orders import ORDER_CLOSED, ORDER_DRAFT, ORDER_RELEASED, ProductionOrder, ProductionOrderLine
+from app.services.component_snapshot import ComponentUse, capture_components, operation_components
 from app.services.components import live_item_names
 from app.services.shield_sanding import WITHOUT_SANDING_REPORT, sanding_successors
 from app.services.part_units import mint_part_unit, write_off_part_unit
@@ -63,6 +64,7 @@ def release_order(db: Session, order: ProductionOrder, user_id: int) -> list[Pro
         raise OrderError("Нет маршрута у позиций: " + ", ".join(no_route) + " — задайте его в техкарте")
     area_names = {a.code: a.name for a in db.query(Area)}
     tasks: dict[str, ProductionTask] = {}
+    components_cache: dict[int, list[dict]] = {}
     for ln in order.lines:
         item = db.get(Item, ln.item_id)
         part = db.query(Part).filter(Part.item_id == item.id).first()
@@ -90,6 +92,7 @@ def release_order(db: Session, order: ProductionOrder, user_id: int) -> list[Pro
                     part_name=names.get(item.id, item.name), width_mm=float(part.width_mm) if part else 0, length_m=0,
                     order_line_id=ln.id,
                     starts_part_after_blank=bool(part and stage is stages[0] and original_stages[0].id in successors),
+                    component_snapshot=capture_components(db, item, components_cache),
                 )
             )
     order.release_settings = {**(order.release_settings or {}), WITHOUT_SANDING_REPORT: True}
@@ -386,6 +389,7 @@ def consume_components_at_operation(
     db: Session, *, stage: PartStage, area: str, quantity: float, user_id: int, note: str | None = None,
     task_id: int | None = None, task_line_id: int | None = None,
     input_stage_id: int | None = None,
+    component_snapshot: list[dict] | None = None,
 ) -> list[tuple[PartUnit, float]]:
     """Списать в производство комплектующие п/ф, которые по составу позиции
     расходуются на этой операции: состав × quantity, FIFO по дате
@@ -400,20 +404,27 @@ def consume_components_at_operation(
     # «Потребности п/ф», services/pf_demand.py).
     first = min(stage.item.stages, key=lambda s: s.sequence_order) if stage.item and stage.item.stages else stage
     component_stage_ids = [stage.id] if input_stage_id is None else [stage.id, input_stage_id]
-    comps = (
-        db.query(ItemComponent)
-        .filter(
-            ItemComponent.parent_item_id == stage.item_id,
-            ItemComponent.stage_id.in_(component_stage_ids)
-            | (ItemComponent.stage_id.is_(None) if first.id in component_stage_ids else false()),
+    if component_snapshot is not None:
+        # Состав снимка (зафиксирован при выпуске задания) — с учётом входной
+        # операции: у щита шлифовка идёт вместе со своей операцией.
+        comps = operation_components(
+            component_snapshot, stage, (input_stage_id,) if input_stage_id is not None else ()
         )
-        .order_by(ItemComponent.sort_order, ItemComponent.id)
-        .all()
-    )
+    else:
+        comps = (
+            db.query(ItemComponent)
+            .filter(
+                ItemComponent.parent_item_id == stage.item_id,
+                ItemComponent.stage_id.in_(component_stage_ids)
+                | (ItemComponent.stage_id.is_(None) if first.id in component_stage_ids else false()),
+            )
+            .order_by(ItemComponent.sort_order, ItemComponent.id)
+            .all()
+        )
     # Группы «или» (alt_group) — берётся по порядку, можно добрать из
     # нескольких вариантов; строка без группы — сама себе группа.
-    groups: list[list[ItemComponent]] = []
-    by_alt: dict[int, list[ItemComponent]] = {}
+    groups: list[list[ItemComponent | ComponentUse]] = []
+    by_alt: dict[int, list[ItemComponent | ComponentUse]] = {}
     for comp in comps:
         if comp.alt_group is None:
             groups.append([comp])
