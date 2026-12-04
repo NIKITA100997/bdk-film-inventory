@@ -463,8 +463,9 @@ export const releaseProductionOrder = async (
   pf: PfPick[] = [],
   overrides: LineOverride[] = [],
   plan?: ReleasePlan,
+  name?: string,
 ): Promise<ProductionOrder> =>
-  (await apiClient.post<ProductionOrder>(`/production-orders/${id}/release`, { pf, overrides, ...planBody(plan) })).data;
+  (await apiClient.post<ProductionOrder>(`/production-orders/${id}/release`, { pf, overrides, ...planBody(plan), name })).data;
 
 /** Закрыть как сделанный полностью, без отчётов (плёнку не трогает). */
 export const completeProductionOrder = async (id: number): Promise<ProductionOrder> =>

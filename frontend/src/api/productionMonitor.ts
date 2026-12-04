@@ -77,5 +77,5 @@ export interface Monitor {
 }
 
 /** includeDone — и задания, закрытые целиком (готовые строки не пропадают). */
-export const getProductionMonitor = async (includeDone = false): Promise<Monitor> =>
-  (await apiClient.get<Monitor>("/production-monitor", { params: includeDone ? { include_done: true } : undefined })).data;
+export const getProductionMonitor = async (includeDone = false, prep = false, signal?: AbortSignal): Promise<Monitor> =>
+  (await apiClient.get<Monitor>("/production-monitor", { params: { include_done: includeDone, prep }, signal })).data;

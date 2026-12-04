@@ -221,7 +221,7 @@ export default function ScheduleImportModal({
           </Button>
           <Button
             type="primary"
-            disabled={!preview || bad > 0 || preview.rows.length === 0}
+            disabled={!preview || bad > 0 || preview.rows.length === 0 || (launchOnly && !name.trim())}
             loading={run.isPending && run.variables === false}
             title={
               forCustomer
@@ -271,6 +271,8 @@ export default function ScheduleImportModal({
             <Input
               style={{ width: 360 }}
               placeholder={launchOnly ? "Название запуска (например, Запуск 26.11)" : "Название заказа (по умолчанию — по дате отгрузки)"}
+              aria-label="Название запуска"
+              maxLength={255}
               value={name}
               onChange={(e) => setName(e.target.value)}
             />

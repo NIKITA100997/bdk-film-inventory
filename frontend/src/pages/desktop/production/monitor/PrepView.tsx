@@ -140,6 +140,7 @@ function getReadyToGlue(l: LineRec, opsList: string[]): {
 /** «Подготовка к склейке» (23.10): каркасы и панели под щитовые двери по этапам. */
 export default function PrepView({
   rows,
+  orderRows,
   orders,
   areas,
   hideDone,
@@ -147,6 +148,7 @@ export default function PrepView({
   filterBar,
 }: {
   rows: MonitorRow[];
+  orderRows: MonitorRow[];
   orders: MonitorOrder[];
   areas: MonitorArea[];
   hideDone: boolean;
@@ -156,7 +158,19 @@ export default function PrepView({
   const { lines, ops, colorsOf } = useMemo(() => {
     const areaName = new Map(areas.map((a) => [a.code, a.name]));
     const orderBy = new Map(orders.map((o) => [o.id, o]));
-    const shieldOrders = new Set(rows.filter((r) => r.part_id == null && r.direction === "shield").map((r) => r.order_id));
+    // Учитываем последнее назначенное действие изделия по каждой строке заказа.
+    // Предыдущие этапы могут остаться открытыми после завершения упаковки.
+    const lastByLine = new Map<string, { orderId: number; sequence: number; open: boolean }>();
+    for (const r of orderRows) {
+      if (r.order_id == null || r.part_id != null || r.direction !== "shield") continue;
+      const key = JSON.stringify([r.order_id, r.order_line_id ?? [r.invoice_no, r.series, r.size, r.source]]);
+      const sequence = r.op_seq ?? 0;
+      const open = !r.closed && r.good < r.plan;
+      const prev = lastByLine.get(key);
+      if (!prev || sequence > prev.sequence) lastByLine.set(key, { orderId: r.order_id, sequence, open });
+      else if (sequence === prev.sequence) prev.open ||= open;
+    }
+    const shieldOrders = new Set([...lastByLine.values()].filter((r) => !hideDone || r.open).map((r) => r.orderId));
     const map = new Map<string, LineRec>();
     const seqOf = new Map<string, number>();
     const colors = new Map<string, Set<string>>();
@@ -203,7 +217,7 @@ export default function PrepView({
       l.left = lastOp ? l.ops[lastOp].reduce((s, r) => s + (r.closed ? 0 : Math.max(0, r.plan - r.good)), 0) : 0;
     }
     return { lines: [...map.values()], ops: opsList, colorsOf: colors };
-  }, [rows, orders, areas]);
+  }, [rows, orderRows, orders, areas, hideDone]);
 
   const flows = useMemo(() => {
     const kinds = [...new Set(lines.map((l) => l.invoice))];
@@ -227,12 +241,11 @@ export default function PrepView({
   const data = useMemo(
     () =>
       lines.filter((l) => {
-        if (hideDone && l.left <= 0) return false;
         if (!stageOn) return true;
         const f = lineFlow(l.key, stageOn);
         return !!f && (f.ready > 0 || f.inWork > 0);
       }),
-    [lines, hideDone, stageOn, flows],
+    [lines, stageOn, flows],
   );
 
   const orderSummary = useMemo(() => {
@@ -240,9 +253,7 @@ export default function PrepView({
     let framesPlan = 0;
     let panelsReady = 0;
     let panelsPlan = 0;
-    // Считаем готовность строго по активным позициям в работе, исключая 100% закрытые/готовые заказы
-    const activeLines = (hideDone ? data : lines).filter((l) => l.left > 0);
-    for (const l of activeLines) {
+    for (const l of data) {
       const { readyPcs, isPanel } = getReadyToGlue(l, ops);
       if (isPanel) {
         panelsReady += readyPcs;
@@ -267,12 +278,11 @@ export default function PrepView({
       panelsPlan,
       doorSetsReady: doorSetsReady !== Infinity ? doorSetsReady : 0,
       doorSetsTotal: doorSetsTotal !== Infinity ? doorSetsTotal : 0,
-      hasDoneExcluded: lines.some((l) => l.left <= 0),
     };
-  }, [lines, data, hideDone, ops]);
+  }, [data, ops]);
 
   if (!lines.length)
-    return <Alert type="info" showIcon message="Нет открытых заданий на каркасы и панели под щитовые двери" />;
+    return <>{filterBar}<Alert type="info" showIcon title="Нет заданий на каркасы и панели под щитовые двери по выбранным фильтрам" /></>;
 
   const columns: GroupColumn<LineRec>[] = [
     {
@@ -445,17 +455,12 @@ export default function PrepView({
         >
           <div>
             <Typography.Text strong style={{ fontSize: 13, color: "#237804" }}>
-              Готовность к склейке (в работе):
+              {hideDone ? "Готовность к склейке по заказам в работе" : "Готовность к склейке, включая готовые заказы"}
             </Typography.Text>
             <span style={{ fontSize: 13, marginLeft: 8 }}>
               <b>{orderSummary.doorSetsReady}</b> из <b>{orderSummary.doorSetsTotal} комплектов дверей</b>{" "}
               ({orderSummary.doorSetsTotal > 0 ? Math.round((orderSummary.doorSetsReady / orderSummary.doorSetsTotal) * 100) : 100}%)
             </span>
-            {orderSummary.hasDoneExcluded && (
-              <Tag color="default" style={{ marginLeft: 8, fontSize: 11 }}>
-                готовые заказы исключены
-              </Tag>
-            )}
           </div>
           <div style={{ fontSize: 12, color: "#595959", display: "flex", gap: 16 }}>
             <span>• Каркасы (собрано): <b>{r2(orderSummary.framesReady)}</b> из {r2(orderSummary.framesPlan)} шт</span>

@@ -1172,6 +1172,7 @@ class AreaDateIn(BaseModel):
 
 
 class ReleaseIn(BaseModel):
+    name: str | None = Field(default=None, max_length=255)
     pf: list[PfPickIn] = []
     overrides: list[LineOverrideIn] = []
     # Ручные сроки до запуска: участок — на дату, весь заказ — сдвиг.
@@ -1190,6 +1191,11 @@ def release(
     if order.request_status == REQ_SUBMITTED and order.ship_date is None:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Сначала примите заявку — поставьте дату отгрузки")
     try:
+        if payload and payload.name is not None:
+            name = payload.name.strip()
+            if not name:
+                raise OrderError("Укажите название запуска")
+            order.name = name
         tasks = release_order(db, order, user.id)
         if payload and payload.pf:
             release_pf(db, order, tasks, [PfPick(**p.model_dump()) for p in payload.pf], user.id)

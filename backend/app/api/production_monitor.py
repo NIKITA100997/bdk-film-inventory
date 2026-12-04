@@ -120,7 +120,7 @@ class MonitorOut(BaseModel):
 
 
 @router.get("", response_model=MonitorOut, dependencies=[Depends(view)])
-def production_monitor(include_done: bool = False, db: Session = Depends(get_db)) -> MonitorOut:
+def production_monitor(include_done: bool = False, db: Session = Depends(get_db), prep: bool = False) -> MonitorOut:
     # include_done (20.10): и задания, закрытые целиком, — по запущенным
     # заказам и по заказам с отгрузкой за последние 30 дней; без заказа —
     # созданные за 30 дней. Иначе готовая строка пропадала из монитора.
@@ -141,11 +141,14 @@ def production_monitor(include_done: bool = False, db: Session = Depends(get_db)
     else:
         since = date.today() - timedelta(days=14)
         released_orders = db.query(ProductionOrder.id).filter(ProductionOrder.status == ORDER_RELEASED)
+        order_tasks = ProductionTask.production_order_id.in_(released_orders)
+        if not prep:
+            order_tasks = order_tasks & ProductionTask.is_active.is_(True)
         q = q.filter(
-            ProductionTask.is_active.is_(True),
             or_(
-                ProductionTask.production_order_id.in_(released_orders),
-                (ProductionTask.production_order_id.is_(None)) & (ProductionTask.created_at >= since),
+                order_tasks,
+                (ProductionTask.production_order_id.is_(None)) & ProductionTask.is_active.is_(True)
+                & (ProductionTask.created_at >= since),
             ),
         )
     lines = q.all()

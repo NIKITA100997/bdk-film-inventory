@@ -69,8 +69,8 @@ export default function ProductionMonitor() {
   }, [isFullscreen, taskId, orderCardId, printOpen]);
 
   const query = useQuery({
-    queryKey: ["production-monitor", showDone],
-    queryFn: () => getProductionMonitor(showDone),
+    queryKey: ["production-monitor", showDone, view === "prep"],
+    queryFn: ({ signal }) => getProductionMonitor(showDone, view === "prep", signal),
     refetchInterval: 120_000,
   });
   const data = query.data;
@@ -376,6 +376,7 @@ export default function ProductionMonitor() {
             return (
               <PrepView
                 rows={rows}
+                orderRows={data.rows}
                 orders={data.orders}
                 areas={data.areas}
                 hideDone={!showDone}

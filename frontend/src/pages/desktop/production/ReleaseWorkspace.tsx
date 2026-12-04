@@ -8,6 +8,7 @@ import {
   Checkbox,
   DatePicker,
   Empty,
+  Input,
   InputNumber,
   Space,
   Spin,
@@ -234,10 +235,12 @@ export default function ReleaseWorkspace({
   const [shiftDraft, setShiftDraft] = useState<number | null>(null);
 
   // --- запуск
+  const [launchName, setLaunchName] = useState<string | null>(null);
+  const currentLaunchName = launchName ?? order.name;
   const release = useMutation({
-    mutationFn: () => releaseProductionOrder(order.id, picks, overrideList, plan),
+    mutationFn: () => releaseProductionOrder(order.id, picks, overrideList, plan, currentLaunchName.trim()),
     onSuccess: (o) => {
-      for (const k of [["production-orders"], ["production-order", order.id], ["production-tasks"], ["pf-demand"], ["plan-board"]])
+      for (const k of [["production-orders"], ["production-order", order.id], ["production-tasks"], ["pf-demand"], ["plan-board"], ["production-monitor"]])
         qc.invalidateQueries({ queryKey: k });
       message.success(
         o.plan_late
@@ -841,9 +844,12 @@ export default function ReleaseWorkspace({
                   .join(", ")}
               </Typography.Text>
             )}
+            {canManage && <Input aria-label="Название запуска" placeholder="Название запуска"
+              value={currentLaunchName} maxLength={255} disabled={release.isPending}
+              onChange={(event) => setLaunchName(event.target.value)} style={{ width: 240 }} />}
             {canManage && (
               <Tooltip title={!canRelease ? "Сначала уберите замечания: маршруты и площадки ламинации" : "Создать задания участкам и п/ф по этой настройке"}>
-                <Button type="primary" size="large" disabled={!canRelease} loading={release.isPending} onClick={() => release.mutate()}>
+                <Button type="primary" size="large" disabled={!canRelease || !currentLaunchName.trim()} loading={release.isPending} onClick={() => release.mutate()}>
                   Запустить заказ
                 </Button>
               </Tooltip>
