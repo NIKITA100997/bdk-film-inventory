@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Button, Popover, Space, Tooltip, Typography } from "antd";
+import { Button, Modal, Space, Tooltip, Typography } from "antd";
 import { ApartmentOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { Link } from "react-router-dom";
@@ -265,29 +265,36 @@ export function OpCell({ rs, ready, onOpenTask }: { rs: MonitorRow[] | undefined
   }
 
   return (
-    <Popover
-      trigger="click"
-      open={open}
-      onOpenChange={setOpen}
-      zIndex={1100}
-      title="Отчёт по операции"
-      content={
-        open ? (
-          <Space orientation="vertical">
-            <BatchQuickReport rows={quick} onDone={() => setOpen(false)} />
-            <Button size="small" type="link" style={{ padding: 0 }} onClick={() => onOpenTask(rs[0].task_id)}>
-              открыть задание №{rs[0].task_id}
-            </Button>
-          </Space>
-        ) : null
-      }
-    >
+    <>
       <Tooltip title={open ? "" : tipContent} mouseEnterDelay={0.3}>
-        <Button type="text" size="small" style={{ padding: "0 4px" }} aria-label="Внести отчёт">
+        <Button type="text" size="small" style={{ padding: "0 4px" }} aria-label="Внести отчёт" onClick={() => setOpen(true)}>
           {text}
         </Button>
       </Tooltip>
-    </Popover>
+      <ReportModal rows={quick} open={open} onClose={() => setOpen(false)}>
+        <Button type="link" onClick={() => { setOpen(false); onOpenTask(rs[0].task_id); }}>
+          Открыть задание №{rs[0].task_id}
+        </Button>
+      </ReportModal>
+    </>
+  );
+}
+
+function ReportModal({ rows, title, open, onClose, children }: {
+  rows: MonitorRow[];
+  title?: string;
+  open: boolean;
+  onClose: () => void;
+  children?: React.ReactNode;
+}) {
+  return (
+    <Modal open={open} onCancel={onClose} title={title ? `Быстрый отчёт — ${title}` : "Быстрый отчёт"}
+      width="min(1080px, calc(100vw - 32px))" style={{ top: 24 }}
+      styles={{ body: { maxHeight: "calc(100dvh - 116px)", overflowY: "auto" } }}
+      footer={null} destroyOnHidden>
+      <BatchQuickReport rows={rows} title={title} onDone={onClose} />
+      {children}
+    </Modal>
   );
 }
 
@@ -320,20 +327,14 @@ export function OpGroupCell({ ls, op, onOpenTask }: { ls: LineRec[]; op: string;
   );
 
   return (
+    <>
+      <ReportModal rows={quick} title={op} open={open} onClose={() => setOpen(false)} />
+
     <Tooltip title={open ? "" : tip} mouseEnterDelay={0.3}>
       {quick.length > 0 ? (
-        <Popover
-          trigger="click"
-          open={open}
-          onOpenChange={setOpen}
-          zIndex={1100}
-          title={`Группа: ${op}`}
-          content={open ? <BatchQuickReport rows={quick} title={op} onDone={() => setOpen(false)} /> : null}
-        >
-          <Button type="text" size="small" style={{ padding: "0 4px" }} title="Быстрый отчёт и состав позиций">
-            {text}
-          </Button>
-        </Popover>
+        <Button type="text" size="small" style={{ padding: "0 4px" }} title="Быстрый отчёт и состав позиций" onClick={() => setOpen(true)}>
+          {text}
+        </Button>
       ) : (
         <Button
           type="text"
@@ -347,6 +348,7 @@ export function OpGroupCell({ ls, op, onOpenTask }: { ls: LineRec[]; op: string;
         </Button>
       )}
     </Tooltip>
+    </>
   );
 }
 

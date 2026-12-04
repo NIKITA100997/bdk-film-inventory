@@ -2364,6 +2364,17 @@ def _previous_stage_gaps(
     if not order_line_ids:
         return []
 
+    routed_sources = None
+    if task.production_order_id and line.part_stage_id:
+        from app.services.planning import order_chains, previous_order_line_sources
+
+        order = db.get(ProductionOrder, task.production_order_id)
+        if order is not None:
+            routed_sources = previous_order_line_sources(order_chains(db, order), line.id, order_line_ids)
+            if not routed_sources:
+                return []
+
+
     source_line_ids = db.query(ProductionTaskLineSource.task_line_id).filter(
         ProductionTaskLineSource.order_line_id.in_(order_line_ids)
     )
@@ -2372,6 +2383,7 @@ def _previous_stage_gaps(
         .filter(
             ProductionTaskLine.id != line.id,
             ProductionTaskLine.is_closed.is_(False),
+            ProductionTaskLine.production_closed.is_(False),
             or_(
                 ProductionTaskLine.order_line_id.in_(order_line_ids),
                 ProductionTaskLine.id.in_(source_line_ids),
@@ -2386,7 +2398,10 @@ def _previous_stage_gaps(
     for prev_line in prev_lines:
         prev_task = db.get(ProductionTask, prev_line.task_id)
         prev_seq = _line_op_seq(db, prev_line, prev_task.area if prev_task else None)
-        if prev_seq <= 0 or prev_seq >= current_seq:
+        if routed_sources is not None:
+            if prev_line.id not in routed_sources:
+                continue
+        elif prev_seq <= 0 or prev_seq >= current_seq:
             continue
         prev_sources = {
             int(order_line_id): float(quantity or 0)
@@ -2400,6 +2415,8 @@ def _previous_stage_gaps(
         if not prev_sources and prev_line.order_line_id:
             prev_sources[int(prev_line.order_line_id)] = float(prev_line.quantity_pieces or 0)
         shared_sources = order_line_ids.intersection(prev_sources)
+        if routed_sources is not None:
+            shared_sources.intersection_update(routed_sources[prev_line.id])
         if not shared_sources:
             continue
         reported_good = float(

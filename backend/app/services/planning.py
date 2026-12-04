@@ -477,6 +477,42 @@ def order_edges(oc: OrderChains) -> list[tuple[int, int]]:
     return edges
 
 
+def previous_order_line_sources(
+    oc: OrderChains, line_id: int, source_ids: set[int]
+) -> dict[int, set[int]]:
+    """Операции, от которых зависит строка, отдельно для каждого заказа-источника."""
+    result: dict[int, set[int]] = defaultdict(set)
+    for source_id in source_ids:
+        predecessors: dict[int, set[int]] = defaultdict(set)
+        for key, chain in oc.chains.items():
+            if key[0] != source_id:
+                continue
+            stages: dict[int, set[int]] = defaultdict(set)
+            for row in chain:
+                stage = oc.stage_of.get(row.part_stage_id)
+                if stage is not None:
+                    stages[stage.sequence_order].add(row.id)
+            previous: set[int] = set()
+            for sequence in sorted(stages):
+                current = stages[sequence]
+                for current_id in current:
+                    predecessors[current_id].update(previous)
+                previous = current
+            for consumer_id in oc.consumers.get(key, []):
+                predecessors[consumer_id].update(previous - {consumer_id})
+
+        seen = {line_id}
+        pending = list(predecessors.get(line_id, set()))
+        while pending:
+            previous_id = pending.pop()
+            if previous_id in seen:
+                continue
+            seen.add(previous_id)
+            result[previous_id].add(source_id)
+            pending.extend(predecessors.get(previous_id, set()) - seen)
+    return dict(result)
+
+
 def schedule_order(db: Session, order: ProductionOrder, user_id: int, today: date | None = None) -> ScheduleResult:
     """Расставить сроки строк заданий заказа (без commit) и записать
     автоматические слоты плана на невыполненный остаток."""

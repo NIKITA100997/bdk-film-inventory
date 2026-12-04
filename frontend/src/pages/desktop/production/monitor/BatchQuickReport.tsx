@@ -291,7 +291,7 @@ export default function BatchQuickReport({
   const validTotal = ((good ?? 0) > 0 || (defect ?? 0) > 0) && (!(defect ?? 0) || !!reason);
 
   return (
-    <Space orientation="vertical" size={8} style={{ minWidth: 320, maxWidth: 460 }}>
+    <Space orientation="vertical" size={8} style={{ width: "100%" }}>
       <div>
         <Typography.Text strong style={{ fontSize: 13 }}>
           {title ?? rows[0]?.operation ?? "Операция"}
@@ -320,7 +320,7 @@ export default function BatchQuickReport({
           />
         </div>
 
-        <div style={{ maxHeight: 200, overflowY: "auto", display: "grid", gap: 4 }}>
+        <div style={{ maxHeight: "min(420px, 45dvh)", overflowY: "auto", display: "grid", gap: 4 }}>
           {displayedRows.length === 0 ? (
             <div style={{ fontSize: 11, color: "#8c8c8c", padding: "8px 0", textAlign: "center" }}>
               {filterTab === "done" ? "Пока ничего не сдано" : "Все позиции полностью выполнены!"}
@@ -536,7 +536,7 @@ export default function BatchQuickReport({
               </Button>
             </div>
 
-            <div style={{ maxHeight: 320, overflowY: "auto", display: "grid", gap: 6, paddingRight: 2 }}>
+            <div style={{ maxHeight: "min(440px, 48dvh)", overflowY: "auto", display: "grid", gap: 6, paddingRight: 2 }}>
               {groups.map((g) => {
                 const inp = groupInputs[g.key] || {};
                 const isGroupFilled = (inp.good ?? 0) > 0 || (inp.defect ?? 0) > 0;
