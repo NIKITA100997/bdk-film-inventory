@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { Button, Card, Form, Input, Typography, Alert } from "antd";
+import { useRef, useState, type CSSProperties, type FormEvent } from "react";
+import { Button, Card, Form, Input, Typography, Alert, Space, theme } from "antd";
 import { useNavigate } from "react-router-dom";
 import { isAxiosError } from "axios";
 import { useAuth } from "../auth/AuthContext";
@@ -8,7 +8,9 @@ import { apiClient, POST_LOGIN_REDIRECT_KEY } from "../api/client";
 export default function Login() {
   const { login } = useAuth();
   const navigate = useNavigate();
-  const [form] = Form.useForm<{ username: string; password: string }>();
+  const { token } = theme.useToken();
+  const usernameInput = useRef<HTMLInputElement>(null);
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   // «Забыли пароль?» — заявка администратору (писем система не шлёт).
@@ -19,11 +21,27 @@ export default function Login() {
 
   const detail = (e: unknown) => (isAxiosError(e) ? (e.response?.data as { detail?: string } | undefined)?.detail : undefined);
 
-  const onFinish = async (values: { username: string; password: string }) => {
+  const loginInputStyle: CSSProperties = {
+    width: "100%", height: token.controlHeight, boxSizing: "border-box", padding: "4px 11px",
+    font: "inherit", color: token.colorText, background: token.colorBgContainer,
+    border: `1px solid ${token.colorBorder}`, borderRadius: token.borderRadius,
+  };
+
+  const onSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (loading) return;
+    // Менеджер паролей может заполнить DOM без события React.
+    const fields = new FormData(event.currentTarget);
+    const username = fields.get("username");
+    const password = fields.get("password");
+    if (typeof username !== "string" || !username || typeof password !== "string" || !password) {
+      setError("Введите логин и пароль");
+      return;
+    }
     setError(null);
     setLoading(true);
     try {
-      await login(values.username, values.password);
+      await login(username, password);
       sessionStorage.removeItem(POST_LOGIN_REDIRECT_KEY);
       navigate(redirectPath || "/", { replace: true });
     } catch (e) {
@@ -76,18 +94,35 @@ export default function Login() {
         )}
         {error && <Alert type="error" title={error} style={{ marginBottom: 16 }} />}
         {!forgot ? (
-          <Form form={form} name="login" autoComplete="on" layout="vertical" onFinish={onFinish}>
-            <Form.Item name="username" label="Логин" rules={[{ required: true }]}>
-              <Input
+          <form id="login" name="login" method="post" autoComplete="on" onSubmit={onSubmit}>
+            <Form.Item htmlFor="login_username" label="Логин" layout="vertical" required>
+              <input
+                ref={usernameInput}
+                id="login_username"
                 name="username"
                 autoComplete="username"
                 autoCapitalize="none"
                 spellCheck={false}
-                autoFocus
+                required
+                style={loginInputStyle}
               />
             </Form.Item>
-            <Form.Item name="password" label="Пароль" rules={[{ required: true }]}>
-              <Input.Password name="password" autoComplete="current-password" />
+            <Form.Item htmlFor="login_password" label="Пароль" layout="vertical" required>
+              <Space.Compact block>
+                <input
+                  id="login_password"
+                  name="password"
+                  type={showPassword ? "text" : "password"}
+                  autoComplete="current-password"
+                  spellCheck={false}
+                  required
+                  style={{ ...loginInputStyle, minWidth: 0 }}
+                />
+                <Button htmlType="button" aria-controls="login_password" aria-pressed={showPassword}
+                  onClick={() => setShowPassword(value => !value)}>
+                  {showPassword ? "Скрыть" : "Показать"}
+                </Button>
+              </Space.Compact>
             </Form.Item>
             <Button type="primary" htmlType="submit" block loading={loading}>
               Войти
@@ -97,14 +132,15 @@ export default function Login() {
               block
               style={{ marginTop: 8 }}
               onClick={() => {
-                setForgotLogin(form.getFieldValue("username") ?? "");
+                setForgotLogin(usernameInput.current?.value ?? "");
+                setShowPassword(false);
                 setError(null);
                 setForgot(true);
               }}
             >
               Забыли пароль?
             </Button>
-          </Form>
+          </form>
         ) : forgotSent ? (
           <>
             <Alert
@@ -119,12 +155,12 @@ export default function Login() {
             </Button>
           </>
         ) : (
-          <Form layout="vertical" onFinish={onForgot} initialValues={{ username: forgotLogin }}>
+          <Form layout="vertical" autoComplete="off" onFinish={onForgot} initialValues={{ username: forgotLogin }}>
             <Typography.Paragraph type="secondary">
               Введите логин — администратор получит заявку на сброс пароля и выдаст вам временный.
             </Typography.Paragraph>
             <Form.Item name="username" label="Логин" rules={[{ required: true, message: "Введите логин" }]}>
-              <Input name="username" autoComplete="username" autoCapitalize="none" spellCheck={false} autoFocus />
+              <Input autoComplete="off" autoCapitalize="none" spellCheck={false} autoFocus />
             </Form.Item>
             <Button type="primary" htmlType="submit" block loading={loading}>
               Отправить заявку
