@@ -252,7 +252,12 @@ def compute(db: Session, type_: ItemType, ctx: dict) -> RulesResult:
     for op in type_.operations:
         try:
             if evaluate_condition(op.condition, ctx):
-                res.operations.append((op.name, op.area))
+                area = op.area
+                for rule in op.area_rules or []:
+                    if evaluate_condition(rule["condition"], ctx):
+                        area = rule["area"]
+                        break
+                res.operations.append((op.name, area))
                 res.op_roles[op.name] = op.role
                 res.op_rates[op.name] = round(evaluate_number(op.piece_rate_expr, ctx), 4) if op.piece_rate_expr else None
         except ExpressionError as e:
@@ -369,6 +374,16 @@ def apply(db: Session, item: Item, _depth: int = 0, *, reuse_configured_componen
         item.name = res.name
 
     if has_rules:
+        conditional_areas = {op.name for op in type_.operations if op.area_rules}
+        if conditional_areas:
+            from app.services.routes import _stage_in_use
+
+            target_areas = dict(res.operations)
+            for stage in (part_owner or item).stages:
+                if (stage.name in conditional_areas and stage.name in target_areas
+                        and stage.area != target_areas[stage.name] and _stage_in_use(db, stage.id)):
+                    res.errors.append(f"«{stage.name}»: участок нельзя изменить в этой техкарте, по этапу уже есть задания или партии")
+                    return res
         # Маршрут: code = название операции — ключ сопоставления, партии и
         # история остаются на своих операциях (services/routes.py).
         try:

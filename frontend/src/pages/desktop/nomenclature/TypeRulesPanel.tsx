@@ -277,6 +277,13 @@ export default function TypeRulesPanel({ type, canManage }: { type: ItemType; ca
                       если {o.condition}
                     </Tag>
                   )}
+                  {(o.area_rules?.length ?? 0) > 0 && (
+                    <ol style={{ marginTop: 4 }}>
+                      {o.area_rules!.map((rule, index) => (
+                        <li key={index}>{areaName(rule.area)} — если {rule.condition}</li>
+                      ))}
+                    </ol>
+                  )}
                 </li>
               ))}
             </ol>
@@ -322,6 +329,46 @@ export default function TypeRulesPanel({ type, canManage }: { type: ItemType; ca
                 <Button size="small" danger onClick={() => setOpsDraft((d) => (d ?? []).filter((_, j) => j !== i))}>
                   Убрать
                 </Button>
+                <details style={{ minWidth: 235 }}>
+                  <summary>Выбор участка по условиям{(o.area_rules?.length ?? 0) > 0 ? ` (${o.area_rules!.length})` : ""}</summary>
+                  <Space orientation="vertical" style={{ marginTop: 8 }}>
+                    <Typography.Text type="secondary">
+                      Срабатывает первое подходящее условие. Иначе используется основной участок операции.
+                    </Typography.Text>
+                    {(o.area_rules ?? []).map((rule, j, rules) => (
+                      <Space key={j} wrap>
+                        <Select
+                          aria-label="Участок по условию"
+                          placeholder="Участок"
+                          showSearch
+                          optionFilterProp="label"
+                          style={{ width: 250 }}
+                          options={areaOptions}
+                          value={rule.area || undefined}
+                          onChange={(area) => patchOp(i, { area_rules: rules.map((r, k) => k === j ? { ...r, area } : r) })}
+                        />
+                        <Input
+                          aria-label="Условие выбора участка"
+                          placeholder="Условие выбора участка"
+                          maxLength={500}
+                          value={rule.condition}
+                          onChange={(e) => patchOp(i, { area_rules: rules.map((r, k) => k === j ? { ...r, condition: e.target.value } : r) })}
+                        />
+                        <Button size="small" onClick={() => patchOp(i, { area_rules: rules.filter((_, k) => k !== j) })}>
+                          Убрать
+                        </Button>
+                        <Button size="small" disabled={j === 0} onClick={() => {
+                          const next = [...rules];
+                          [next[j - 1], next[j]] = [next[j], next[j - 1]];
+                          patchOp(i, { area_rules: next });
+                        }}>Выше</Button>
+                      </Space>
+                    ))}
+                    <Button size="small" onClick={() => patchOp(i, { area_rules: [...(o.area_rules ?? []), { area: "", condition: "" }] })}>
+                      Добавить условие
+                    </Button>
+                  </Space>
+                </details>
               </Space>
             ))}
             <Space>

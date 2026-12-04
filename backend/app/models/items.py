@@ -205,6 +205,7 @@ class ItemTypeOperation(Base):
     # Сдельная расценка операции, ₽ за штуку — формулой от свойств позиции
     # («ширина * высота / 1000000 * 45»); пусто — расценка участка.
     piece_rate_expr: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    area_rules: Mapped[list[dict] | None] = mapped_column(JSON, nullable=True)
 
 
 class ItemTypeComponent(Base):

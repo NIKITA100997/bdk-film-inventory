@@ -39,6 +39,7 @@ export interface ItemProperty {
 }
 
 export interface TypeOperation {
+  area_rules?: { area: string; condition: string }[];
   name: string;
   /** null — «общий запас»: последняя операция без участка, партии берутся с любого. */
   area: string | null;

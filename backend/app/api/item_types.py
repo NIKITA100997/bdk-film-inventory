@@ -104,7 +104,13 @@ class ItemTypeUpdate(BaseModel):
     standard_condition: str | None = None
 
 
+class OperationAreaRule(BaseModel):
+    area: str
+    condition: str = Field(min_length=1, max_length=500)
+
+
 class TypeOperationIO(BaseModel):
+    area_rules: list[OperationAreaRule] | None = None
     name: str
     area: str | None = None  # None — «общий запас» (только последняя операция)
     condition: str | None = None
@@ -186,7 +192,8 @@ def _type_out(db: Session, t: ItemType) -> ItemTypeOut:
         direction=t.direction, stage=t.stage, standard_condition=t.standard_condition, import_template=t.import_template,
         properties=[_property_out(db, p) for p in t.properties],
         operations=[
-            TypeOperationIO(name=o.name, area=o.area, condition=o.condition, role=o.role, piece_rate_expr=o.piece_rate_expr)
+            TypeOperationIO(name=o.name, area=o.area, condition=o.condition, role=o.role,
+                            piece_rate_expr=o.piece_rate_expr, area_rules=o.area_rules or [])
             for o in t.operations
         ],
         component_rules=[
@@ -658,10 +665,15 @@ def set_type_operations(
         elif o.area not in areas:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"Операция «{n}»: участок не найден")
         _check_expr(t, o.condition, f"Условие операции «{n}»")
+        for rule in o.area_rules or []:
+            if rule.area not in areas or not rule.condition.strip():
+                raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"Операция «{n}»: задайте участок и условие")
+            _check_expr(t, rule.condition, f"Выбор участка операции «{n}»")
     from app.services.operation_roles import KEEP, clean_role
 
     old_roles = {o.name: o.role for o in t.operations}
     old_rates = {o.name: o.piece_rate_expr for o in t.operations}
+    old_area_rules = {o.name: o.area_rules for o in t.operations}
     roles = []
     rates = []
     for o, n in zip(payload, names):
@@ -680,6 +692,7 @@ def set_type_operations(
             ItemTypeOperation(
                 sequence_order=i, name=n, area=o.area, condition=(o.condition or "").strip() or None, role=role,
                 piece_rate_expr=rate,
+                area_rules=old_area_rules.get(n) if o.area_rules is None else [r.model_dump() for r in o.area_rules],
             )
         )
     db.commit()
