@@ -469,9 +469,13 @@ export default function PrepView({
         </div>
       )}
 
-      {flows.map((f) => (
-        <FlowStrip key={f.kind} title={f.kind} flow={f.flow} active={stageOn} onPick={setStage} />
-      ))}
+      <div style={{ display: "flex", flexWrap: "wrap", columnGap: 16, rowGap: 4, minWidth: 0 }}>
+        {flows.map((f) => (
+          <div key={f.kind} style={{ maxWidth: "100%", minWidth: 0 }}>
+            <FlowStrip title={f.kind} flow={f.flow} active={stageOn} onPick={setStage} />
+          </div>
+        ))}
+      </div>
 
       {stageOn && (
         <Typography.Text type="secondary" style={{ fontSize: 12 }}>
