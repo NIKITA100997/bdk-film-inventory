@@ -3,6 +3,9 @@
   --bdk-navy: #2c2e3a;
   --bdk-navy-light: #4a4d5c;
   --bdk-text-muted: #6b6b68;
+  /* Вторичный текст (подписи, подзаголовки): использовался в четырёх местах,
+     но не был объявлен — цвет пропадал. */
+  --bdk-ink-2: var(--bdk-text-muted);
   --bdk-border: #dededa;
   --bdk-border-strong: #c9c9c6;
   --bdk-orange: #c97a2b;

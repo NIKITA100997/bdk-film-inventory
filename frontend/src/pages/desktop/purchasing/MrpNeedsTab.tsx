@@ -19,6 +19,7 @@ import {
 } from "@ant-design/icons";
 import { getMrpNeeds, createMrpOrderBatch, type MrpItemNeed } from "../../../api/purchasing";
 import { exportToExcel } from "../../../utils/excel";
+import { fmtDate } from "../../../utils/dates";
 
 const { Text } = Typography;
 
@@ -178,7 +179,7 @@ export const MrpNeedsTab: React.FC = () => {
       dataIndex: "need_by",
       key: "need_by",
       width: 110,
-      render: (val: string | null) => (val ? new Date(val).toLocaleDateString("ru-RU") : "—"),
+      render: (val: string | null) => fmtDate(val),
     },
   ];
 

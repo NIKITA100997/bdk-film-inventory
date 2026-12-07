@@ -1,7 +1,6 @@
 import { Result } from "antd";
 import { Link, Navigate, Routes, Route, useLocation } from "react-router-dom";
 import Login from "./pages/Login";
-import Home from "./pages/Home";
 import AppLayout from "./layout/AppLayout";
 import { RequireAuth, RequirePermission } from "./auth/RoleGuard";
 import { lazyPage } from "./utils/lazyPage";
@@ -9,6 +8,7 @@ import { RedirectToSection } from "./components/SectionTabs";
 import { ITEM_VIEW_PERMISSIONS } from "./api/items";
 
 const FilmWorkbench = lazyPage(() => import("./pages/desktop/FilmWorkbench"));
+const Home = lazyPage(() => import("./pages/Home"));
 const UnitCard = lazyPage(() => import("./pages/mobile/UnitCard"));
 const PartUnitCard = lazyPage(() => import("./pages/mobile/PartUnitCard"));
 

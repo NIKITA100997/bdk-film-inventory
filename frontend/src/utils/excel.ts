@@ -1,4 +1,12 @@
-import * as XLSX from "xlsx";
+type XlsxModule = typeof import("xlsx");
+
+/** SheetJS весит около 400 КБ (07.12): раньше статический импорт тянул
+ * библиотеку в чанк любого экрана, который умеет выгружать, — даже если
+ * пользователь ни разу не нажал «Выгрузить». Теперь она подгружается
+ * в момент выгрузки; вызовы стали асинхронными (их можно ждать через await). */
+async function loadXlsx(): Promise<XlsxModule> {
+  return import("xlsx");
+}
 
 /** Экспорт таблицы в настоящий .xlsx (раздел про "выгрузку в обычный Excel
  * формат" — раньше был CSV с BOM, открывался в Excel, но не был реальной
@@ -6,7 +14,8 @@ import * as XLSX from "xlsx";
  * Excel просили подтвердить формат при открытии). SheetJS (`xlsx`) пишет
  * файл сам, включая скачивание в браузере — без ручного Blob/URL, как
  * было в CSV-варианте. */
-export function exportToExcel<T>(filename: string, rows: T[], columns: { key: keyof T; header: string }[], heading: string[] = []) {
+export async function exportToExcel<T>(filename: string, rows: T[], columns: { key: keyof T; header: string }[], heading: string[] = []): Promise<void> {
+  const XLSX = await loadXlsx();
   const header = columns.map((c) => c.header);
   const data = rows.map((r) => columns.map((c) => r[c.key] ?? ""));
   // шапка над таблицей (13.10): название (общий заказ), комментарий
@@ -20,7 +29,8 @@ export function exportToExcel<T>(filename: string, rows: T[], columns: { key: ke
 
 /** Книга из нескольких листов (07.10, «Производительность участков»): каждый
  * лист — свои колонки. Имя листа Excel — до 31 символа. */
-export function exportBook(filename: string, sheets: { name: string; rows: Record<string, unknown>[]; columns: { key: string; header: string }[] }[]) {
+export async function exportBook(filename: string, sheets: { name: string; rows: Record<string, unknown>[]; columns: { key: string; header: string }[] }[]): Promise<void> {
+  const XLSX = await loadXlsx();
   const book = XLSX.utils.book_new();
   for (const s of sheets) {
     const data = s.rows.map((r) => s.columns.map((c) => r[c.key] ?? ""));

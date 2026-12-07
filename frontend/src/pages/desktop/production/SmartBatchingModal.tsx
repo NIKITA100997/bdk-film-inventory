@@ -24,6 +24,7 @@ import {
   ReloadOutlined,
 } from "@ant-design/icons";
 import { apiClient } from "../../../api/client";
+import { fmtDate } from "../../../utils/dates";
 
 const { Text } = Typography;
 
@@ -147,7 +148,7 @@ export const SmartBatchingModal: React.FC<Props> = ({ open, onClose, area, areaN
       dataIndex: "due_date",
       key: "due_date",
       width: 110,
-      render: (d: string | null) => (d ? new Date(d).toLocaleDateString("ru-RU") : "—"),
+      render: (d: string | null) => fmtDate(d),
     },
   ];
 

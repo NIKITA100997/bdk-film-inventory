@@ -8,9 +8,9 @@ import { listAreas } from "../../api/areas";
 import Statistic from "../../components/Statistic";
 import ResponsiveTable from "../../components/ResponsiveTable";
 import { hasPerm } from "../../auth/permissions";
+import { rub } from "../../utils/format";
 
 const f1 = (n: number | null | undefined) => (n == null ? "—" : (Math.round(n * 10) / 10).toLocaleString("ru-RU"));
-const rub = (n: number | null | undefined) => (n == null ? "—" : `${Math.round(n).toLocaleString("ru-RU")} ₽`);
 
 type FilmGroup = "line" | "order" | "area" | "film";
 

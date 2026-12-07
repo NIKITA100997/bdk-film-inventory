@@ -14,3 +14,18 @@ export const stockQueryKeys = {
 export function invalidateStockQueries(client: QueryClient) {
   return Promise.all(Object.values(stockQueryKeys).map((queryKey) => client.invalidateQueries({ queryKey })));
 }
+
+/** Ключи, которые обновляет SSE-поток (07.12): раньше список префиксов жил
+ * в useRealtimeSync, и новый экран легко было забыть в него вписать. */
+export type RealtimeGroup = "units" | "partUnits" | "tasks" | "approvals";
+
+export const realtimeQueryKeys: Record<RealtimeGroup, readonly (readonly string[])[]> = {
+  units: [["production-tasks"], ["factoryPulse"]],
+  partUnits: [stockQueryKeys.lots, ["part-units"], ["production-tasks"], ["factoryPulse"]],
+  tasks: [["production-monitor"], ["production-tasks"], ["inbox"], ["factoryPulse"]],
+  approvals: [["action-requests-summary"], ["inbox"]],
+};
+
+export function invalidateRealtimeGroup(client: QueryClient, group: RealtimeGroup) {
+  return Promise.all(realtimeQueryKeys[group].map((queryKey) => client.invalidateQueries({ queryKey })));
+}

@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { getUnitEvents } from "../api/units";
+import { fmtDateTime } from "../utils/dates";
 
 interface Props {
   unitId: number;
@@ -49,12 +50,7 @@ export default function UnitReturnReportsHint({ unitId, currentLengthM, enabled 
         {reportEvents.map((e) => (
           <div key={e.event_id}>
             <span style={{ color: "var(--bdk-ink-2)" }}>
-              {new Date(e.timestamp).toLocaleString("ru-RU", {
-                day: "2-digit",
-                month: "2-digit",
-                hour: "2-digit",
-                minute: "2-digit",
-              })}
+              {fmtDateTime(e.timestamp)}
               :
             </span>{" "}
             {e.comment ?? `Расход ${Math.abs(e.quantity_delta_m)} м`}

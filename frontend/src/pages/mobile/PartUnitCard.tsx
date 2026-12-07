@@ -26,6 +26,7 @@ import OccurredAtField from "../../components/OccurredAtField";
 import { toOccurredAtIso } from "../../utils/occurredAt";
 import { useAuth } from "../../auth/AuthContext";
 import { fmtDateTime } from "../../utils/dates";
+import { rub } from "../../utils/format";
 import { pfNo } from "../../utils/lotNo";
 import { hasPerm } from "../../auth/permissions";
 
@@ -52,7 +53,6 @@ export default function PartUnitCard() {
   const { user } = useAuth();
   const canCorrect = hasPerm(user, "part_units.correct");
   const canSeePrice = !!user?.is_superuser || ["prices.view", "prices.manage"].some((c) => user?.permissions.includes(c));
-  const rub = (n: number) => `${Math.round(n).toLocaleString("ru-RU")} ₽`;
   const [unit, setUnit] = useState<PartUnit | null>(null);
   const [makeOpen, setMakeOpen] = useState(false);
   const [issueOpen, setIssueOpen] = useState(false);

@@ -40,12 +40,12 @@ import {
   getUnit,
   cutUnit,
   skuLabel,
-  rub,
   type MaterialUnit,
   type SearchParams,
   type UnitStatusValue,
 } from "../../api/units";
 import { listWriteOffReasons } from "../../api/writeOffReasons";
+import { rub } from "../../utils/format";
 import { getStockSummary, getRollsVsStrips, type StockSummaryLine, type RollsVsStripsLine } from "../../api/reports";
 import { getRollWidths, getStockOverview, type RollWidths, type StockOverviewLine } from "../../api/purchasing";
 import FilmCartDrawer from "../../components/FilmCartDrawer";

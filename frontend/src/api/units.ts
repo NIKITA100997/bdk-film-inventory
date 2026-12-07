@@ -51,8 +51,6 @@ export const PRICE_SOURCE_LABEL: Record<string, string> = {
   estimate: "оценка",
 };
 
-export const rub = (n: number) => `${Math.round(n).toLocaleString("ru-RU")} ₽`;
-
 export function skuLabel(sku: MaterialSku): string {
   return `${sku.material.name}, ${sku.color.name}, ${sku.thickness.value_mm} мм, ${sku.manufacturer.name}`;
 }

@@ -24,6 +24,7 @@ import type { Dayjs } from "dayjs";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router-dom";
 import { skuPhotoUrl } from "../../api/dictionaries";
+import { rub } from "../../utils/format";
 import {
   getUnit,
   returnUnit,
@@ -31,7 +32,6 @@ import {
   placeUnit,
   getUnitEvents,
   PRICE_SOURCE_LABEL,
-  rub,
   getUnitReconciliation,
   linkTaskLine,
   setLegacyTaskNote,

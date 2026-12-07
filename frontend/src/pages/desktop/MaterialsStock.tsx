@@ -32,6 +32,7 @@ import {
   type MaterialStockRow,
 } from "../../api/materialStock";
 import { apiErrorMessage } from "../../utils/apiError";
+import { rub } from "../../utils/format";
 import { FileExcelOutlined } from "@ant-design/icons";
 
 const fmt = (n: number) => String(Math.round(n * 1000) / 1000);
@@ -53,7 +54,6 @@ function useCanSeePrice() {
   const { user } = useAuth();
   return !!user?.is_superuser || ["prices.view", "prices.manage"].some((p) => user?.permissions.includes(p));
 }
-const rub = (n: number) => `${Math.round(n).toLocaleString("ru-RU")} ₽`;
 
 /** Остатки материалов (МДФ, пенопласт, клей, кромка…) — одним числом на
  * склад: приход, списание, инвентаризация здесь; расход в производство —

@@ -15,9 +15,9 @@ import { exportToExcel } from "../../utils/excel";
 import { listAreas } from "../../api/areas";
 import { KIND_LABEL, listLots, listMovements, type Lot, type Movement } from "../../api/unifiedStock";
 import { lotNo } from "../../utils/lotNo";
+import { rub } from "../../utils/format";
 
 const KIND_COLOR: Record<string, string> = { plenka: "blue", pf: "orange", material: "green", fg: "purple" };
-const rub = (n: number) => `${Math.round(n).toLocaleString("ru-RU")} ₽`;
 const num = (n: number) => String(Math.round(n * 100) / 100).replace(".", ",");
 const norm = (s: string) => s.toLowerCase().replace(/ё/g, "е");
 

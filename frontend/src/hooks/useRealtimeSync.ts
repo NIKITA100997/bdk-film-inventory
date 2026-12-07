@@ -1,4 +1,4 @@
-import { invalidateStockQueries, stockQueryKeys } from "../api/queryKeys";
+import { invalidateRealtimeGroup, invalidateStockQueries } from "../api/queryKeys";
 import { useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { apiClient } from "../api/client";
@@ -19,25 +19,11 @@ export function useRealtimeSync(enabled: boolean): void {
 
     const onUnits = () => {
       void invalidateStockQueries(qc);
-      qc.invalidateQueries({ queryKey: ["production-tasks"] });
-      qc.invalidateQueries({ queryKey: ["factoryPulse"] });
+      void invalidateRealtimeGroup(qc, "units");
     };
-    const onPartUnits = () => {
-      qc.invalidateQueries({ queryKey: stockQueryKeys.lots });
-      qc.invalidateQueries({ queryKey: ["part-units"] });
-      qc.invalidateQueries({ queryKey: ["production-tasks"] });
-      qc.invalidateQueries({ queryKey: ["factoryPulse"] });
-    };
-    const onTasks = () => {
-      qc.invalidateQueries({ queryKey: ["production-monitor"] });
-      qc.invalidateQueries({ queryKey: ["production-tasks"] });
-      qc.invalidateQueries({ queryKey: ["inbox"] });
-      qc.invalidateQueries({ queryKey: ["factoryPulse"] });
-    };
-    const onApprovals = () => {
-      qc.invalidateQueries({ queryKey: ["action-requests-summary"] });
-      qc.invalidateQueries({ queryKey: ["inbox"] });
-    };
+    const onPartUnits = () => void invalidateRealtimeGroup(qc, "partUnits");
+    const onTasks = () => void invalidateRealtimeGroup(qc, "tasks");
+    const onApprovals = () => void invalidateRealtimeGroup(qc, "approvals");
 
     es.addEventListener("units", onUnits);
     es.addEventListener("part_units", onPartUnits);

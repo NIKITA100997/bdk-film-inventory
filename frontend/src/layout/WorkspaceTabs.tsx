@@ -27,6 +27,9 @@ import { pfNo, rollNo } from "../utils/lotNo";
 
 // 8 (05.10, было 12): на планшете больше не помещается, остальное уходило в «…»
 const MAX_TABS = 8;
+// Сколько вкладок остаются смонтированными (07.12): раньше на десктопе жили все 8.
+const KEPT_TABS_COMPACT = 2;
+const KEPT_TABS_DESKTOP = 3;
 const STORAGE_KEY = "bdk-workspace-tabs";
 
 interface Tab {
@@ -99,9 +102,9 @@ function TabPane({
   active: boolean;
   keepMounted: boolean;
 }) {
-  // На планшетах и телефонах держим живыми только 2 последние вкладки
-  // (например, список остатков и открытая карточка), чтобы переключение между ними
-  // сохраняло фильтры/ввод, но 8 фоновых вкладок не забивали пул HTTP-соединений.
+  // Держим живыми только последние вкладки (2 на планшете/телефоне, 3 на десктопе):
+  // переключение между ними сохраняет фильтры/ввод, а фоновые вкладки не забивают
+  // пул HTTP-соединений.
   if (!keepMounted) return null;
   return (
     <UNSAFE_RouteContext.Provider value={ROOT_ROUTE_CONTEXT}>
@@ -232,15 +235,15 @@ export default function WorkspaceTabs({ pageRoutes }: { pageRoutes: ReactNode })
       )}
       <div style={{ flex: "1 1 auto", minHeight: 0, position: "relative" }}>
         {(() => {
-          const compactKept = isCompact
-            ? new Set(
-                [...tabs]
-                  .filter((t) => t.mounted)
-                  .sort((a, b) => (a.key === activeKey ? -1 : b.key === activeKey ? 1 : b.lastUsed - a.lastUsed))
-                  .slice(0, 2)
-                  .map((t) => t.key),
-              )
-            : null;
+          // Размонтированная вкладка при возврате теряет фильтры и прокрутку —
+          // это осознанный размен: 8 живых экранов держали столько же запросов.
+          const kept = new Set(
+            [...tabs]
+              .filter((t) => t.mounted)
+              .sort((a, b) => (a.key === activeKey ? -1 : b.key === activeKey ? 1 : b.lastUsed - a.lastUsed))
+              .slice(0, isCompact ? KEPT_TABS_COMPACT : KEPT_TABS_DESKTOP)
+              .map((t) => t.key),
+          );
           return tabs
             .filter((t) => t.mounted)
             .map((t) => (
@@ -249,7 +252,7 @@ export default function WorkspaceTabs({ pageRoutes }: { pageRoutes: ReactNode })
                   routes={routes}
                   location={t.location}
                   active={t.key === activeKey}
-                  keepMounted={compactKept ? compactKept.has(t.key) : true}
+                  keepMounted={kept.has(t.key)}
                 />
               </TabTitleContext.Provider>
             ));
