@@ -61,6 +61,7 @@ from app.schemas.production import (
 from app.schemas.deletion_requests import DeleteResultOut
 from app.services.components import sync_bom_components
 from app.services.area_tasks import apply_report_to_part_units, validate_line_stage
+from app.services.shield_sanding import skipped_sanding_lines, untracked_sanding
 from app.services.film_check import film_warnings, is_lamis_film, is_pet_film, is_stoevaya_mk
 from app.services.laminated import can_laminate, laminated_excess
 from app.models.production import PlanSlot
@@ -1624,6 +1625,12 @@ def _build_operation_report(
     stage = db.get(PartStage, line.part_stage_id)
     if stage is None:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Операция строки не найдена")
+    order = db.get(ProductionOrder, line.task.production_order_id) if line.task.production_order_id else None
+    if line.id in skipped_sanding_lines(order):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Шлифовка в этом запуске выполняется без отдельного отчёта")
+    sanding = untracked_sanding(order, line, stage)
+    input_stage = sanding if sanding and sanding.sequence_order < stage.sequence_order else None
+    output_skip_id = sanding.id if sanding and input_stage is None else None
     if payload.counts_toward_line:
         try:
             # Партии самой позиции — если это деталь п/ф (у изделия своих
@@ -1633,13 +1640,15 @@ def _build_operation_report(
                     db, stage=stage, area=line.task.area, good_pieces=payload.good_pieces,
                     defect_pieces=payload.defect_pieces, defect_reason=payload.defect_reason, note=payload.note,
                     user_id=user.id, occurred_at=datetime.now(timezone.utc),
-                    starts_part_after_blank=line.starts_part_after_blank,
+                    starts_part_after_blank=line.starts_part_after_blank or bool(input_stage and input_stage.sequence_order == 1),
+                    skip_stage_id=output_skip_id,
                 )
             # Комплектующие, которые по составу расходуются на этой операции
             # (единая модель, п.4): и на годные, и на брак.
             consume_components_at_operation(
                 db, stage=stage, area=line.task.area, quantity=payload.good_pieces + payload.defect_pieces,
                 user_id=user.id, task_id=line.task_id, task_line_id=line.id,
+                input_stage_id=input_stage.id if input_stage else None,
             )
         except ValueError as e:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e)) from e

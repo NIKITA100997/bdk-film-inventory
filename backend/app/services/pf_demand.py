@@ -273,12 +273,23 @@ def _first_stage_work(
     )
     in_work: dict[int, float] = defaultdict(float)
     linked: dict[tuple[int, int], list[float]] = defaultdict(lambda: [0.0, 0.0])
+    from app.models.production_orders import ProductionOrder
+    from app.services.shield_sanding import redirected_sanding_supply, skipped_sanding_lines
+
+    production_order_ids = {line.task.production_order_id for line in lines if line.task.production_order_id}
+    orders = {
+        order.id: order for order in db.query(ProductionOrder).filter(ProductionOrder.id.in_(production_order_ids))
+    } if production_order_ids else {}
     for line in lines:
+        order = orders.get(line.task.production_order_id)
+        if line.id in skipped_sanding_lines(order):
+            continue
         made = float(good.get(line.id, 0))
         left = max(0.0, float(line.quantity_pieces) - made) if line.task.is_active else 0.0
         in_work[line.part_stage_id] += left
-        if line.task.for_task_id is not None and line.part_id is not None:
-            acc = linked[(line.task.for_task_id, line.part_id)]
+        consumer_task_id = redirected_sanding_supply(order, line) or line.task.for_task_id
+        if consumer_task_id is not None and line.part_id is not None:
+            acc = linked[(consumer_task_id, line.part_id)]
             acc[0] += made
             acc[1] += left
     return in_work, linked
@@ -432,6 +443,7 @@ def _operation_demand_by_part(db: Session) -> dict[int, list[PfDemandSource]]:
     from app.models.items import Item, ItemComponent
     from app.models.production_orders import ProductionOrder
     from app.services.components import planned_components
+    from app.services.shield_sanding import sanding_input_stage
 
     out: dict[int, list[PfDemandSource]] = defaultdict(list)
     q = (
@@ -501,9 +513,12 @@ def _operation_demand_by_part(db: Session) -> dict[int, list[PfDemandSource]]:
         if stage is None:
             continue
         first_id = min(stage.item.stages, key=lambda s: s.sequence_order).id if stage.item.stages else stage.id
+        order = orders.get(task.production_order_id) if task.production_order_id else None
+        input_stage = sanding_input_stage(order, line, stage)
+        stage_ids = {stage.id} if input_stage is None else {stage.id, input_stage.id}
         comps = [
             c for c in planned_by_parent.get(stage.item_id, [])
-            if c.stage_id == stage.id or (c.stage_id is None and stage.id == first_id)
+            if (c.stage_id or first_id) in stage_ids
         ]
         if not comps:
             continue
@@ -511,7 +526,6 @@ def _operation_demand_by_part(db: Session) -> dict[int, list[PfDemandSource]]:
         units_left = max(0.0, float(line.quantity_pieces) - done)
         if units_left <= 0:
             continue
-        order = orders.get(task.production_order_id) if task.production_order_id else None
         label = f"Заказ №{order.id} «{order.name}»" if order else (task.name or f"Задание №{task.id}")
         due_date = (order.ship_date or order.promised_ready) if order else None
         line_is_pet = is_pet_film(materials.get(line.material_id), colors.get(line.color_id))

@@ -224,7 +224,8 @@ def _split_or_reuse(db: Session, unit: PartUnit, quantity_pieces: float) -> Part
 
 
 def advance_part_unit(
-    db: Session, *, unit: PartUnit, quantity_pieces: float, user_id: int, occurred_at: datetime | None = None
+    db: Session, *, unit: PartUnit, quantity_pieces: float, user_id: int, occurred_at: datetime | None = None,
+    skip_stage_id: int | None = None,
 ) -> tuple[PartUnit, bool]:
     """Перевод N штук партии на следующий этап её детали (раздел про
     цифровой аналог "Ежедневки" — вызывается из create_task_line_report
@@ -256,6 +257,12 @@ def advance_part_unit(
         .filter(PartStage.part_id == unit.part_id, PartStage.sequence_order == unit.stage.sequence_order + 1)
         .first()
     )
+    skipped_stage = None
+    if next_stage is not None and next_stage.id == skip_stage_id:
+        skipped_stage = next_stage
+        next_stage = db.query(PartStage).filter_by(
+            part_id=unit.part_id, sequence_order=skipped_stage.sequence_order + 1,
+        ).one()
     if next_stage is None:
         target = _split_or_reuse(db, unit, quantity_pieces)
         record_part_event(
@@ -281,6 +288,7 @@ def advance_part_unit(
         from_stage_id=from_stage_id,
         to_stage_id=next_stage.id,
         occurred_at=occurred_at,
+        note=f"Без отдельного отчёта: {skipped_stage.name}" if skipped_stage else None,
     )
     return target, False
 

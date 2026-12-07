@@ -425,10 +425,12 @@ class OrderChains:
 
 
 def order_chains(db: Session, order: ProductionOrder) -> OrderChains:
+    from app.services.shield_sanding import sanding_input_stage, skipped_sanding_lines
     from app.services.task_line_sources import source_allocations
 
     tasks = db.query(ProductionTask).filter(ProductionTask.production_order_id == order.id).all()
-    lines = [ln for t in tasks for ln in t.lines]
+    skipped = skipped_sanding_lines(order)
+    lines = [ln for t in tasks for ln in t.lines if ln.id not in skipped]
     stage_of = {
         s.id: s for s in db.query(PartStage).filter(PartStage.id.in_({ln.part_stage_id for ln in lines if ln.part_stage_id}))
     } if lines else {}
@@ -459,7 +461,8 @@ def order_chains(db: Session, order: ProductionOrder) -> OrderChains:
                 if st is None or st.item_id != c.parent_item_id:
                     continue
                 first = min(st.item.stages, key=lambda x: x.sequence_order).id if st.item and st.item.stages else st.id
-                if (c.stage_id or first) == st.id:
+                input_stage = sanding_input_stage(order, ln, st)
+                if (c.stage_id or first) in {st.id, input_stage.id if input_stage else None}:
                     found.append(ln.id)
         consumers[(ol, owner)] = found
     return OrderChains(lines=lines, task_of=task_of, stage_of=stage_of, chains=dict(chains), consumers=consumers)

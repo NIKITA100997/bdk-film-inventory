@@ -102,6 +102,7 @@ def apply_report_to_part_units(
     user_id: int,
     occurred_at: datetime,
     starts_part_after_blank: bool = False,
+    skip_stage_id: int | None = None,
 ) -> None:
     """Одна транзакция вызывающего кода; сессия с autoflush=False, поэтому
     flush после каждой фазы — иначе брак не увидел бы, что хорошие уже ушли."""
@@ -118,10 +119,10 @@ def apply_report_to_part_units(
             )
             db.flush()
             if has_next:
-                advance_part_unit(db, unit=unit, quantity_pieces=good_pieces, user_id=user_id, occurred_at=occurred_at)
+                advance_part_unit(db, unit=unit, quantity_pieces=good_pieces, user_id=user_id, occurred_at=occurred_at, skip_stage_id=skip_stage_id)
         else:
             for unit, take in _take_fifo(db, stage, area, good_pieces, "хороших"):
-                advance_part_unit(db, unit=unit, quantity_pieces=take, user_id=user_id, occurred_at=occurred_at)
+                advance_part_unit(db, unit=unit, quantity_pieces=take, user_id=user_id, occurred_at=occurred_at, skip_stage_id=skip_stage_id)
         db.flush()
 
     if defect_pieces > 0 and not is_first:

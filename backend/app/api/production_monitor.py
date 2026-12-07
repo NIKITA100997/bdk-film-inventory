@@ -152,6 +152,15 @@ def production_monitor(include_done: bool = False, db: Session = Depends(get_db)
             ),
         )
     lines = q.all()
+    from app.services.shield_sanding import skipped_sanding_lines
+
+    order_ids_in_tasks = {t.production_order_id for _, t in lines if t.production_order_id}
+    skipped = set()
+    if order_ids_in_tasks:
+        for order in db.query(ProductionOrder).filter(ProductionOrder.id.in_(order_ids_in_tasks)):
+            skipped.update(skipped_sanding_lines(order))
+    if skipped:
+        lines = [(line, task) for line, task in lines if line.id not in skipped]
     ids = [ln.id for ln, _ in lines]
     agg: dict[int, tuple[float, float, datetime | None]] = {}
     slots: dict[int, list[date]] = defaultdict(list)

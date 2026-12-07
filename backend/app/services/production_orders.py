@@ -380,6 +380,7 @@ def make_detail_from_unit(
 def consume_components_at_operation(
     db: Session, *, stage: PartStage, area: str, quantity: float, user_id: int, note: str | None = None,
     task_id: int | None = None, task_line_id: int | None = None,
+    input_stage_id: int | None = None,
 ) -> list[tuple[PartUnit, float]]:
     """Списать в производство комплектующие п/ф, которые по составу позиции
     расходуются на этой операции: состав × quantity, FIFO по дате
@@ -393,12 +394,13 @@ def consume_components_at_operation(
     # Компонент без операции — на первой операции позиции (как и в
     # «Потребности п/ф», services/pf_demand.py).
     first = min(stage.item.stages, key=lambda s: s.sequence_order) if stage.item and stage.item.stages else stage
+    component_stage_ids = [stage.id] if input_stage_id is None else [stage.id, input_stage_id]
     comps = (
         db.query(ItemComponent)
         .filter(
             ItemComponent.parent_item_id == stage.item_id,
-            (ItemComponent.stage_id == stage.id)
-            | (ItemComponent.stage_id.is_(None) if first.id == stage.id else false()),
+            ItemComponent.stage_id.in_(component_stage_ids)
+            | (ItemComponent.stage_id.is_(None) if first.id in component_stage_ids else false()),
         )
         .order_by(ItemComponent.sort_order, ItemComponent.id)
         .all()
