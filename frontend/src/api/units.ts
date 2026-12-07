@@ -306,7 +306,7 @@ export interface BatchCuttingPlanItem {
   material: string;
   color: string;
   thickness: number;
-  manufacturer?: string;
+  manufacturer: string;
   needed_widths_mm: number[];
   needed_lengths_m: number[];
   area?: AreaValue;

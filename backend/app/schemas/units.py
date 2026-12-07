@@ -372,7 +372,9 @@ class BatchCuttingPlanItem(BaseModel):
     material: str
     color: str
     thickness: float
-    manufacturer: str | None = None
+    # Производитель обязателен — как в CuttingPlanRequest: эндпоинт собирает из
+    # позиции CuttingPlanRequest, и при None падал с 500 вместо 422 (07.12.2026).
+    manufacturer: str
     needed_widths_mm: list[float]
     needed_lengths_m: list[float]
     # Участок группы — код участка строкой (см. CuttingPlanRequest.area и

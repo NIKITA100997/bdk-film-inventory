@@ -64,6 +64,7 @@ def test_batch_cutting_plan_request_validates():
                     "material": "ПВХ",
                     "color": "белый",
                     "thickness": 0.5,
+                    "manufacturer": "Greenwood",
                     "needed_widths_mm": [100.0],
                     "needed_lengths_m": [2.0],
                     "area": "Цех 1",
@@ -72,3 +73,63 @@ def test_batch_cutting_plan_request_validates():
         }
     )
     assert payload.items[0].area == "Цех 1"
+    assert payload.items[0].manufacturer == "Greenwood"
+
+
+def test_batch_cutting_plan_item_requires_manufacturer():
+    """Без manufacturer позиция не принимается — иначе эндпоинт падал бы 500."""
+    import pytest
+
+    from app.schemas.units import BatchCuttingPlanRequest
+
+    with pytest.raises(pydantic.ValidationError):
+        BatchCuttingPlanRequest.model_validate(
+            {
+                "items": [
+                    {
+                        "group_key": "g1",
+                        "material": "ПВХ",
+                        "color": "белый",
+                        "thickness": 0.5,
+                        "needed_widths_mm": [100.0],
+                        "needed_lengths_m": [2.0],
+                    }
+                ]
+            }
+        )
+
+
+def test_batch_cutting_plan_endpoint_answers_422_without_manufacturer():
+    """Позиция без manufacturer должна отклоняться с 422, а не ронять эндпоинт в 500."""
+    from starlette.testclient import TestClient
+
+    from app.core.security import get_current_user
+    from app.db.session import SessionLocal
+    from app.main import app as fastapi_app
+    from app.models.users import User
+
+    db = SessionLocal()
+    try:
+        user = db.query(User).filter(User.is_active.is_(True)).first()
+        assert user is not None
+        fastapi_app.dependency_overrides[get_current_user] = lambda: user
+        client = TestClient(fastapi_app, raise_server_exceptions=False)
+        item = {
+            "group_key": "g1",
+            "material": "ПВХ",
+            "color": "белый",
+            "thickness": 0.5,
+            "needed_widths_mm": [100.0],
+            "needed_lengths_m": [2.0],
+        }
+        r = client.post("/api/units/batch-cutting-plans", json={"items": [item]})
+        assert r.status_code == 422, r.text
+        r_ok = client.post(
+            "/api/units/batch-cutting-plans",
+            json={"items": [{**item, "manufacturer": "Нет такого производителя"}]},
+        )
+        assert r_ok.status_code == 200, r_ok.text
+        assert "g1" in r_ok.json()["plans"]
+    finally:
+        fastapi_app.dependency_overrides.pop(get_current_user, None)
+        db.close()
