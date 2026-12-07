@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Card, Tabs, Button, Input, Space, Tag, Typography, Empty, message } from "antd";
+import { Card, Tabs, Button, Input, Space, Tag, Typography, Empty, Popconfirm, message } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import ResponsiveTable from "../../components/ResponsiveTable";
@@ -88,9 +88,16 @@ export function HubTab() {
             pagination={false}
             dataSource={t.lines}
             columns={linesColumns((l) => (
-              <Button danger onClick={() => removeMutation.mutate({ transferId: t.id, lineId: l.id })}>
-                ✕
-              </Button>
+              <Popconfirm
+                title="Убрать единицу из перемещения?"
+                description={`${rollNo(l.unit.id)} вернётся на склад «${t.from_warehouse_name}».`}
+                okText="Убрать"
+                okButtonProps={{ danger: true }}
+                cancelText="Отмена"
+                onConfirm={() => removeMutation.mutate({ transferId: t.id, lineId: l.id })}
+              >
+                <Button danger aria-label="Убрать единицу из перемещения">✕</Button>
+              </Popconfirm>
             ))}
           />
           <Button

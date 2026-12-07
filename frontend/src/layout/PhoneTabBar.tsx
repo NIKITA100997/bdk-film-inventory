@@ -112,8 +112,8 @@ export default function PhoneTabBar({ onManualSearchRequest }: PhoneTabBarProps)
         >
           <span
             style={{
-              width: 40,
-              height: 40,
+              width: 44,
+              height: 44,
               borderRadius: "50%",
               background: "#C97A2B",
               color: "#fff",

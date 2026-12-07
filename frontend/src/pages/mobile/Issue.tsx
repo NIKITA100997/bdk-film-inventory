@@ -369,7 +369,6 @@ export default function Issue() {
         size="small"
         pagination={{ pageSize: 30 }}
         scroll={{ x: 1220 }}
-        tableLayout="fixed"
         locale={{ emptyText: "Ничего не найдено по текущему фильтру" }}
         columns={[
           {

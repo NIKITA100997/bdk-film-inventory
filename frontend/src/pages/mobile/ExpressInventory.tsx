@@ -431,7 +431,7 @@ function ExpressSessionBoard({
               size="large"
               icon={<CameraOutlined />}
               onClick={() => setCameraOpen(true)}
-              style={{ width: "100%", height: 40, background: "#722ed1", borderColor: "#722ed1" }}
+              style={{ width: "100%" }}
             >
               Камера
             </Button>
@@ -729,7 +729,7 @@ function ExpressUnitCard({
       {line.kind === "plenka" ? (
         <Typography.Paragraph
           ellipsis={{ rows: 2 }}
-          style={{ marginBottom: 10, fontSize: 14, color: "#333", minHeight: 38 }}
+          style={{ marginBottom: 10, fontSize: 14, minHeight: 38 }}
         >
           {line.name}
         </Typography.Paragraph>

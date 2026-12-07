@@ -1,5 +1,6 @@
 import { type ReactNode } from "react";
 import { UiBadge } from "../../../components/UiBadge";
+import { palette } from "../../../theme";
 import {
   Button,
   Card,
@@ -65,7 +66,7 @@ export default function QueueCards({ s }: { s: IssueState }) {
           <Button
             type="primary"
             size="large"
-            style={{ background: "#1D8F68" }}
+            style={{ background: palette.green }}
             loading={isIssuing}
             onClick={() => {
               confirmIfWrongWarehouse(undefined, row.task.area, () => {
@@ -196,7 +197,7 @@ export default function QueueCards({ s }: { s: IssueState }) {
                       </div>
                       <Space wrap>
                         {canIssue && cardTab === "need" && ready.length > 0 && (
-                          <Button type="primary" size="large" style={{ background: "#1D8F68" }} onClick={() => ready.forEach(acceptRow)}>
+                          <Button type="primary" size="large" style={{ background: palette.green }} onClick={() => ready.forEach(acceptRow)}>
                             Всё готовое ({ready.length} из {g.rows.length})
                           </Button>
                         )}

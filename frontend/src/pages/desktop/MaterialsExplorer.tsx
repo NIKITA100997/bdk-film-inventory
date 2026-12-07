@@ -1114,7 +1114,7 @@ export default function MaterialsExplorer({ mode }: { mode?: "positions" | "unit
             tableKey="materials-explorer-units"
             lockedColumns={["ID", "Материал"]}
             stickyColumns={2}
-            cardBreakpoint="sm"
+            cardBreakpoint="lg"
             rowKey="id"
             loading={unitsQuery.isLoading}
             dataSource={displayedUnits}

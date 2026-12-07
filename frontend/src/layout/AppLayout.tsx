@@ -494,7 +494,7 @@ export default function AppLayout({ pageRoutes }: { pageRoutes: ReactNode }) {
           <>
             <Button
               type="text"
-              style={{ minWidth: 40, height: 40, display: "inline-flex", alignItems: "center", justifyContent: "center", padding: 0 }}
+              style={{ minWidth: isTablet ? 44 : 40, height: isTablet ? 44 : 40, display: "inline-flex", alignItems: "center", justifyContent: "center", padding: 0 }}
               icon={<ArrowLeftOutlined style={{ color: "#fff", fontSize: 18 }} />}
               onClick={closeSearch}
               aria-label="Закрыть поиск"
@@ -547,7 +547,7 @@ export default function AppLayout({ pageRoutes }: { pageRoutes: ReactNode }) {
             <Button
               ref={searchBtnRef}
               type="text"
-              style={{ minWidth: 40, height: 40, display: "inline-flex", alignItems: "center", justifyContent: "center", padding: 0 }}
+              style={{ minWidth: isTablet ? 44 : 40, height: isTablet ? 44 : 40, display: "inline-flex", alignItems: "center", justifyContent: "center", padding: 0 }}
               icon={<SearchOutlined style={{ color: "#fff", fontSize: 18 }} />}
               onClick={() => setSearchOpen(true)}
               aria-label="Поиск"
@@ -557,7 +557,7 @@ export default function AppLayout({ pageRoutes }: { pageRoutes: ReactNode }) {
                 onScan={(code) => runUnitOrMaterialSearch(code, navigate, "scan")}
                 tooltip="Сканировать QR камерой"
                 type="primary"
-                style={{ minWidth: 40, height: 40, display: "inline-flex", alignItems: "center", justifyContent: "center" }}
+                style={{ minWidth: isTablet ? 44 : 40, height: isTablet ? 44 : 40, display: "inline-flex", alignItems: "center", justifyContent: "center" }}
               />
             </span>
             <HeaderNotificationsButton
@@ -571,7 +571,7 @@ export default function AppLayout({ pageRoutes }: { pageRoutes: ReactNode }) {
                 ref={profileBtnRef}
                 type="text"
                 aria-label="Профиль и выход"
-                style={{ minWidth: 40, height: 40, padding: 0, display: "inline-flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}
+                style={{ minWidth: isTablet ? 44 : 40, height: isTablet ? 44 : 40, padding: 0, display: "inline-flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}
               >
                 <Avatar icon={<UserOutlined />} size={isTablet ? 30 : 34} style={{ cursor: "pointer", backgroundColor: "rgba(255,255,255,0.2)" }} />
               </Button>

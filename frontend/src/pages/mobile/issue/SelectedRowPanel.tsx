@@ -20,6 +20,7 @@ import { isWidthMatch } from "../../../api/widthAnalogs";
 import { rollNo } from "../../../utils/lotNo";
 import { makeDonorUnit } from "./model";
 import { type IssueState } from "./useIssue";
+import { palette } from "../../../theme";
 
 /** Панель выбранной строки очереди «Выдачи участку» (06.10: из Issue.tsx). */
 export default function SelectedRowPanel({ s }: { s: IssueState }) {
@@ -51,7 +52,7 @@ export default function SelectedRowPanel({ s }: { s: IssueState }) {
               </tr>
               <tr>
                 <td style={{ color: "#6B6B68" }}>Штрипс</td>
-                <td style={{ fontWeight: 700, color: "#2C4A73" }}>{selectedStripWidth} мм</td>
+                <td style={{ fontWeight: 700, color: palette.blue }}>{selectedStripWidth} мм</td>
               </tr>
               <tr>
                 <td style={{ color: "#6B6B68" }}>Длина на штрипс</td>

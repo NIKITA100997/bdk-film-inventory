@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import dayjs from "dayjs";
 import type { CalendarRow, CustomerOrder } from "../../api/customerOrders";
 import { PRIORITY_COLOR, PRIORITY_LABEL } from "../../api/productionOrders";
+import { palette } from "../../theme";
 
 const fmt = (d: string | null | undefined) => (d ? dayjs(d).format("DD.MM.YYYY") : "—");
 const r1 = (n: number) => Math.round(n * 10) / 10;
@@ -131,7 +132,7 @@ export default function OrderCalendarDrawer({
             <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
               <tbody>
                 {items.slice(0, 40).map(([n, q], i) => (
-                  <tr key={i} style={{ borderTop: i ? "1px solid rgba(128,128,128,.15)" : undefined }}>
+                  <tr key={i} style={{ borderTop: i ? `1px solid ${palette.border}` : undefined }}>
                     <td style={{ padding: "3px 0" }}>{n}</td>
                     <td style={{ padding: "3px 0", textAlign: "right", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>{r1(q)} шт</td>
                   </tr>

@@ -26,6 +26,7 @@ import {
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import ResponsiveTable from "../../../components/ResponsiveTable";
+import { palette } from "../../../theme";
 import { useAuth } from "../../../auth/AuthContext";
 import { listAreas } from "../../../api/areas";
 import { listParts, updatePart } from "../../../api/dictionaries";
@@ -896,7 +897,7 @@ export default function PfDemand() {
                             {r.min_stock != null ? (
                               <b>{fmt(r.min_stock)} шт</b>
                             ) : (
-                              <span style={{ color: "#8c8c8c" }}>—</span>
+                              <span style={{ color: palette.gray }}>—</span>
                             )}
                             {canManage && (
                               <Button
@@ -1105,7 +1106,7 @@ export default function PfDemand() {
                     <Typography.Text type="secondary">
                       Потребность по заданиям цеха: сделанное сверх плана одной строки закрывает соседние.
                     </Typography.Text>
-                    <div style={{ marginTop: 8, overflowX: "auto", maxWidth: "100%", background: "#f8fafc", padding: "8px 12px", borderRadius: 6, border: "1px solid #e2e8f0" }}>
+                    <div style={{ marginTop: 8, overflowX: "auto", maxWidth: "100%", background: palette.cardInner, padding: "8px 12px", borderRadius: 8, border: `1px solid ${palette.border}` }}>
                     <table style={{ borderCollapse: "collapse", minWidth: 920, width: "100%" }}>
                       <thead>
                         <tr>
@@ -1124,7 +1125,7 @@ export default function PfDemand() {
                           const hasThisStock = availableForThisTask > 0;
                           const needToMove = Math.max(0, s.remaining - (s.area_stock ?? 0));
                           return (
-                            <tr key={s.task_id} style={{ borderBottom: "1px solid #f0f0f0" }}>
+                            <tr key={s.task_id} style={{ borderBottom: `1px solid ${palette.border}` }}>
                               <td style={{ padding: "4px 12px 4px 0" }}>
                                 №{s.task_id} · {s.task_name}
                                 {s.is_pet && <Tag color="purple" style={{ marginLeft: 6 }}>ПЭТ</Tag>}
@@ -1144,7 +1145,7 @@ export default function PfDemand() {
                                     <UiBadge color="processing">📆 {dayjs(s.due_date).format("DD.MM.YYYY")}</UiBadge>
                                   )
                                 ) : (
-                                  <span style={{ color: "#8c8c8c" }}>—</span>
+                                  <span style={{ color: palette.gray }}>—</span>
                                 )}
                               </td>
                               <td style={{ padding: "4px 12px 4px 0" }}>
@@ -1274,7 +1275,7 @@ export default function PfDemand() {
                         {r.min_stock != null ? (
                           <span style={{ fontWeight: 600 }}>{fmt(r.min_stock)} шт</span>
                         ) : (
-                          <span style={{ color: "#8c8c8c" }}>—</span>
+                          <span style={{ color: palette.gray }}>—</span>
                         )}
                         {r.min_batch != null && (
                           <div style={{ fontSize: 11, color: "#8c8c8c" }}>
@@ -1343,7 +1344,7 @@ export default function PfDemand() {
                     if (r.task_demand > 0) {
                       return <UiBadge color="green" style={{ fontWeight: 600 }}>✅ обеспечен</UiBadge>;
                     }
-                    return <span style={{ color: "#8c8c8c" }}>—</span>;
+                    return <span style={{ color: palette.gray }}>—</span>;
                   },
                   align: "right",
                 },
