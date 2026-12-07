@@ -1,0 +1,27 @@
+# Единая политика окончаний строк (07.12): в индексе всегда LF —
+# одинаково на любой машине и в CI, в рабочем дереве — как принято на этой
+# машине (core.autocrlf=true → CRLF). Без этого правила часть файлов
+# сохранялась с CRLF, часть с LF, а при правке «всё подряд» дифф превращался
+# в шум из тысяч строк вместо сути изменения.
+* text=auto
+
+# Скрипты Windows — CRLF, POSIX-шелл — всегда LF
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+*.sh  text eol=lf
+
+# Бинарные файлы — без преобразований окончаний
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.pdf binary
+*.xls binary
+*.xlsx binary
+*.docx binary
+*.pem binary
+*.key binary
+*.mp4 binary
+*.zip binary
