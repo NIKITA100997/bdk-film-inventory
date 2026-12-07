@@ -92,7 +92,7 @@ def release_order(db: Session, order: ProductionOrder, user_id: int) -> list[Pro
                     part_name=names.get(item.id, item.name), width_mm=float(part.width_mm) if part else 0, length_m=0,
                     order_line_id=ln.id,
                     starts_part_after_blank=bool(part and stage is stages[0] and original_stages[0].id in successors),
-                    component_snapshot=capture_components(db, item, components_cache),
+                    component_snapshot=capture_components(db, item, components_cache, successor_stages=successors),
                 )
             )
     order.release_settings = {**(order.release_settings or {}), WITHOUT_SANDING_REPORT: True}

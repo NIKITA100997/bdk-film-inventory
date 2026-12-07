@@ -82,7 +82,7 @@ def apply_overrides(
                 stage_ids = [member.split(":")[2] for member in members if len(member.split(":")) >= 3]
                 if len(stage_ids) == len(members) and all(stage_id.isdecimal() for stage_id in stage_ids):
                     stages = [db.get(PartStage, int(stage_id)) for stage_id in set(stage_ids)]
-                    if all(stage and stage.id in sanding_successors(stage.item) for stage in stages):
+                    if all(stage and stage.item and stage.id in sanding_successors(stage.item) for stage in stages):
                         continue
             errors.append(f"строка {ov.key} не найдена — раскладка изменилась, проверьте правки")
             continue

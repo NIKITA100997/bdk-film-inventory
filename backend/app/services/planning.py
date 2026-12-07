@@ -321,7 +321,7 @@ def release_pf(
         if pick.quantity <= 0:
             continue
         stages = sorted(part.stages, key=lambda s: s.sequence_order)
-        successors = sanding_successors(part.item) if untracked_sanding else {}
+        successors = sanding_successors(part.item) if untracked_sanding and part.item else {}
         ops = [stage for stage in (stages[:-1] if len(stages) > 1 else stages) if stage.id not in successors]
         if part.id not in starts_after_blank:
             starts_after_blank[part.id] = _starts_after_blank(db, part, stages)
@@ -373,7 +373,8 @@ def release_pf(
                 quantity_pieces=qty, part_stage_id=stage.id, part_id=part.id, part_name=part.name,
                 starts_part_after_blank=starts_part and stage is ops[0],
                 width_mm=float(part.width_mm or 0), length_m=film.pop("length_m", 0), order_line_id=pick.order_line_id,
-                component_snapshot=capture_components(db, part.item, components_cache) if part.item else None,
+                component_snapshot=capture_components(db, part.item, components_cache, successor_stages=successors)
+                if part.item else None,
                 **film,
             )
             task.lines.append(line)

@@ -258,7 +258,7 @@ def advance_part_unit(
         .first()
     )
     skipped_stage = None
-    if next_stage is not None and next_stage.id == skip_stage_id:
+    if skip_stage_id is not None and next_stage is not None and next_stage.id == skip_stage_id:
         skipped_stage = next_stage
         next_stage = db.query(PartStage).filter_by(
             part_id=unit.part_id, sequence_order=skipped_stage.sequence_order + 1,

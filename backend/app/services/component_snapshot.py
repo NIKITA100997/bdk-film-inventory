@@ -18,7 +18,9 @@ class ComponentUse:
     id: int = 0
 
 
-def capture_components(db: Session, item: Item, cache: dict) -> list[dict]:
+def capture_components(
+    db: Session, item: Item, cache: dict, *, successor_stages: dict[int, PartStage],
+) -> list[dict]:
     if item.id not in cache:
         rows = (
             db.query(ItemComponent, Item)
@@ -33,10 +35,13 @@ def capture_components(db: Session, item: Item, cache: dict) -> list[dict]:
                 "qty_per_unit": float(link.qty_per_unit),
                 "alt_group": link.alt_group,
                 "from_defect": link.from_defect,
-                "stage_id": link.stage_id if link.stage_id is not None else first_stage_id,
+                "stage_id": (
+                    successor_stages[stage_id].id if stage_id in successor_stages else stage_id
+                ),
                 "print_name": child.name if not child.stages and child.kind.code in {"pf", "material"} else None,
             }
             for link, child in rows
+            for stage_id in (link.stage_id if link.stage_id is not None else first_stage_id,)
         ]
     return cache[item.id]
 
