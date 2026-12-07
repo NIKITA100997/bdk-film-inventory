@@ -10,7 +10,7 @@
 
 from datetime import datetime, timezone
 
-from sqlalchemy import false
+from sqlalchemy import false, func
 from sqlalchemy.orm import Session
 
 from app.core.constants import PART_UNIT_AUTO_WRITE_OFF_REASON_CODE
@@ -21,6 +21,7 @@ from app.models.part_units import PartUnit, PartUnitStatus
 from app.models.production import REPORT_CLOSE, ProductionTask, ProductionTaskLine
 from app.models.production_orders import ORDER_CLOSED, ORDER_DRAFT, ORDER_RELEASED, ProductionOrder, ProductionOrderLine
 from app.services.components import live_item_names
+from app.services.shield_sanding import WITHOUT_SANDING_REPORT, sanding_successors
 from app.services.part_units import mint_part_unit, write_off_part_unit
 from app.services.materials import KIND_MATERIAL
 from app.services.materials import consume as consume_material
@@ -65,7 +66,9 @@ def release_order(db: Session, order: ProductionOrder, user_id: int) -> list[Pro
     for ln in order.lines:
         item = db.get(Item, ln.item_id)
         part = db.query(Part).filter(Part.item_id == item.id).first()
-        stages = sorted(item.stages, key=lambda s: s.sequence_order)
+        original_stages = sorted(item.stages, key=lambda s: s.sequence_order)
+        successors = sanding_successors(item)
+        stages = [stage for stage in original_stages if stage.id not in successors]
         # У детали п/ф последний этап — не операция, а готовая деталь на
         # хранении (как и в задании без плёнки): его в задание не берём.
         if part is not None and len(stages) > 1:
@@ -86,8 +89,10 @@ def release_order(db: Session, order: ProductionOrder, user_id: int) -> list[Pro
                     quantity_pieces=ln.quantity, part_stage_id=stage.id, part_id=part.id if part else None,
                     part_name=names.get(item.id, item.name), width_mm=float(part.width_mm) if part else 0, length_m=0,
                     order_line_id=ln.id,
+                    starts_part_after_blank=bool(part and stage is stages[0] and original_stages[0].id in successors),
                 )
             )
+    order.release_settings = {**(order.release_settings or {}), WITHOUT_SANDING_REPORT: True}
     order.status = ORDER_RELEASED
     order.released_at = datetime.now(timezone.utc)
     db.flush()
@@ -479,14 +484,32 @@ def consume_components_at_operation(
                 plan.append((comp, part, units, round(covers * per, 4)))
                 left -= covers
         if left > 1e-6:
-            variants = "; ".join(
-                f"«{part.name}»{' (брак)' if comp.from_defect else ''}: {where} {sum(float(u.quantity_pieces) for u in units):g} шт"
-                for comp, part, units, where in options
-            )
+            variants = []
+            for comp, part, units, where in options:
+                detail = f"«{part.name}»{' (брак)' if comp.from_defect else ''}: {where} {sum(float(u.quantity_pieces) for u in units):g} шт"
+                final = None if comp.from_defect else _final_stage(part)
+                if final is not None:
+                    pending = (
+                        db.query(PartStage.name, func.sum(PartUnit.quantity_pieces))
+                        .join(PartStage, PartStage.id == PartUnit.stage_id)
+                        .filter(
+                            PartUnit.part_id == part.id,
+                            PartUnit.status.in_([PartUnitStatus.VYDAN_UCHASTKU, PartUnitStatus.NA_KHRANENII]),
+                            PartUnit.stage_id != final.id,
+                            PartUnit.quantity_pieces > 0,
+                        )
+                        .group_by(PartStage.name)
+                        .order_by(PartStage.name)
+                        .all()
+                    )
+                    if pending:
+                        stages = ", ".join(f"«{name}» — {float(qty):g} шт" for name, qty in pending)
+                        detail += f"; в работе по этапам: {stages}"
+                variants.append(detail)
             need_first = round(float(options[0][0].qty_per_unit) * quantity, 4)
             raise ValueError(
                 f"Не хватает для операции «{stage.name}» (нужно {need_first:g} шт"
-                f"{' по основному варианту' if len(options) > 1 else ''}) — есть {variants}"
+                f"{' по основному варианту' if len(options) > 1 else ''}) — есть {'; '.join(variants)}"
             )
         for comp, part, units, need in plan:
             if not comp.from_defect:

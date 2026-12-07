@@ -314,12 +314,23 @@ export function OpGroupCell({ ls, op, onOpenTask }: { ls: LineRec[]; op: string;
     </span>
   );
 
+  const byLamination = new Map<string, number>();
+  for (const row of rs) {
+    const area = row.lamination_area_name;
+    if (area) byLamination.set(area, (byLamination.get(area) ?? 0) + row.plan);
+  }
+
   const tip = (
     <div>
       <div><b>Группа «{op}»</b></div>
       <div>• Всего сдано: <b>{r2(s.done)}</b> из <b>{r2(s.plan)} шт</b> ({pct}%)</div>
       <div>• Осталось сделать: {r2(Math.max(0, s.plan - s.done))} шт</div>
       {s.defect > 0 && <div style={{ color: "#ff4d4f" }}>• Брак: {r2(s.defect)} шт</div>}
+      {byLamination.size > 0 && (
+        <div>
+          На ламинацию: {[...byLamination].map(([area, qty]) => `${area} — ${r2(qty)} шт`).join("; ")}
+        </div>
+      )}
       <div style={{ marginTop: 4, fontSize: 11, color: "#8c8c8c" }}>
         Клик: {quick.length > 0 ? "быстрый отчёт и состав позиций" : "просмотр задания"}
       </div>

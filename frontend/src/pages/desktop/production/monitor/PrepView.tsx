@@ -492,7 +492,7 @@ export default function PrepView({
         dims={[
           { key: "kind", label: "Вид", value: (l) => l.invoice },
           { key: "order", label: "Заказ", value: (l) => l.order_name },
-          { key: "size", label: "Размер", value: (l) => l.size },
+          { key: "size", label: "Размер детали", value: (l) => l.size },
         ]}
         defaultDims={["kind", "order"]}
         labelColumn="name"

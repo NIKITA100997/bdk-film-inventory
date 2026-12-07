@@ -47,6 +47,9 @@ export interface MonitorRow {
   line_qty?: number | null;
   series?: string;
   size?: string;
+  part_size?: string | null;
+  door_sizes?: string[];
+  lamination_area_name?: string | null;
   color?: string;
   source?: string;
   /** выдача плёнки (16.10): issued / covered — есть, partial — частично, none — нет, site_stock — со склада Фабрики */

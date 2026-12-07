@@ -32,6 +32,7 @@ def test_milling_program_parse_and_suggest():
     assert parse_program("В5_F3_700х2000_1").series == "В-5/Ф3"
     progs = [SimpleNamespace(name=n) for n in (
         "В10.1_800х2000_(М5х3)", "В10.2_800х2000_(М5х3)", "В5_F3_800х2000_1", "В5_F3_800х2000_2", "Е14.2_(М5х3)",
+        "В5_F4_800х2000_1", "В5_F4_800х2000_2",
         "Е16.2_(М5х3/М3х3)_1", "Е16.2_(М5х3/М3х3)_2", "Е6.2_(М5х3)_1", "Е6.2_(М5х3)_2",
     )]
     ver, mold = door_spec_from_text("В-10.2 (м5х3 кромка 4х) 800х2000 - ПЭТ Бежевый")
@@ -42,6 +43,9 @@ def test_milling_program_parse_and_suggest():
     # «_1/_2» — стороны двери (08.10): обе программы, плёнка не важна
     assert suggest_sides(progs, "В-5/Ф3", 800, None, None, False) == ["В5_F3_800х2000_1", "В5_F3_800х2000_2"]
     assert suggest(progs, "В-5/Ф3", 800, None, None, True) is None
+    assert suggest_sides(progs, "В-5/Ф4", 800, None, None, False) == ["В5_F4_800х2000_1", "В5_F4_800х2000_2"]
+    incomplete = [p for p in progs if p.name != "В5_F4_800х2000_2"]
+    assert suggest_sides(incomplete, "В-5/Ф4", 800, None, None, False) is None
     # Е-6 — свои программы Е6.2 (запуск 15.10), две стороны
     ver6, mold6 = door_spec_from_text("Е-6.2 (м5х3 кромка 4х под ПЭТ) 600х2000 - ПЭТ Бежевый")
     assert suggest_sides(progs, "Е-6", 600, ver6, mold6, True) == ["Е6.2_(М5х3)_1", "Е6.2_(М5х3)_2"]

@@ -29,6 +29,7 @@ from app.models.items import Item, ItemComponent
 from app.models.production import PlanSlot, ProductionTask, ProductionTaskLine, ProductionTaskLineReport
 from app.models.production_orders import ProductionOrder, ProductionOrderLine
 from app.models.sites import Site
+from app.services.shield_sanding import PANEL_TYPES, sanding_successors, uses_untracked_sanding
 
 FAR_AHEAD_WORKDAYS = 250  # опорная дата, когда отгрузка не задана
 MAX_DEPTH = 6
@@ -125,7 +126,6 @@ class PfNeed:
     mdf: tuple[str, ...] = ()
 
 
-_SHIELD_PANELS = {"Панель щитовая фрезерованная", "Панель щитовая ламинированная"}
 _BLANK_SIZE = re.compile(r"(\d+(?:[.,]\d+)?)\s*[хx×]\s*\d+\s*[хx×]\s*\d+", re.I)
 
 
@@ -134,7 +134,7 @@ def _starts_after_blank(db: Session, part: Part, stages: list[PartStage]) -> boo
     if len(stages) < 3 or stages[0].name != "Распил" or not stages[0].area:
         return False
     panel = part.item
-    if panel is None or panel.type is None or panel.type.name not in _SHIELD_PANELS:
+    if panel is None or panel.type is None or panel.type.name not in PANEL_TYPES:
         return False
     next_stage = stages[1]
     if next_stage.name not in {"Фрезеровка", "Шлифовка"} or not next_stage.area:
@@ -168,10 +168,11 @@ def _starts_after_blank(db: Session, part: Part, stages: list[PartStage]) -> boo
     )
 
 
-def _pf_components(db: Session, item: Item) -> list[tuple[Part, float, int]]:
+def _pf_components(db: Session, item: Item, *, untracked_sanding: bool) -> list[tuple[Part, float, int]]:
     """Комплектующие п/ф позиции: (деталь с маршрутом, норма, операция расхода)."""
     first = min(item.stages, key=lambda s: s.sequence_order) if item.stages else None
     out = []
+    successors = sanding_successors(item) if untracked_sanding else {}
     from app.services.components import planned_components
 
     for c in planned_components(db.query(ItemComponent).filter(ItemComponent.parent_item_id == item.id).all()):
@@ -181,7 +182,7 @@ def _pf_components(db: Session, item: Item) -> list[tuple[Part, float, int]]:
         stage_id = c.stage_id or (first.id if first else None)
         if stage_id is None:
             continue
-        out.append((part, float(c.qty_per_unit), stage_id))
+        out.append((part, float(c.qty_per_unit), successors[stage_id].id if stage_id in successors else stage_id))
     return out
 
 
@@ -222,10 +223,12 @@ def order_pf_needs(db: Session, order: ProductionOrder) -> list[PfNeed]:
         t = db.get(ItemType, it.type_id) if it.type_id else None
         return item_attrs.effective_mode(it, kind_code.get(it.kind_id, ""), t)
 
+    untracked_sanding = uses_untracked_sanding(order)
+
     def walk(order_line_id: int, item: Item, qty: float, consumer_part_id: int | None, depth: int) -> None:
         if depth > MAX_DEPTH:
             return
-        for part, per, stage_id in _pf_components(db, item):
+        for part, per, stage_id in _pf_components(db, item, untracked_sanding=untracked_sanding):
             need = round(qty * per, 2)
             if need <= 0:
                 continue
@@ -304,6 +307,7 @@ def release_pf(
     site_names = {a.code: (db.get(Site, a.site_id).name if a.site_id else a.name) for a in db.query(Area)}
     starts_after_blank: dict[int, bool] = {}
     # Сначала верхний уровень — чтобы у вложенных было «под» какое задание и какая ламинация.
+    untracked_sanding = uses_untracked_sanding(order)
     for pick in sorted(picks, key=lambda p: depth_of.get((p.order_line_id, p.part_id, p.consumer_part_id), 0 if p.consumer_part_id is None else 1)):
         part = db.get(Part, pick.part_id)
         if part is None or not part.stages:
@@ -315,12 +319,14 @@ def release_pf(
         if pick.quantity <= 0:
             continue
         stages = sorted(part.stages, key=lambda s: s.sequence_order)
-        ops = stages[:-1] if len(stages) > 1 else stages
+        successors = sanding_successors(part.item) if untracked_sanding else {}
+        ops = [stage for stage in (stages[:-1] if len(stages) > 1 else stages) if stage.id not in successors]
         if part.id not in starts_after_blank:
             starts_after_blank[part.id] = _starts_after_blank(db, part, stages)
         starts_from_blank = starts_after_blank[part.id]
         if starts_from_blank:
             ops = ops[1:]
+        starts_part = starts_from_blank or stages[0].id in successors
         fs = film_stage(part.stages)
         lam_choice = pick.lamination_area
         if fs is not None:
@@ -363,7 +369,7 @@ def release_pf(
             film = lamination_line_film(db, part, stage, area) if is_film(stage) else {}
             line = ProductionTaskLine(
                 quantity_pieces=qty, part_stage_id=stage.id, part_id=part.id, part_name=part.name,
-                starts_part_after_blank=starts_from_blank and stage is ops[0],
+                starts_part_after_blank=starts_part and stage is ops[0],
                 width_mm=float(part.width_mm or 0), length_m=film.pop("length_m", 0), order_line_id=pick.order_line_id,
                 **film,
             )

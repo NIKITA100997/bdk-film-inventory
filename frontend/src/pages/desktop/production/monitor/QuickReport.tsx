@@ -6,6 +6,7 @@ import type { MonitorRow } from "../../../../api/productionMonitor";
 import { listWriteOffReasons } from "../../../../api/writeOffReasons";
 import { apiErrorMessage } from "../../../../utils/apiError";
 import { ReportCancelled, sendReportWithConfirm } from "../../../../utils/reportConfirm";
+import { reportRowDetails } from "./reportRowDetails";
 import { newOpKey } from "../../../../utils/opKey";
 
 const r2 = (v: number) => Math.round(v * 100) / 100;
@@ -17,6 +18,7 @@ const r2 = (v: number) => Math.round(v * 100) / 100;
  * таблицы, иначе — столбиком (во всплывающем окне). */
 export default function QuickReport({ row, compact = false, onDone }: { row: MonitorRow; compact?: boolean; onDone?: () => void }) {
   const qc = useQueryClient();
+  const details = reportRowDetails(row);
   const left = r2(Math.max(0, row.plan - row.good));
   const [good, setGood] = useState<number | null>(null);
   const [defect, setDefect] = useState<number | null>(null);
@@ -84,9 +86,9 @@ export default function QuickReport({ row, compact = false, onDone }: { row: Mon
     <Space orientation="vertical" size={6} style={{ minWidth: 280, maxWidth: 380 }}>
       <div>
         <div style={{ fontWeight: 600, fontSize: 13, wordBreak: "break-word" }}>{row.position}</div>
-        {(row.series || row.size || row.color || row.invoice_no) && (
+        {details && (
           <div style={{ fontSize: 11, color: "#8c8c8c", marginTop: 2 }}>
-            {[row.invoice_no ? `Счёт ${row.invoice_no}` : null, row.series, row.size, row.color].filter(Boolean).join(" · ")}
+            {details}
           </div>
         )}
       </div>

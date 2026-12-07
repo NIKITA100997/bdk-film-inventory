@@ -581,8 +581,8 @@ def _tasks_out(db: Session, tasks: list[ProductionTask], area_names: dict[str, s
     return res
 
 
-def _get_order(db: Session, order_id: int) -> ProductionOrder:
-    order = db.get(ProductionOrder, order_id)
+def _get_order(db: Session, order_id: int, *, lock: bool = False) -> ProductionOrder:
+    order = db.get(ProductionOrder, order_id, with_for_update=lock)
     if order is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Заказ не найден")
     return order
@@ -982,7 +982,7 @@ def save_release_settings(
     сроки) — по ходу настройки, без запуска."""
     import json
 
-    order = _get_order(db, order_id)
+    order = _get_order(db, order_id, lock=True)
     if order.status != ORDER_DRAFT:
         raise HTTPException(status.HTTP_409_CONFLICT, "Заказ уже запущен — настройка запуска не меняется")
     if payload.settings is not None and len(json.dumps(payload.settings, ensure_ascii=False)) > 500_000:
@@ -1187,7 +1187,7 @@ def release(
 ) -> OrderOut:
     """Запуск: задания участкам по маршрутам, п/ф под заказ (что выбрано в
     окне запуска) и сроки операций назад от отгрузки."""
-    order = _get_order(db, order_id)
+    order = _get_order(db, order_id, lock=True)
     if order.request_status == REQ_SUBMITTED and order.ship_date is None:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Сначала примите заявку — поставьте дату отгрузки")
     try:

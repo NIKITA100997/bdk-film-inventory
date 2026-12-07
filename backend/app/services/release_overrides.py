@@ -15,9 +15,10 @@ from datetime import date
 from sqlalchemy.orm import Session
 
 from app.models.areas import Area
-from app.models.dictionaries import MaterialSku
+from app.models.dictionaries import MaterialSku, PartStage
 from app.models.production import ProductionTask, ProductionTaskLine
 from app.models.production_orders import ProductionOrder
+from app.services.shield_sanding import sanding_successors, uses_untracked_sanding
 
 
 @dataclass
@@ -77,6 +78,12 @@ def apply_overrides(
         members = ov.key.split("|")
         lines = [ln for k in members for ln in by_key.get(k, [])]
         if not lines:
+            if ov.skip and uses_untracked_sanding(order):
+                stage_ids = [member.split(":")[2] for member in members if len(member.split(":")) >= 3]
+                if len(stage_ids) == len(members) and all(stage_id.isdecimal() for stage_id in stage_ids):
+                    stages = [db.get(PartStage, int(stage_id)) for stage_id in set(stage_ids)]
+                    if all(stage and stage.id in sanding_successors(stage.item) for stage in stages):
+                        continue
             errors.append(f"строка {ov.key} не найдена — раскладка изменилась, проверьте правки")
             continue
         if len(members) > 1 and ov.quantity is not None and not ov.skip:

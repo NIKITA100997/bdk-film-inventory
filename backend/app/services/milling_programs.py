@@ -111,7 +111,9 @@ def suggest_sides(
         exact = [c for c in cands if c[1].molding == molding]
         cands = exact or cands
     if len(cands) == 1:
-        return [cands[0][0].name]
+        program, spec = cands[0]
+        # Программа с номером стороны сама по себе не подходит на обе панели.
+        return [program.name] if spec.variant is None else None
     sides = {c[1].variant: c[0].name for c in cands}
     if len(cands) == 2 and set(sides) == {1, 2}:
         return [sides[1], sides[2]]

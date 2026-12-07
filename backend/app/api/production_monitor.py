@@ -85,6 +85,9 @@ class MonitorRow(BaseModel):
     line_qty: float | None = None
     series: str = ""
     size: str = ""
+    part_size: str | None = None
+    door_sizes: list[str] = Field(default_factory=list)
+    lamination_area_name: str | None = None
     color: str = ""
     source: str = ""
     source_orders: list[MonitorSource] = Field(default_factory=list)
@@ -228,6 +231,7 @@ def production_monitor(include_done: bool = False, db: Session = Depends(get_db)
     for ln, t in lines:
         ol = order_lines.get(ln.order_line_id) if ln.order_line_id else None
         source_orders = []
+        door_sizes: set[str] = set()
         for source_order_line_id, source_qty in sorted(source_qty_by_line.get(ln.id, {}).items()):
             source_ol = order_lines.get(source_order_line_id)
             if source_ol is None:
@@ -238,6 +242,8 @@ def production_monitor(include_done: bool = False, db: Session = Depends(get_db)
                 source_ol.source_text,
                 source_item.name if source_item else None,
             )
+            if source_cols.get("size"):
+                door_sizes.add(source_cols["size"])
             source_orders.append({
                 "order_line_id": source_ol.id,
                 "invoice_no": source_ol.invoice_no,
@@ -311,6 +317,16 @@ def production_monitor(include_done: bool = False, db: Session = Depends(get_db)
             )
         )
 
+        if dc.get("size"):
+            door_sizes.add(dc["size"])
+        part_size = None
+        if part is not None:
+            part_dims = re.search(r"\d+(?:[.,]\d+)?(?:\s*[хx×]\s*\d+(?:[.,]\d+)?){2}", position, re.I)
+            if part_dims:
+                part_size = re.sub(r"\s*[хx×]\s*", "×", part_dims.group(), flags=re.I)
+            elif part.width_mm and part.length_m:
+                part_size = f"{float(part.width_mm):g}×{float(part.length_m) * 1000:g}"
+        lamination_area = area_by_code.get(t.lam_area) if t.lam_area else None
         row_size = dc.get("size", "")
         if not row_size:
             m_sz = re.search(r"(\d+(?:[.,]\d+)?\s*[хx]\s*\d+(?:\s*[хx]\s*\d+)?)", position)
@@ -338,7 +354,9 @@ def production_monitor(include_done: bool = False, db: Session = Depends(get_db)
                 group=grp[1] if grp else None,
                 order_line_id=ol.id if ol else None, line_qty=float(ol.quantity) if ol else None,
                 series=dc.get("series", "") or ", ".join(sorted({src["series"] for src in source_orders if src["series"]})),
-                size=row_size, color=row_color, source=dc.get("source", "") or position,
+                size=row_size, part_size=part_size, door_sizes=sorted(door_sizes),
+                lamination_area_name=lamination_area.name if lamination_area else None,
+                color=row_color, source=dc.get("source", "") or position,
                 source_orders=source_orders,
                 source_missing=has_missing_order_source(
                     part_id=ln.part_id,

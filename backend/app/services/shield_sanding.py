@@ -1,11 +1,28 @@
 """Untracked sanding in a launched order, with explicit links to its job rows."""
 
 from app.models.dictionaries import PartStage
-from app.models.production_orders import ProductionOrder
+from app.models.production_orders import ORDER_DRAFT, ProductionOrder
+from app.models.items import Item
 from app.models.production import ProductionTaskLine
 
 SETTINGS_KEY = "untracked_sanding"
+WITHOUT_SANDING_REPORT = "untracked_shield_sanding"
 PANEL_TYPES = {"Панель щитовая фрезерованная", "Панель щитовая ламинированная"}
+
+
+def uses_untracked_sanding(order: ProductionOrder) -> bool:
+    return order.status == ORDER_DRAFT or bool((order.release_settings or {}).get(WITHOUT_SANDING_REPORT))
+
+
+def sanding_successors(item: Item | None) -> dict[int, PartStage]:
+    if item is None or item.type is None or item.type.name not in PANEL_TYPES:
+        return {}
+    stages = sorted(item.stages, key=lambda stage: stage.sequence_order)
+    return {
+        stage.id: successor
+        for stage, successor in zip(stages, stages[1:])
+        if stage.area == "shlifovka_paneley" and stage.name == "Шлифовка"
+    }
 
 
 def _settings(order: ProductionOrder | None) -> dict:
@@ -21,7 +38,12 @@ def untracked_sanding(
 ) -> PartStage | None:
     sanding_id = _settings(order).get("job_stages", {}).get(str(line.id))
     part = stage.part
-    if not sanding_id or not part or not part.item or not part.item.type or part.item.type.name not in PANEL_TYPES:
+    if not part or not part.item or not part.item.type or part.item.type.name not in PANEL_TYPES:
+        return None
+    if sanding_id is None and order and (order.release_settings or {}).get(WITHOUT_SANDING_REPORT):
+        sanding_id = next((s.id for s in part.stages if s.id in sanding_successors(part.item)
+                           and abs(s.sequence_order - stage.sequence_order) == 1), None)
+    if sanding_id is None:
         return None
     return next((
         s for s in part.stages

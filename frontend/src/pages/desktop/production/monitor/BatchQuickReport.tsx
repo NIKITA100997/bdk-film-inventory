@@ -7,6 +7,7 @@ import { listWriteOffReasons } from "../../../../api/writeOffReasons";
 import { apiErrorMessage } from "../../../../utils/apiError";
 import { ReportCancelled, sendReportWithConfirm } from "../../../../utils/reportConfirm";
 import { newOpKey } from "../../../../utils/opKey";
+import { reportRowDetails } from "./reportRowDetails";
 import QuickReport from "./QuickReport";
 import DecorThumbnail from "../../../../components/DecorThumbnail";
 
@@ -23,44 +24,44 @@ interface ParamGroup {
 }
 
 function getParamKey(r: MonitorRow): { title: string; subtitle: string; key: string } {
-  // 1. Ламинация / прессы / окутка — группировка по декору плёнки и размеру
-  if (r.film || r.color_name || /ламинац|окутк|пресс/i.test(r.operation || "")) {
-    const decor = r.film || [r.color_name, r.mat_name].filter(Boolean).join(" ") || r.color || "Без плёнки";
-    const size = [r.height_mm, r.width_mm, r.thickness_mm].every(Boolean)
-      ? `${r.thickness_mm}х${r.width_mm}х${r.height_mm} мм`
-      : r.size || "";
-    return {
-      title: decor,
-      subtitle: [size, r.position].filter(Boolean).join(" · "),
-      key: `lam|${decor}|${size}`,
-    };
-  }
-  // 2. Фрезеровка — по программе / модели и размеру
+  const size = (r.part_id != null ? r.part_size : r.size) || "";
+  const sizeKey = size || (r.part_id != null ? r.position : "");
+  const destination = r.lamination_area_name || "";
+  const detail = reportRowDetails(r);
+  // Для фрезеровки программа определяет сторону панели, даже если в строке указан декор.
   if (/фрезер/i.test(r.operation || "")) {
     const prog = r.program || r.series || "Стандартная фрезеровка";
-    const size = r.size || [r.height_mm, r.width_mm].filter(Boolean).join("х") || "";
+    const side = r.program?.match(/_([12])$/)?.[1];
     return {
-      title: `Программа: ${prog}`,
-      subtitle: [size, r.position].filter(Boolean).join(" · "),
-      key: `frz|${prog}|${size}`,
+      title: side ? `Панель ${side} — программа ${prog}` : `Программа: ${prog}`,
+      subtitle: detail || r.position,
+      key: `frz|${prog}|${sizeKey}|${destination}`,
+    };
+  }
+  // Ламинация / прессы / окутка — по декору плёнки и размеру.
+  if (r.film || r.color_name || /ламинац|окутк|пресс/i.test(r.operation || "")) {
+    const decor = r.film || [r.color_name, r.mat_name].filter(Boolean).join(" ") || r.color || "Без плёнки";
+    return {
+      title: decor,
+      subtitle: detail || r.position,
+      key: `lam|${decor}|${sizeKey}|${destination}`,
     };
   }
   // 3. Распил — по материалу, толщине и размеру
   if (/распил/i.test(r.operation || "")) {
     const mat = [r.mat_name, r.thickness_mm ? `${r.thickness_mm}мм` : null].filter(Boolean).join(" ") || "МДФ";
-    const size = r.size || [r.height_mm, r.width_mm].filter(Boolean).join("х") || "";
     return {
       title: `${mat} ${size}`.trim(),
-      subtitle: r.position,
-      key: `cut|${mat}|${size}`,
+      subtitle: detail || r.position,
+      key: `cut|${mat}|${sizeKey}|${destination}`,
     };
   }
   // 4. По умолчанию — по серии / размеру / цвету
-  const desc = [r.series, r.size, r.color].filter(Boolean).join(" · ") || r.position;
+  const desc = [r.series, size, r.color].filter(Boolean).join(" · ") || r.position;
   return {
     title: desc,
-    subtitle: r.invoice_no ? `Счёт ${r.invoice_no}` : "",
-    key: `def|${desc}`,
+    subtitle: detail,
+    key: `def|${desc}|${destination}`,
   };
 }
 
@@ -75,6 +76,7 @@ export default function BatchQuickReport({
 }) {
   const qc = useQueryClient();
   const openRows = useMemo(() => rows.filter((r) => !r.closed && r.plan - r.good > 0), [rows]);
+  const laminationAreas = new Set(rows.flatMap((r) => r.lamination_area_name ? [r.lamination_area_name] : []));
   const totalPlan = r2(rows.reduce((s, r) => s + r.plan, 0));
   const totalGood = r2(rows.reduce((s, r) => s + (r.closed ? r.plan : Math.min(r.good, r.plan)), 0));
   const totalLeft = r2(Math.max(0, totalPlan - totalGood));
@@ -82,7 +84,8 @@ export default function BatchQuickReport({
   const [good, setGood] = useState<number | null>(null);
   const [defect, setDefect] = useState<number | null>(null);
   const [reason, setReason] = useState<string | undefined>();
-  const [showGroups, setShowGroups] = useState(false);
+  const hasPanelSides = rows.some((r) => /_[12]$/.test(r.program || ""));
+  const [showGroups, setShowGroups] = useState(hasPanelSides);
   const [groupInputs, setGroupInputs] = useState<Record<string, { good: number | null; defect: number | null; reason?: string }>>({});
   const [filterTab, setFilterTab] = useState<"all" | "open" | "done">("all");
 
@@ -302,6 +305,11 @@ export default function BatchQuickReport({
         </div>
       </div>
 
+      {laminationAreas.size > 1 && (
+        <Alert type="info" showIcon title="Позиции разделены по площадкам ламинации"
+          description={`После этой операции детали направляются на разные участки: ${[...laminationAreas].join(", ")}.`} />
+      )}
+
       {/* Список конкретных позиций: что сдано и что осталось */}
       <div style={{ border: "1px solid #e8e8e8", borderRadius: 6, padding: "8px 10px", background: "#ffffff" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6, gap: 6, flexWrap: "wrap" }}>
@@ -330,7 +338,7 @@ export default function BatchQuickReport({
               const isDone = r.closed || r.good >= r.plan;
               const isPart = !isDone && r.good > 0;
               const rem = r2(Math.max(0, r.plan - r.good));
-              const sub = [r.invoice_no ? `Счёт ${r.invoice_no}` : null, r.series, r.size, r.color].filter(Boolean).join(" · ");
+              const sub = reportRowDetails(r);
               return (
                 <div
                   key={r.task_line_id}
@@ -368,7 +376,7 @@ export default function BatchQuickReport({
                     >
                       {isDone ? `✓ Сдано ${r2(r.good)}/${r2(r.plan)}` : `${r2(r.good)}/${r2(r.plan)} (ост. ${rem})`}
                     </Tag>
-                    {!isDone && (
+                    {!isDone && !hasPanelSides && (
                       <Button
                         size="small"
                         type="link"
@@ -390,6 +398,8 @@ export default function BatchQuickReport({
       {/* Быстрое внесение всей суммы */}
       {totalLeft <= 0 ? (
         <Alert type="success" showIcon message="Все позиции этой операции полностью выполнены!" style={{ fontSize: 12 }} />
+      ) : hasPanelSides ? (
+        <Alert type="info" showIcon title="Введите количество отдельно по каждой стороне панели" />
       ) : (
         <div style={{ background: "#f5f5f5", padding: "8px 10px", borderRadius: 6 }}>
           <Typography.Text type="secondary" style={{ fontSize: 11, display: "block", marginBottom: 4 }}>
