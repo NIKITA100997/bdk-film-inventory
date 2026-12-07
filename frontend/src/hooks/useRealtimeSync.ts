@@ -1,3 +1,4 @@
+import { invalidateStockQueries, stockQueryKeys } from "../api/queryKeys";
 import { useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { apiClient } from "../api/client";
@@ -17,17 +18,18 @@ export function useRealtimeSync(enabled: boolean): void {
     const es = new EventSource(url);
 
     const onUnits = () => {
-      qc.invalidateQueries({ queryKey: ["units"] });
-      qc.invalidateQueries({ queryKey: ["unit-reconciliation"] });
+      void invalidateStockQueries(qc);
       qc.invalidateQueries({ queryKey: ["production-tasks"] });
       qc.invalidateQueries({ queryKey: ["factoryPulse"] });
     };
     const onPartUnits = () => {
+      qc.invalidateQueries({ queryKey: stockQueryKeys.lots });
       qc.invalidateQueries({ queryKey: ["part-units"] });
       qc.invalidateQueries({ queryKey: ["production-tasks"] });
       qc.invalidateQueries({ queryKey: ["factoryPulse"] });
     };
     const onTasks = () => {
+      qc.invalidateQueries({ queryKey: ["production-monitor"] });
       qc.invalidateQueries({ queryKey: ["production-tasks"] });
       qc.invalidateQueries({ queryKey: ["inbox"] });
       qc.invalidateQueries({ queryKey: ["factoryPulse"] });

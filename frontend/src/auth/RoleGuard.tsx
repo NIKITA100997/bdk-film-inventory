@@ -1,7 +1,8 @@
-import { useEffect, type ReactNode } from "react";
-import { Navigate } from "react-router-dom";
-import { Spin, message } from "antd";
+import { type ReactNode } from "react";
+import { Link, Navigate } from "react-router-dom";
+import { Result, Spin } from "antd";
 import { useAuth } from "./AuthContext";
+import { permissionLabels } from "./permissions";
 
 export function RequireAuth({ children }: { children: ReactNode }) {
   const { user, loading } = useAuth();
@@ -23,14 +24,10 @@ export function RequirePermission({ permissions, children }: { permissions?: str
     !!permissions?.length &&
     !permissions.some((p) => user.permissions.includes(p));
 
-  // 9.3 раздел бэклога доработок — раньше редирект на "/" был тихим,
-  // пользователь просто оказывался в другом месте без объяснений.
-  useEffect(() => {
-    if (denied) message.warning("У вас нет доступа к этому разделу");
-  }, [denied]);
-
   if (loading) return <Spin fullscreen />;
   if (!user) return <Navigate to="/login" replace />;
-  if (denied) return <Navigate to="/" replace />;
+  if (denied) return <Result status="403" title="Нет доступа к разделу"
+    subTitle={`Попросите администратора дать одно из прав: ${permissionLabels(permissions).join(", ")}`}
+    extra={<Link to="/">На главную</Link>} />;
   return <>{children}</>;
 }

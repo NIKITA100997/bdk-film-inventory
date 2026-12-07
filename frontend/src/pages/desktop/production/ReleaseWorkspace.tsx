@@ -677,7 +677,7 @@ export default function ReleaseWorkspace({
           defaultDims={[]}
           exportTitle={`${orderTitle}: плёнка`}
           exportNote={order.note ? `Комментарий: ${order.note}` : undefined}
-          cardBreakpoint="xs"
+          cardBreakpoint="lg"
           size="small"
           rowKey={(r) => `${r.area}|${r.label}`}
           pagination={false}
@@ -742,7 +742,7 @@ export default function ReleaseWorkspace({
                   defaultDims={[]}
                   exportTitle={`${orderTitle}: ${g.toLowerCase()}`}
                   exportNote={order.note ? `Комментарий: ${order.note}` : undefined}
-                  cardBreakpoint="xs"
+                  cardBreakpoint="lg"
                   size="small"
                   rowKey={(r) => r.name}
                   pagination={false}

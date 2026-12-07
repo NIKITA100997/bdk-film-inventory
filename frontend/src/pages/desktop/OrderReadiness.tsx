@@ -81,7 +81,7 @@ export default function OrderReadiness() {
       ) : (
       <ResponsiveTable<OrderReadiness>
         exportTitle="Готовность к отгрузке — по заказам"
-        cardBreakpoint="xs"
+        cardBreakpoint="lg"
         size="small"
         rowKey="id"
         loading={query.isLoading}
@@ -176,7 +176,7 @@ function InvoiceTable({ q, withClosed, onlyRisk }: { q: string; withClosed: bool
   return (
     <ResponsiveTable<InvoiceReadiness>
       exportTitle="Готовность к отгрузке — по счетам"
-      cardBreakpoint="xs"
+      cardBreakpoint="lg"
       size="small"
       rowKey="invoice"
       loading={query.isLoading}

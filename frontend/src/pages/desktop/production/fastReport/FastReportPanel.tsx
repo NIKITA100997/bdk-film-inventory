@@ -1,3 +1,4 @@
+import { useDoubleSubmitGuard } from "../../../../utils/useDoubleSubmitGuard";
 import { useMemo, useState } from "react";
 import dayjs from "dayjs";
 import OverProductionTag from "../../../../components/OverProductionTag";
@@ -15,6 +16,7 @@ import {
   Input,
   InputNumber,
   Modal,
+  Popconfirm,
   Progress,
   Radio,
   Segmented,
@@ -295,7 +297,7 @@ export default function FastReportPanel({
       );
   }, [r, scope, q, selectedOrderIds, selectedInvoices, selectedSeries, statusFilter, selectedStripWidth, selectedFilm, selectedProgram, selectedEdge, selectedThickness, narrow, isWrapping]);
 
-  const onSave = () => {
+  const { isSubmitting, guardedAction: onSave } = useDoubleSubmitGuard(async () => {
     const noLeft = r.filled.filter((fl) => (r.entryOf(fl.line).extra ?? []).some((x) => x.left == null));
     if (noLeft.length) {
       message.warning(`Укажите остаток на дополнительных рулонах: ${noLeft.map((fl) => fl.line.part_name).join(", ")}`);
@@ -312,7 +314,7 @@ export default function FastReportPanel({
       );
       return;
     }
-    r.save.mutate(undefined, {
+    await r.save.mutateAsync(undefined, {
       onSuccess: (settled) => {
         const failed = settled.filter(
           (s): s is PromiseRejectedResult => s.status === "rejected",
@@ -326,8 +328,8 @@ export default function FastReportPanel({
           );
         }
       },
-    });
-  };
+    }).catch((error: unknown) => message.error(apiErrorMessage(error, "Не удалось сохранить отчёт")));
+  });
 
   const viewOptions = [
     { value: "batches", label: "🎯 По наладке" },
@@ -365,9 +367,15 @@ export default function FastReportPanel({
               />
             )}
             {!narrow && scope === "pins" && r.pins.size > 0 && (
-              <Button type="link" onClick={r.clearPins}>
-                Очистить набор
-              </Button>
+              <Popconfirm
+                title="Очистить набор?"
+                description={`${r.pins.size} отмеченных позиций будут сняты.`}
+                okText="Очистить"
+                cancelText="Отмена"
+                onConfirm={r.clearPins}
+              >
+                <Button type="link">Очистить набор</Button>
+              </Popconfirm>
             )}
             {r.areaLines.length > 1 && (
               // своя линия — для «Ежедневки» по линиям; запоминается на планшете
@@ -696,22 +704,27 @@ export default function FastReportPanel({
               type="primary"
               size="large"
               disabled={!r.filled.length}
-              loading={r.save.isPending}
+              loading={isSubmitting}
               onClick={onSave}
               style={{ minWidth: 260, minHeight: 48, fontSize: 16, fontWeight: 700 }}
             >
               Сохранить отчёт{r.filled.length ? ` (${r.filled.length})` : ""}
             </Button>
             {r.filled.length > 0 && (
-              <Button
-                size="large"
-                style={{ minHeight: 48, fontSize: 14 }}
-                onClick={() =>
+              <Popconfirm
+                title="Очистить набранное?"
+                description={`${r.filled.length} заполненных позиций будут сброшены — придётся вводить заново.`}
+                okText="Очистить"
+                cancelText="Отмена"
+                okButtonProps={{ danger: true }}
+                onConfirm={() =>
                   r.filled.forEach((fl) => r.clearEntry(fl.line.id))
                 }
               >
-                Очистить набранное
-              </Button>
+                <Button size="large" style={{ minHeight: 48, fontSize: 14 }}>
+                  Очистить набранное
+                </Button>
+              </Popconfirm>
             )}
           </div>
         </Space>

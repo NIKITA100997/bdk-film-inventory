@@ -1,4 +1,6 @@
-import { useState } from "react";
+import { useDoubleSubmitGuard } from "../utils/useDoubleSubmitGuard";
+import { useOpKeys } from "../utils/opKey";
+import { invalidateStockQueries } from "../api/queryKeys";
 import { Form, Input, InputNumber, Modal, Select, Typography, message } from "antd";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { listPartUnits, writeOffPartFifo, type PartUnit } from "../api/partUnits";
@@ -26,7 +28,7 @@ export default function PartWriteOffModal({
   const areasQuery = useQuery({ queryKey: ["areas"], queryFn: listAreas, enabled: open });
   const areaLabel = (code: string) => areasQuery.data?.find((a) => a.code === code)?.name ?? code;
   const [form] = Form.useForm<{ area?: string; stage_id?: number; qty?: number; reason?: string; note?: string }>();
-  const [busy, setBusy] = useState(false);
+  const keys = useOpKeys();
   const unitsQuery = useQuery({
     queryKey: ["part-units", "part", partId],
     queryFn: () => listPartUnits({ part_id: partId! }),
@@ -41,18 +43,22 @@ export default function PartWriteOffModal({
   const areas = [...new Set(live.map((u) => u.area).filter((a): a is string => !!a))];
   const stages = [...new Map(live.filter((u) => !area || u.area === area).map((u) => [u.stage_id, u.stage_name])).entries()];
 
-  const submit = async () => {
-    const v = await form.validateFields();
-    setBusy(true);
-    try {
-      const res = await writeOffPartFifo({
-        part_id: partId!,
+  const { isSubmitting, guardedAction } = useDoubleSubmitGuard(async () => {
+    const v = await form.validateFields().catch(() => null);
+    if (!v || partId == null) return;
+    const payload = {
+        part_id: partId,
         quantity_pieces: v.qty!,
         reason: v.reason!,
         area: v.area ?? null,
         stage_id: v.stage_id ?? null,
         note: v.note?.trim() || undefined,
-      });
+    };
+    const scope = JSON.stringify(payload);
+    try {
+      const res = await writeOffPartFifo(payload, keys.get(scope));
+      keys.done(scope);
+      void invalidateStockQueries(qc);
       message.success(`Списано ${res.written_off} шт (партий: ${res.units})`);
       qc.invalidateQueries({ queryKey: ["part-units"] });
       qc.invalidateQueries({ queryKey: ["part-unit-events"] });
@@ -60,10 +66,8 @@ export default function PartWriteOffModal({
       onClose();
     } catch (e) {
       message.error(apiErrorMessage(e, "Не удалось списать"));
-    } finally {
-      setBusy(false);
     }
-  };
+  });
 
   return (
     <Modal
@@ -71,8 +75,8 @@ export default function PartWriteOffModal({
       title={partName ? `Списать п/ф — ${partName}` : "Списать п/ф"}
       okText="Списать"
       okButtonProps={{ danger: true, disabled: available <= 0 }}
-      confirmLoading={busy}
-      onOk={submit}
+      confirmLoading={isSubmitting}
+      onOk={() => void guardedAction()}
       onCancel={onClose}
       destroyOnHidden
     >

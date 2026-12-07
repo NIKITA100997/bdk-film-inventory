@@ -195,9 +195,18 @@ function SkuAnalogsModal({ sku, allSkus, onClose, canEdit }: { sku: MaterialSku;
                       {
                         title: "",
                         render: (_: unknown, a: AnalogEntry) => (
-                          <Button size="small" danger onClick={() => removeMutation.mutate(a.link_id)}>
-                            Удалить
-                          </Button>
+                          <Popconfirm
+                            title="Удалить связь с аналогом?"
+                            description="Аналог перестанет подставляться при подборе материала."
+                            okText="Удалить"
+                            cancelText="Отмена"
+                            okButtonProps={{ danger: true }}
+                            onConfirm={() => removeMutation.mutate(a.link_id)}
+                          >
+                            <Button size="small" danger>
+                              Удалить
+                            </Button>
+                          </Popconfirm>
                         ),
                       },
                     ]

@@ -1,3 +1,6 @@
+import { useDoubleSubmitGuard } from "../../../utils/useDoubleSubmitGuard";
+import { useOpKeys } from "../../../utils/opKey";
+import { invalidateStockQueries } from "../../../api/queryKeys";
 import { useEffect, useState } from "react";
 import UnitReturnReportsHint from "../../../components/UnitReturnReportsHint";
 import {
@@ -139,14 +142,19 @@ export function AcceptReturnButton({ unit }: { unit: ProductionTaskLineIssuedUni
  * расход (не брак). Нажимают, когда участок сообщил, что рулон кончился. */
 function ConsumeUnitButton({ unit }: { unit: ProductionTaskLineIssuedUnit }) {
   const qc = useQueryClient();
+  const keys = useOpKeys();
   const mutation = useMutation({
-    mutationFn: () => consumeUnit(unit.id),
+    mutationFn: () => consumeUnit(unit.id, keys.get()),
     onSuccess: () => {
+      keys.done();
       message.success(`${rollNo(unit.id)} израсходован`);
       qc.invalidateQueries({ queryKey: ["production-tasks", "film-issue"] });
-      qc.invalidateQueries({ queryKey: ["units"] });
+      void invalidateStockQueries(qc);
     },
     onError: (e) => message.error(issueErrorMessage(e, "Не удалось отметить рулон израсходованным")),
+  });
+  const { isSubmitting, guardedAction } = useDoubleSubmitGuard(async () => {
+    await mutation.mutateAsync().catch(() => {});
   });
   const left = unit.remaining_length_m ?? unit.length_m;
   return (
@@ -155,9 +163,9 @@ function ConsumeUnitButton({ unit }: { unit: ProductionTaskLineIssuedUnit }) {
       description={`Остатки с участка не возвращаются — рулон (${unit.length_m} м на складе по учёту, по отчётам осталось ${left} м) спишется до нуля как расход, не брак.`}
       okText="Израсходован"
       cancelText="Отмена"
-      onConfirm={() => mutation.mutate()}
+      onConfirm={guardedAction}
     >
-      <Button size="small" loading={mutation.isPending}>
+      <Button size="small" loading={isSubmitting}>
         {rollNo(unit.id)} израсходован
       </Button>
     </Popconfirm>
@@ -205,31 +213,45 @@ export function AcceptReturnModal({ unit, onClose }: { unit: ProductionTaskLineI
     if (!writeOffTouched) setWriteOff((actualLength ?? expected ?? unit.length_m) === 0);
   }, [actualLength, expected, unit.length_m, writeOffTouched]);
 
+  const returnKeys = useOpKeys();
   const acceptMutation = useMutation({
     mutationFn: async () => {
       const occurredAtIso = toOccurredAtIso(occurredAt);
-      const returned = await returnUnit(unit.id, {
+      const payload = {
         actual_length_m: actualLength ?? expected ?? unit.length_m,
         occurred_at: occurredAtIso,
         write_off_reason: writeOff ? writeOffReason : undefined,
         write_off_note: writeOff ? writeOffNote.trim() || undefined : undefined,
-      });
-      if (!writeOff && locationCode.trim()) await placeUnit(returned.id, locationCode.trim(), occurredAtIso);
-      return { returned, placed: !writeOff && !!locationCode.trim() };
+      };
+      const scope = JSON.stringify([unit.id, { ...payload, occurred_at: occurredAt?.format("YYYY-MM-DD") }]);
+      const returned = await returnUnit(unit.id, payload, returnKeys.get(scope));
+      returnKeys.done(scope);
+      const location = !writeOff ? locationCode.trim() : "";
+      if (!location) return { returned, location, writeOff };
+      try {
+        await placeUnit(returned.id, location, occurredAtIso, returnKeys.get(`place:${returned.id}:${location}`));
+      } catch (placementError) {
+        return { returned, location, writeOff, placementError };
+      }
+      return { returned, location, writeOff };
     },
-    onSuccess: ({ returned, placed }) => {
+    onSuccess: ({ returned, location, writeOff, placementError }) => {
       qc.invalidateQueries({ queryKey: ["production-tasks", "film-issue"] });
-      qc.invalidateQueries({ queryKey: ["units-unplaced"] });
+      void invalidateStockQueries(qc);
       qc.invalidateQueries({ queryKey: ["rack-occupancy"] });
-      qc.invalidateQueries({ queryKey: ["issue-manual-issued"] });
       qc.invalidateQueries({ queryKey: ["unit-events", returned.id] });
       qc.invalidateQueries({ queryKey: ["cutting-plan"] });
+      if (placementError) {
+        message.warning(`${rollNo(returned.id)} принят. Размещение не подтверждено: ${issueErrorMessage(placementError, "проверьте место в карточке рулона")}`, 8);
+        onClose();
+        return;
+      }
       message.success(
         writeOff ? (
           `${rollNo(returned.id)} принят и сразу списан`
         ) : (
           <>
-            {rollNo(returned.id)} принят{placed ? ` и размещён: ${locationCode.trim()}` : ""} —{" "}
+            {rollNo(returned.id)} принят{location ? ` и размещён: ${location}` : ""} —{" "}
             <a onClick={() => printLabel(returned.id, { kind: "cutting_issue" })}>печать бирки</a>
           </>
         ),
@@ -239,8 +261,14 @@ export function AcceptReturnModal({ unit, onClose }: { unit: ProductionTaskLineI
     onError: (e) => message.error(issueErrorMessage(e, "Не удалось принять возврат")),
   });
 
+  const { isSubmitting, guardedAction } = useDoubleSubmitGuard(async () => {
+    if (actualLength == null || actualLength < 0 || (writeOff && !writeOffReason)) return;
+    await acceptMutation.mutateAsync().catch(() => {});
+  });
+
   return (
-    <Modal title={`Принять ${rollNo(unit.id)} на склад`} open onCancel={onClose} footer={null} destroyOnHidden>
+    <Modal title={`Принять ${rollNo(unit.id)} на склад`} open
+      onCancel={() => { if (!acceptMutation.isPending) onClose(); }} footer={null} destroyOnHidden>
       <UnitReturnReportsHint unitId={unit.id} currentLengthM={unit.length_m} />
       {expected != null ? (
         <Alert
@@ -334,13 +362,13 @@ export function AcceptReturnModal({ unit, onClose }: { unit: ProductionTaskLineI
       <Button
         type="primary"
         block
-        loading={acceptMutation.isPending}
+        loading={isSubmitting}
         disabled={actualLength == null || (writeOff && !writeOffReason)}
-        onClick={() => acceptMutation.mutate()}
+        onClick={() => void guardedAction()}
       >
         {writeOff ? "Принять и списать" : locationCode.trim() ? "Принять и разместить" : "Принять без места"}
       </Button>
-      <Button block style={{ marginTop: 8 }} onClick={onClose}>
+      <Button block style={{ marginTop: 8 }} disabled={acceptMutation.isPending} onClick={onClose}>
         Отмена
       </Button>
     </Modal>

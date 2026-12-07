@@ -1,3 +1,4 @@
+import QueryBoundary from "../../../components/QueryBoundary";
 import StripPoolAdjustModal from "../../../components/StripPoolAdjustModal";
 import SmartBatchingModal from "./SmartBatchingModal";
 import { ThunderboltOutlined } from "@ant-design/icons";
@@ -101,7 +102,9 @@ export default function DailyPlanTab() {
   );
 
   if (effectiveArea && (stationMode !== "plan" || !areaRequiresDailyPlan(effectiveArea))) {
-    return (
+    if (!tasksQuery.data) return <QueryBoundary query={tasksQuery} title="Не удалось загрузить задания участка">{null}</QueryBoundary>;
+
+  return (
       <Space orientation="vertical" size="large" style={{ width: "100%" }}>
         {areaPicker}
         <MasterNextStep area={effectiveArea} openLines={openLines} mode={stationMode === "report" ? "report" : "tasks"} />
@@ -189,6 +192,7 @@ export default function DailyPlanTab() {
         ) : (
           <ResponsiveTable
             tableKey="daily-plan"
+            allowViewSelection
             cardBreakpoint="xl"
             cardCollapsedColumns={["Деталь", "Плёнка (номенклатура)", "Штрипс", "Сотрудники линии", "№ рулона"]}
             stickyColumns={1}
@@ -474,7 +478,8 @@ function AreaTaskLines({ tasks, canManage, canReport }: { tasks: ProductionTask[
       ) : (
         <ResponsiveTable
           tableKey="my-area-task-lines"
-          cardBreakpoint="lg"
+          allowViewSelection
+          cardBreakpoint="xl"
           cardTitleColumn="Строка задания"
           rowKey={(r) => r.line.id}
           dataSource={rows}

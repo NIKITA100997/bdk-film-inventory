@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { Button, Card, Segmented, Space, Tooltip } from "antd";
+import QueryBoundary from "../../../components/QueryBoundary";
+import { Button, Card, Empty, Segmented, Space, Tooltip } from "antd";
 import { DownloadOutlined, FullscreenExitOutlined, FullscreenOutlined, PrinterOutlined, ReloadOutlined } from "@ant-design/icons";
 import PrintTasksModal, { type PrintableTask } from "./PrintTasksModal";
 import { useQuery } from "@tanstack/react-query";
@@ -370,7 +371,11 @@ export default function ProductionMonitor() {
             />
           );
 
-          if (!data) return null;
+          if (!data) return <QueryBoundary query={query} title="Не удалось загрузить монитор производства">
+            <Empty description="Нет заданий для отображения в мониторе" />
+          </QueryBoundary>;
+          if (rows.length === 0 && (view !== "orders" || data.orders.length === 0)) return <>{filterBarNode}<Empty description={data.rows.length
+            ? "По выбранным фильтрам нет заданий" : "Нет заданий для отображения в мониторе"} /></>;
 
           if (view === "prep") {
             return (

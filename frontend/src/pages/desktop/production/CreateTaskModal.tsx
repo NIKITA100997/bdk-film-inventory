@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import dayjs, { type Dayjs } from "dayjs";
 import type { FormInstance } from "antd";
-import { Checkbox, DatePicker, Modal, Form, Select, InputNumber, Input, Button, Upload, Table, Typography, Space, Tabs, Tag, message, Alert } from "antd";
+import { Checkbox, DatePicker, Modal, Form, Select, InputNumber, Input, Button, Upload, Table, Typography, Space, Tabs, Tag, message, Alert, Popconfirm } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   listProductModels,
@@ -758,9 +758,18 @@ export default function CreateTaskModal({
         <>
           {lastImportCount > 0 && (
             <Space style={{ marginBottom: 8 }}>
-              <Button size="small" danger onClick={undoLastImport}>
-                Убрать последнюю загрузку ({lastImportCount})
-              </Button>
+              <Popconfirm
+                title="Убрать последнюю загрузку?"
+                description={`${lastImportCount} позиций, добавленных из файла, будут удалены — файл придётся загрузить заново.`}
+                okText="Убрать загрузку"
+                cancelText="Оставить"
+                okButtonProps={{ danger: true }}
+                onConfirm={undoLastImport}
+              >
+                <Button size="small" danger>
+                  Убрать последнюю загрузку ({lastImportCount})
+                </Button>
+              </Popconfirm>
             </Space>
           )}
           {/* component={false} — Form здесь только даёт контекст полям

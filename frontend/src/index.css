@@ -244,11 +244,6 @@ h5 {
   .app-page {
     padding: 14px;
   }
-  .ant-btn-circle.ant-btn-sm {
-    min-width: 36px;
-    min-height: 36px;
-    font-size: 15px;
-  }
 }
 @media (max-width: 991px) {
   .app-page {
@@ -394,7 +389,8 @@ h5 {
   border: none;
   cursor: pointer;
   padding: 6px 0;
-  min-height: 32px;
+  min-height: 44px;
+  min-width: 44px;
 }
 
 /* «Перейти к содержимому» — видна только при переходе Tab с клавиатуры */
@@ -531,18 +527,18 @@ h5 {
 
 /* Терминал цеха/склада — увеличенные тач-элементы для планшетов */
 [data-ux-mode="terminal"] .ant-btn:not(.ant-btn-sm):not(.ant-btn-link):not(.ant-btn-text) {
-  min-height: 42px;
+  min-height: 44px;
   font-size: 15px;
 }
 
 [data-ux-mode="terminal"] .ant-input:not(.ant-input-sm),
 [data-ux-mode="terminal"] .ant-input-number:not(.ant-input-number-sm) {
-  min-height: 40px;
+  min-height: 44px;
   font-size: 15px;
 }
 
 [data-ux-mode="terminal"] .ant-select-single:not(.ant-select-sm) .ant-select-selector {
-  min-height: 40px !important;
+  min-height: 44px !important;
   font-size: 15px;
   display: flex;
   align-items: center;
@@ -561,4 +557,16 @@ h5 {
 [data-ux-mode="terminal"] .ant-checkbox-inner {
   width: 20px;
   height: 20px;
+}
+
+.action-icon.ant-btn {
+  min-width: 32px;
+  min-height: 32px;
+}
+
+@media (any-pointer: coarse) {
+  .action-icon.ant-btn {
+    min-width: 44px;
+    min-height: 44px;
+  }
 }

@@ -18,7 +18,7 @@ import { type IssueState } from "./useIssue";
 
 /** Очередь «Выдачи участку» карточками (06.10: из Issue.tsx). */
 export default function QueueCards({ s }: { s: IssueState }) {
-  const { canReturn, canIssue, canManage, search, cardTab, cardGroup, setSlipModalOpen, setSlipTaskId, decidedLineIds, lineInfoMap, setManualPickerTarget, skusQuery, areaLabel, homeWarehouseFor, closeLineMutation, issuedNoteForLine, lineActuals, UnitLink, tableRows, groupRowsByRowKey, openDetail, whenLabel, inCardTab, acceptRow, readyRow, directMutation, confirmIfWrongWarehouse, issuingLineId, setIssuingLineId } = s;
+  const { canReturn, canIssue, canManage, search, cardTab, cardGroup, setSlipModalOpen, setSlipTaskId, decidedLineIds, lineInfoMap, setManualPickerTarget, skusQuery, areaLabel, homeWarehouseFor, closeLineMutation, issuedNoteForLine, lineActuals, UnitLink, tableRows, groupRowsByRowKey, openDetail, whenLabel, inCardTab, acceptRow, readyRow, directMutation, issueSelectedUnit, confirmIfWrongWarehouse, issuingLineId, setIssuingLineId } = s;
   const cardLine = (row: NeedTableRow, showTask: boolean) => {
     const info = lineInfoMap.get(row.line.id);
     const issuedNote = issuedNoteForLine(row.line);
@@ -70,10 +70,8 @@ export default function QueueCards({ s }: { s: IssueState }) {
             onClick={() => {
               confirmIfWrongWarehouse(undefined, row.task.area, () => {
                 setIssuingLineId(row.line.id);
-                directMutation.mutate(
-                  { unitId: matchUnitId, area: row.task.area, lineId: row.line.id },
-                  { onSettled: () => setIssuingLineId(null) },
-                );
+                void issueSelectedUnit({ unitId: matchUnitId, area: row.task.area, lineId: row.line.id })
+                  .finally(() => setIssuingLineId((id) => id === row.line.id ? null : id));
               });
             }}
           >

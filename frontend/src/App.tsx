@@ -1,7 +1,7 @@
 import { QueryClient } from "@tanstack/react-query";
 import { PersistQueryClientProvider } from "@tanstack/react-query-persist-client";
 import { createSyncStoragePersister } from "@tanstack/query-sync-storage-persister";
-import { ConfigProvider } from "antd";
+import { App as AntdApp, ConfigProvider } from "antd";
 import ruRU from "antd/locale/ru_RU";
 import dayjs from "dayjs";
 import "dayjs/locale/ru";
@@ -66,7 +66,7 @@ export default function App() {
       >
         <BrowserRouter>
           <AuthProvider>
-            <AppRoutes />
+            <AntdApp><AppRoutes /></AntdApp>
           </AuthProvider>
         </BrowserRouter>
       </PersistQueryClientProvider>

@@ -28,8 +28,6 @@ export default function ActionIcon({
       : tone === "ghost"
         ? { color: palette.gray }
         : undefined),
-    minWidth: 32,
-    minHeight: 32,
     display: "inline-flex",
     alignItems: "center",
     justifyContent: "center",
@@ -38,6 +36,7 @@ export default function ActionIcon({
   return (
     <Tooltip title={tip}>
       <Button
+        className="action-icon"
         shape="circle"
         size="small"
         type={tone === "filled" ? "primary" : "default"}

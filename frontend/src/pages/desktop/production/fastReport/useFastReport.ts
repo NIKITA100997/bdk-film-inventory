@@ -491,7 +491,7 @@ export function useFastReport({ area, orderId, taskId }: { area: string; orderId
           clearEntry(s.value);
           opKeys.done(String(s.value));
         }
-      for (const k of [["production-tasks"], ["production-orders"], ["part-units"], ["plan-board"]]) qc.invalidateQueries({ queryKey: k });
+      for (const k of [["production-tasks"], ["production-orders"], ["part-units"], ["plan-board"], ["production-monitor"]]) qc.invalidateQueries({ queryKey: k });
     },
   });
 

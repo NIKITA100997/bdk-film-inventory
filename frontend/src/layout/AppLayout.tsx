@@ -515,13 +515,13 @@ export default function AppLayout({ pageRoutes }: { pageRoutes: ReactNode }) {
               value={headerQuery}
               onChange={(e) => setHeaderQuery(e.target.value)}
               onPressEnter={submitHeaderSearch}
-              style={{ flex: "1 1 auto", minWidth: 0, height: isTablet ? 36 : 40 }}
+              style={{ flex: "1 1 auto", minWidth: 0, minHeight: isTablet ? 44 : 40 }}
             />
             <Button
               type="primary"
               onClick={submitHeaderSearch}
               disabled={!headerQuery.trim()}
-              style={{ height: isTablet ? 36 : 40, flexShrink: 0 }}
+              style={{ minHeight: isTablet ? 44 : 40, flexShrink: 0 }}
             >
               Найти
             </Button>

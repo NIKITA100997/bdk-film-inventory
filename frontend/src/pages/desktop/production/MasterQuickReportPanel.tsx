@@ -801,9 +801,18 @@ export default function MasterQuickReportPanel({ area }: { area: string }) {
                       {d.disposition === "snyat" && <UiBadge color="purple" style={{ marginLeft: 4 }}>🔁 снять плёнку</UiBadge>}
                       {d.note && <Typography.Text type="secondary"> — {d.note}</Typography.Text>}
                     </span>
-                    <Button size="small" danger onClick={() => removeDefectEntry(defectRow.key, i)}>
-                      Убрать
-                    </Button>
+                    <Popconfirm
+                      title="Убрать запись о браке?"
+                      description="Количество брака по строке уменьшится. Отменить это действие будет нельзя."
+                      okText="Убрать"
+                      cancelText="Оставить"
+                      okButtonProps={{ danger: true }}
+                      onConfirm={() => removeDefectEntry(defectRow.key, i)}
+                    >
+                      <Button size="small" danger>
+                        Убрать
+                      </Button>
+                    </Popconfirm>
                   </div>
                 ))}
               </Space>

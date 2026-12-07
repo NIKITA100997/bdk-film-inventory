@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { Modal, Alert, Button } from "antd";
+import { Modal, Alert, Button, Input } from "antd";
 import { Html5Qrcode } from "html5-qrcode";
+import { cameraAvailabilityError } from "../utils/cameraAvailability";
 import { triggerScanFeedback } from "../utils/feedback";
 
 interface QrScanModalProps {
@@ -16,6 +17,7 @@ export default function QrScanModal({
   onScan,
   title = "Сканирование QR-кода камерой",
 }: QrScanModalProps) {
+  const [manualCode, setManualCode] = useState("");
   const qrRegionId = "html5qr-code-full-region";
   const scannerRef = useRef<Html5Qrcode | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -29,7 +31,9 @@ export default function QrScanModal({
   // планшетах. afterOpenChange вызывается уже после
   // завершения анимации открытия, элемент к этому моменту точно в DOM.
   const startScanner = () => {
-    setErrorMessage(null);
+    const unavailable = cameraAvailabilityError();
+    setErrorMessage(unavailable);
+    if (unavailable) return;
     const el = document.getElementById(qrRegionId);
     if (!el) return;
 
@@ -71,15 +75,30 @@ export default function QrScanModal({
     onClose();
   };
 
+  const submitManual = () => {
+    const code = manualCode.trim();
+    if (!code) return;
+    stopScanner();
+    onScan(code);
+    onClose();
+  };
+
   return (
     <Modal
       open={open}
       onCancel={handleClose}
       afterOpenChange={(visible) => {
         if (visible) startScanner();
-        else stopScanner();
+        else {
+          stopScanner();
+          setManualCode("");
+        }
       }}
       footer={[
+        <Input key="manual" value={manualCode} onChange={(event) => setManualCode(event.target.value)}
+          onPressEnter={submitManual} placeholder="Номер или содержимое QR" aria-label="Номер или содержимое QR"
+          style={{ marginBottom: 8 }} />,
+        <Button key="submit" type="primary" disabled={!manualCode.trim()} onClick={submitManual}>Найти</Button>,
         <Button key="close" onClick={handleClose}>
           Отмена
         </Button>,
@@ -97,7 +116,7 @@ export default function QrScanModal({
           style={{ marginBottom: 16 }}
         />
       )}
-      <div id={qrRegionId} style={{ width: "100%", borderRadius: 8, overflow: "hidden", minHeight: 280 }} />
+      <div id={qrRegionId} style={{ width: "100%", borderRadius: 8, overflow: "hidden", minHeight: errorMessage ? 0 : 280 }} />
     </Modal>
   );
 }

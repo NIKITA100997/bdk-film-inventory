@@ -1,3 +1,4 @@
+import { opHeaders } from "../utils/opKey";
 import { apiClient } from "./client";
 
 // Физическая партия деталей (лот в штуках, зеркалит MaterialUnit) —
@@ -122,7 +123,9 @@ export const writeOffPartFifo = async (payload: {
   stage_id?: number | null;
   note?: string;
   occurred_at?: string | null;
-}): Promise<{ written_off: number; units: number }> => (await apiClient.post("/part-units/write-off", payload)).data;
+}, opKey?: string): Promise<{ written_off: number; units: number }> => (
+  await apiClient.post("/part-units/write-off", payload, opHeaders(opKey))
+).data;
 
 // Раздел про мобильный скан-сценарий по этапам — прямой перевод партии
 // на следующий этап, не через отчёт о производстве (для переходов без
@@ -154,8 +157,8 @@ export const makeFromPartUnit = async (
 
 // «Передать на участок» — партию «На хранении» (например, возвращённую на
 // склад) на участок её этапа. quantityPieces не задано — всю партию.
-export const issuePartUnit = async (id: number, quantityPieces?: number | null): Promise<PartUnit> =>
-  (await apiClient.post<PartUnit>(`/part-units/${id}/issue`, { quantity_pieces: quantityPieces ?? null })).data;
+export const issuePartUnit = async (id: number, quantityPieces?: number | null, opKey?: string): Promise<PartUnit> =>
+  (await apiClient.post<PartUnit>(`/part-units/${id}/issue`, { quantity_pieces: quantityPieces ?? null }, opHeaders(opKey))).data;
 
 export const advancePartUnit = async (id: number, quantityPieces: number, occurredAt?: string | null): Promise<PartUnit> =>
   (await apiClient.post<PartUnit>(`/part-units/${id}/advance`, { quantity_pieces: quantityPieces, occurred_at: occurredAt })).data;

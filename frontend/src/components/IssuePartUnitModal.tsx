@@ -3,6 +3,8 @@ import { Form, InputNumber, Modal, Typography, message } from "antd";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { issuePartUnit, type PartUnit } from "../api/partUnits";
 import { apiErrorMessage } from "../utils/apiError";
+import { useDoubleSubmitGuard } from "../utils/useDoubleSubmitGuard";
+import { useOpKeys } from "../utils/opKey";
 import { pfNo } from "../utils/lotNo";
 
 /** «Передать на участок» — партию «На хранении» (например, возвращённую на
@@ -20,8 +22,9 @@ export default function IssuePartUnitModal({
 }) {
   const qc = useQueryClient();
   const [qty, setQty] = useState<number | null>(unit.quantity_pieces);
+  const keys = useOpKeys();
   const mutation = useMutation({
-    mutationFn: () => issuePartUnit(unit.id, qty === unit.quantity_pieces ? null : qty),
+    mutationFn: () => issuePartUnit(unit.id, qty === unit.quantity_pieces ? null : qty, keys.get(String(qty))),
     onSuccess: (issued) => {
       qc.invalidateQueries({ queryKey: ["part-units"] });
       qc.invalidateQueries({ queryKey: ["part-unit-events"] });
@@ -32,15 +35,20 @@ export default function IssuePartUnitModal({
     },
     onError: (e) => message.error(apiErrorMessage(e, "Не удалось передать на участок")),
   });
+  const { isSubmitting, guardedAction } = useDoubleSubmitGuard(async () => {
+    if (!qty || qty <= 0 || qty > unit.quantity_pieces) return;
+    await mutation.mutateAsync().catch(() => { /* onError displays the failure */ });
+  });
   return (
     <Modal
       open
       title={`Передать на участок — партия ${pfNo(unit.id)}`}
       okText="Передать"
       cancelText="Отмена"
-      okButtonProps={{ disabled: !qty || qty <= 0 || qty > unit.quantity_pieces, loading: mutation.isPending, size }}
+      okButtonProps={{ disabled: !qty || qty <= 0 || qty > unit.quantity_pieces, size }}
       cancelButtonProps={{ size }}
-      onOk={() => mutation.mutate()}
+      confirmLoading={isSubmitting}
+      onOk={() => void guardedAction()}
       onCancel={onClose}
       destroyOnHidden
     >

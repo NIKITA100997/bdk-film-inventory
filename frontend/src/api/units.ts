@@ -1,3 +1,4 @@
+import { opHeaders } from "../utils/opKey";
 import { message } from "antd";
 import { isAxiosError } from "axios";
 import { apiClient } from "./client";
@@ -162,8 +163,8 @@ export async function getUnit(unitId: number): Promise<MaterialUnit> {
   return data;
 }
 
-export async function placeUnit(unitId: number, location_code: string, occurred_at?: string): Promise<MaterialUnit> {
-  const { data } = await apiClient.patch<MaterialUnit>(`/units/${unitId}/place`, { location_code, occurred_at });
+export async function placeUnit(unitId: number, location_code: string, occurred_at?: string, opKey?: string): Promise<MaterialUnit> {
+  const { data } = await apiClient.patch<MaterialUnit>(`/units/${unitId}/place`, { location_code, occurred_at }, opHeaders(opKey));
   return data;
 }
 
@@ -213,8 +214,8 @@ export interface IssueResult {
   elsewhere_warehouse_name?: string | null;
 }
 
-export async function issueUnit(payload: IssueRequest): Promise<IssueResult> {
-  const { data } = await apiClient.post<IssueResult>("/units/issue", payload);
+export async function issueUnit(payload: IssueRequest, opKey?: string): Promise<IssueResult> {
+  const { data } = await apiClient.post<IssueResult>("/units/issue", payload, opHeaders(opKey));
   return data;
 }
 
@@ -233,6 +234,7 @@ export async function issueUnitDirect(
   // расхождение только при наличии права production_tasks.manage.
   overrideMaterial = false,
   overrideStripWidth = false,
+  opKey?: string,
 ): Promise<MaterialUnit> {
   const { data } = await apiClient.post<MaterialUnit>(`/units/${unitId}/issue`, {
     area,
@@ -240,7 +242,7 @@ export async function issueUnitDirect(
     occurred_at: occurredAt,
     override_material: overrideMaterial,
     override_strip_width: overrideStripWidth,
-  });
+  }, opHeaders(opKey));
   return data;
 }
 
@@ -376,8 +378,8 @@ export interface CuttingRecipeResponse {
   donor_remainder: MaterialUnit;
 }
 
-export async function executeCuttingRecipe(payload: CuttingRecipeRequest): Promise<CuttingRecipeResponse> {
-  const { data } = await apiClient.post<CuttingRecipeResponse>("/units/cutting-recipe", payload);
+export async function executeCuttingRecipe(payload: CuttingRecipeRequest, opKey?: string): Promise<CuttingRecipeResponse> {
+  const { data } = await apiClient.post<CuttingRecipeResponse>("/units/cutting-recipe", payload, opHeaders(opKey));
   return data;
 }
 
@@ -448,13 +450,13 @@ export interface ReturnRequest {
 
 // Рулон израсходован участком, с которого остатки не возвращаются:
 // раскрой до нуля — расход, не брак.
-export async function consumeUnit(unitId: number): Promise<MaterialUnit> {
-  const { data } = await apiClient.post<MaterialUnit>(`/units/${unitId}/consume`);
+export async function consumeUnit(unitId: number, opKey?: string): Promise<MaterialUnit> {
+  const { data } = await apiClient.post<MaterialUnit>(`/units/${unitId}/consume`, undefined, opHeaders(opKey));
   return data;
 }
 
-export async function returnUnit(unitId: number, payload: ReturnRequest): Promise<MaterialUnit> {
-  const { data } = await apiClient.post<MaterialUnit>(`/units/${unitId}/return`, payload);
+export async function returnUnit(unitId: number, payload: ReturnRequest, opKey?: string): Promise<MaterialUnit> {
+  const { data } = await apiClient.post<MaterialUnit>(`/units/${unitId}/return`, payload, opHeaders(opKey));
   return data;
 }
 
@@ -534,8 +536,8 @@ export interface SearchParams {
 // Сервер отдаёт не больше стольких единиц (см. SEARCH_LIMIT в api/units.py).
 export const UNIT_SEARCH_LIMIT = 5000;
 
-export async function searchUnits(params: SearchParams): Promise<MaterialUnit[]> {
-  const { data } = await apiClient.get<MaterialUnit[]>("/units/search/available", { params });
+export async function searchUnits(params: SearchParams, signal?: AbortSignal): Promise<MaterialUnit[]> {
+  const { data } = await apiClient.get<MaterialUnit[]>("/units/search/available", { params, signal });
   return data;
 }
 
@@ -745,8 +747,8 @@ export interface BatchIssueToAreaResult {
   unit_ids: number[];
 }
 
-export async function batchIssueToArea(payload: BatchIssueToAreaRequest): Promise<BatchIssueToAreaResult> {
-  const { data } = await apiClient.post<BatchIssueToAreaResult>("/units/batch-issue-to-area", payload);
+export async function batchIssueToArea(payload: BatchIssueToAreaRequest, opKey?: string): Promise<BatchIssueToAreaResult> {
+  const { data } = await apiClient.post<BatchIssueToAreaResult>("/units/batch-issue-to-area", payload, opHeaders(opKey));
   return data;
 }
 

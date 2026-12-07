@@ -1,3 +1,7 @@
+import { Alert } from "antd";
+import { useDoubleSubmitGuard } from "../../../utils/useDoubleSubmitGuard";
+import { useOpKeys } from "../../../utils/opKey";
+import { invalidateStockQueries } from "../../../api/queryKeys";
 import { useState, useMemo } from "react";
 import { useMutation } from "@tanstack/react-query";
 import {
@@ -24,7 +28,7 @@ import { type IssueState } from "./useIssue";
 
 /** «Выдать без задания» — ручной подбор (06.10: из Issue.tsx). */
 export default function ManualPanel({ s }: { s: IssueState }) {
-  const { navigate, qc, setCuttingSession, manualSkuId, setManualSkuId, manualArea, setManualArea, manualForm, manualDonor, setManualDonor, manualElsewhere, manualSkusQuery, areaOptions, confirmIfWrongWarehouse, finishSingleCut, manualSku, manualAvailableQuery, manualDirectMutation, manualFindMutation } = s;
+  const { navigate, qc, setCuttingSession, manualSkuId, setManualSkuId, manualArea, setManualArea, manualForm, manualDonor, setManualDonor, manualElsewhere, manualSkusQuery, areaOptions, confirmIfWrongWarehouse, finishSingleCut, manualSku, manualAvailableQuery, manualDirectMutation, issueManualUnit, manualFindMutation, issueBySize } = s;
   const [selectedUnitIds, setSelectedUnitIds] = useState<number[]>([]);
   const availableUnits = manualAvailableQuery.data ?? [];
 
@@ -33,6 +37,8 @@ export default function ManualPanel({ s }: { s: IssueState }) {
     return availableUnits.filter((u) => set.has(u.id)).reduce((sum, u) => sum + Number(u.length_m || 0), 0);
   }, [availableUnits, selectedUnitIds]);
 
+  const keys = useOpKeys();
+  const scope = JSON.stringify([manualArea, [...selectedUnitIds].sort((a, b) => a - b)]);
   const batchIssueMutation = useMutation({
     mutationFn: async () => {
       if (!manualArea) throw new Error("Выберите участок выдачи");
@@ -41,18 +47,21 @@ export default function ManualPanel({ s }: { s: IssueState }) {
         unit_ids: selectedUnitIds,
         area: manualArea,
         note: "Массовое перемещение пачки в цех",
-      });
+      }, keys.get(scope));
     },
     onSuccess: (res) => {
+      keys.done(scope);
       message.success(`Перемещено ${res.issued_count} шт. (${res.total_meters} м) на участок ${manualArea}`);
       setSelectedUnitIds([]);
-      qc.invalidateQueries({ queryKey: ["issue-manual-available"] });
-      qc.invalidateQueries({ queryKey: ["issue-manual-issued"] });
-      qc.invalidateQueries({ queryKey: ["units"] });
+      void invalidateStockQueries(qc);
       qc.invalidateQueries({ queryKey: ["film-issue-board"] });
       qc.invalidateQueries({ queryKey: ["production-tasks"] });
     },
     onError: (e: any) => message.error(e?.message || "Ошибка массового перемещения"),
+  });
+
+  const { isSubmitting, guardedAction } = useDoubleSubmitGuard(async () => {
+    await batchIssueMutation.mutateAsync().catch(() => { /* onError displays the failure */ });
   });
 
   return (
@@ -84,6 +93,10 @@ export default function ManualPanel({ s }: { s: IssueState }) {
                 />
                 {manualSku && (
                   <>
+                    {manualAvailableQuery.isError && (
+                      <Alert type="error" showIcon title="Не удалось загрузить остатки плёнки"
+                        action={<Button onClick={() => void manualAvailableQuery.refetch()}>Повторить</Button>} />
+                    )}
                     {availableUnits.length > 0 && (
                       <Space size={8} wrap style={{ marginBottom: 8, marginTop: 4 }}>
                         <Button
@@ -126,7 +139,7 @@ export default function ManualPanel({ s }: { s: IssueState }) {
                               loading={manualDirectMutation.isPending}
                               style={{ minHeight: 44 }}
                               onClick={() =>
-                                confirmIfWrongWarehouse(u.warehouse_name, manualArea, () => manualDirectMutation.mutate(u.id))
+                                confirmIfWrongWarehouse(u.warehouse_name, manualArea, () => void issueManualUnit(u.id))
                               }
                             >
                               Выдать целиком
@@ -162,12 +175,12 @@ export default function ManualPanel({ s }: { s: IssueState }) {
                           disabled={!manualArea}
                           okText="Да, переместить"
                           cancelText="Отмена"
-                          onConfirm={() => batchIssueMutation.mutate()}
+                          onConfirm={guardedAction}
                         >
                           <Button
                             type="primary"
                             disabled={!manualArea}
-                            loading={batchIssueMutation.isPending}
+                            loading={isSubmitting}
                             style={{ background: "#389e0d", minHeight: 48, paddingInline: 18 }}
                           >
                             🚀 Переместить пачку на {manualArea ?? "участок"}
@@ -175,7 +188,7 @@ export default function ManualPanel({ s }: { s: IssueState }) {
                         </Popconfirm>
                       </div>
                     )}
-                    <Form form={manualForm} layout="inline" onFinish={(v) => manualFindMutation.mutate(v)}>
+                    <Form form={manualForm} layout="inline" onFinish={(v) => void issueBySize(v)}>
                       <Form.Item name="width_mm" rules={[{ required: true }]}>
                         <InputNumber placeholder="Ширина, мм" min={1} style={{ width: 120 }} />
                       </Form.Item>

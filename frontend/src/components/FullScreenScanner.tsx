@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Html5Qrcode } from "html5-qrcode";
 import { CloseOutlined } from "@ant-design/icons";
+import { cameraAvailabilityError } from "../utils/cameraAvailability";
 import { triggerScanFeedback } from "../utils/feedback";
 
 interface FullScreenScannerProps {
@@ -31,7 +32,9 @@ export default function FullScreenScanner({ open, onClose, onScan, onManualEntry
 
   useEffect(() => {
     if (!open) return;
-    setErrorMessage(null);
+    const unavailable = cameraAvailabilityError();
+    setErrorMessage(unavailable);
+    if (unavailable) return;
     const el = document.getElementById(QR_REGION_ID);
     if (!el) return;
 
@@ -77,8 +80,8 @@ export default function FullScreenScanner({ open, onClose, onScan, onManualEntry
             background: "rgba(255,255,255,0.14)",
             border: "none",
             borderRadius: 8,
-            width: 36,
-            height: 36,
+            width: 44,
+            height: 44,
             color: "#fff",
             fontSize: 16,
             cursor: "pointer",

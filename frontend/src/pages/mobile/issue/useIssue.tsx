@@ -1,3 +1,6 @@
+import { invalidateStockQueries, stockQueryKeys } from "../../../api/queryKeys";
+import { useDoubleSubmitGuard } from "../../../utils/useDoubleSubmitGuard";
+import { useOpKeys } from "../../../utils/opKey";
 import { useEffect, useMemo, useState } from "react";
 import { UiBadge } from "../../../components/UiBadge";
 import {
@@ -54,6 +57,12 @@ export function useIssue() {
   const location = useLocation();
   const navigate = useNavigate();
   const qc = useQueryClient();
+  const keys = useOpKeys();
+  const runOnce = async <T,>(scope: string, action: (key: string) => Promise<T>) => {
+    const result = await action(keys.get(scope));
+    keys.done(scope);
+    return result;
+  };
   const { user } = useAuth();
   const issueParams = new URLSearchParams(location.search);
   const initialManualArea = issueParams.get("area");
@@ -164,7 +173,6 @@ export function useIssue() {
     for (const entry of cuttingBatch) for (const p of entry.pieces) if (p.productionTaskLineId != null) ids.add(p.productionTaskLineId);
     return ids;
   }, [stockDecisions, cuttingBatch]);
-  const [executingAll, setExecutingAll] = useState(false);
 
   // Раздел про кнопки действий прямо в строке — статус + готовые
   // действия по каждой строке (по line.id), собранные из всех
@@ -197,9 +205,7 @@ export function useIssue() {
   // таблице заранее (склад/резка), выполнение — здесь и только по этой
   // кнопке. Успешные решения убираются из стейта сразу; проваленные
   // остаются — можно поправить и попробовать снова.
-  const executeAllDecisions = async () => {
-    if (executingAll) return;
-    setExecutingAll(true);
+  const { isSubmitting: executingAll, guardedAction: executeAllDecisions } = useDoubleSubmitGuard(async () => {
     const failed: { label: string; error: string }[] = [];
     let okCount = 0;
     // Общий штрипс (одна единица на несколько строк) выдаётся один раз —
@@ -217,7 +223,7 @@ export function useIssue() {
 
     const stockResults = await Promise.allSettled(
       uniqueStockDecisions.map(async (d) => {
-        await issueUnitDirect(d.unitId, d.area, d.lineId, toOccurredAtIso(occurredAt));
+        await issueDirect(d.unitId, d.area, d.lineId);
         removeStockDecision(d.lineId);
         okCount++;
       })
@@ -231,7 +237,7 @@ export function useIssue() {
     }
     for (const entry of cuttingBatch) {
       try {
-        await executeCuttingRecipe({
+        await runOnce(JSON.stringify(["cut", entry, occurredAt?.format("YYYY-MM-DD")]), (key) => executeCuttingRecipe({
           donor_unit_id: entry.donorUnitId,
           width_cuts: entry.pieces.map((p) => ({
             width_mm: p.widthMm,
@@ -239,14 +245,14 @@ export function useIssue() {
             actual_length_m: entry.donorLengthM,
           })),
           occurred_at: toOccurredAtIso(occurredAt),
-        });
+        }, key));
         removeFromCuttingBatch(entry.donorUnitId);
         okCount++;
       } catch (e) {
         failed.push({ label: `Донор ${rollNo(entry.donorUnitId)} (${entry.pieces.length} кус.)`, error: issueErrorMessage(e, "не удалось разрезать") });
       }
     }
-    setExecutingAll(false);
+    void invalidateStockQueries(qc);
     qc.invalidateQueries({ queryKey: ["production-tasks", "film-issue"] });
     qc.invalidateQueries({ queryKey: ["issue-available-units"] });
     qc.invalidateQueries({ queryKey: ["batch-cutting-plans"] });
@@ -266,7 +272,7 @@ export function useIssue() {
         ),
       });
     }
-  };
+  });
 
   const [manualSkuId, setManualSkuId] = useState<number | null>(null);
   const [manualArea, setManualArea] = useState<AreaValue | null>(initialManualArea);
@@ -378,7 +384,7 @@ export function useIssue() {
   // тоже — фильтруем на клиенте по отсутствию production_task_line_id
   // (обратное тому, что делает issuedLines).
   const manualIssuedQuery = useQuery({
-    queryKey: ["issue-manual-issued", areaFilter],
+    queryKey: [...stockQueryKeys.manualIssued, areaFilter],
     queryFn: () => searchUnits({ status: "Выдан_участку", area: areaFilter ?? undefined, unassigned_only: true }),
     staleTime: 30_000,
   });
@@ -586,6 +592,7 @@ export function useIssue() {
     setResult(null);
     setLastIssued(null);
     setSubstituteSkuId(undefined);
+    findMutation.reset();
   }, [selected?.line.id, selectedSku?.id]);
 
   // Раздел про замену плёнки на выдаче — сток по SKU, выбранному оператором
@@ -594,27 +601,27 @@ export function useIssue() {
   const substituteSku = skusQuery.data?.find((s) => s.id === substituteSkuId) ?? null;
   const substituteAvailableQuery = useQuery({
     queryKey: ["issue-substitute-available", substituteSkuId],
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       searchUnits({
         material: substituteSku!.material.name,
         color: substituteSku!.color.name,
         thickness: substituteSku!.thickness.value_mm,
         manufacturer: substituteSku!.manufacturer.name,
         status: "На_хранении",
-      }),
+      }, signal),
     enabled: !!substituteSku,
   });
 
   const availableQuery = useQuery({
     queryKey: ["issue-available-units", selectedSku?.id],
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       searchUnits({
         material: selectedSku!.material.name,
         color: selectedSku!.color.name,
         thickness: selectedSku!.thickness.value_mm,
         manufacturer: selectedSku!.manufacturer.name,
         status: "На_хранении",
-      }),
+      }, signal),
     enabled: !!selectedSku,
   });
 
@@ -645,10 +652,10 @@ export function useIssue() {
   useEffect(() => {
     if (!canIssue) return;
     if (!selected || !selectedSku) return;
-    if (availableQuery.isLoading || exactMatch || result || findMutation.isPending) return;
+    if (!availableQuery.isSuccess || exactMatch || result || !findMutation.isIdle) return;
     findMutation.mutate();
     // findMutation.mutate имеет стабильную идентичность между рендерами (react-query) — не в зависимостях намеренно
-  }, [canIssue, selected?.line.id, selectedSku?.id, availableQuery.isLoading, exactMatch, result, findMutation.isPending]);
+  }, [canIssue, selected?.line.id, selectedSku?.id, availableQuery.isSuccess, exactMatch, result, findMutation.isIdle]);
 
   // --- Нехватка остатка под выбранную строку задания (раздел про замену
   // "Заказов покупателей" — нехватка обнаруживается в моменте выдачи, не
@@ -681,6 +688,10 @@ export function useIssue() {
     setShortageModalOpen(true);
   };
 
+  const issueDirect = (unitId: number, area: AreaValue, lineId?: number, override = false) => runOnce(
+    JSON.stringify(["issue", unitId, area, lineId, override, occurredAt?.format("YYYY-MM-DD")]),
+    (key) => issueUnitDirect(unitId, area, lineId, toOccurredAtIso(occurredAt), override, override, key),
+  );
   const directMutation = useMutation({
     mutationFn: ({
       unitId,
@@ -696,7 +707,7 @@ export function useIssue() {
       const targetArea = area ?? selected?.task.area;
       const targetLineId = lineId ?? selected?.line.id;
       if (!targetArea || !targetLineId) throw new Error("Не указан участок или строка задания");
-      return issueUnitDirect(unitId, targetArea, targetLineId, toOccurredAtIso(occurredAt), override, override);
+      return issueDirect(unitId, targetArea, targetLineId, override);
     },
     onSuccess: (unit) => {
       // Раздел про выдачу мимо хаба — участок физически на другом складе
@@ -710,6 +721,7 @@ export function useIssue() {
       }
       setLastIssued({ unit, remainder: null, remainderPlaced: false });
       setResult(null);
+      void invalidateStockQueries(qc);
       qc.invalidateQueries({ queryKey: ["production-tasks", "film-issue"] });
       qc.invalidateQueries({ queryKey: ["issue-available-units"] });
       qc.invalidateQueries({ queryKey: ["issue-substitute-available"] });
@@ -732,6 +744,7 @@ export function useIssue() {
       remainderPlaced: false,
     });
     setResult(null);
+    void invalidateStockQueries(qc);
     qc.invalidateQueries({ queryKey: ["production-tasks", "film-issue"] });
     qc.invalidateQueries({ queryKey: ["issue-available-units"] });
     qc.invalidateQueries({ queryKey: ["batch-cutting-plans"] });
@@ -778,31 +791,32 @@ export function useIssue() {
   }, [prefill, skusQuery.data]);
 
   const manualAvailableQuery = useQuery({
-    queryKey: ["issue-manual-available", manualSkuId],
-    queryFn: () =>
+    queryKey: [...stockQueryKeys.manualAvailable, manualSkuId],
+    queryFn: ({ signal }) =>
       searchUnits({
         material: manualSku!.material.name,
         color: manualSku!.color.name,
         thickness: manualSku!.thickness.value_mm,
         manufacturer: manualSku!.manufacturer.name,
         status: "На_хранении",
-      }),
+      }, signal),
     enabled: !!manualSku,
   });
 
   const manualDirectMutation = useMutation({
-    mutationFn: (unitId: number) => issueUnitDirect(unitId, manualArea!, undefined, toOccurredAtIso(occurredAt)),
+    mutationFn: (unitId: number) => issueDirect(unitId, manualArea!),
     onSuccess: (unit) => {
       setLastIssued({ unit, remainder: null, remainderPlaced: false });
       setManualDonor(null);
-      qc.invalidateQueries({ queryKey: ["issue-manual-available"] });
+      void invalidateStockQueries(qc);
     },
     onError: (e) => message.error(issueErrorMessage(e, "Не удалось выдать")),
   });
 
   const manualFindMutation = useMutation({
-    mutationFn: (v: { width_mm: number; length_m: number }) =>
-      issueUnit({
+    mutationFn: (v: { width_mm: number; length_m: number }) => runOnce(
+      JSON.stringify(["manual", manualSkuId, manualArea, v, occurredAt?.format("YYYY-MM-DD")]),
+      (key) => issueUnit({
         material: manualSku!.material.name,
         color: manualSku!.color.name,
         thickness: manualSku!.thickness.value_mm,
@@ -811,13 +825,14 @@ export function useIssue() {
         length_m: v.length_m,
         area: manualArea!,
         occurred_at: toOccurredAtIso(occurredAt),
-      }),
+      }, key),
+    ),
     onSuccess: (res) => {
       if (res.outcome === "issued" && res.unit) {
         setLastIssued({ unit: res.unit, remainder: null, remainderPlaced: false });
         setManualDonor(null);
         setManualElsewhere(null);
-        qc.invalidateQueries({ queryKey: ["issue-manual-available"] });
+        void invalidateStockQueries(qc);
       } else if (res.outcome === "not_found") {
         setManualDonor(null);
         setManualElsewhere(res.elsewhere_warehouse_name ?? null);
@@ -836,6 +851,17 @@ export function useIssue() {
   // уже физически улажено (выдано/возвращено/списано) вне этого экрана,
   // а отчёты дозаводятся только сейчас, иначе висела бы в "Выдано по
   // заданиям" бессрочно (issued_length_m не уменьшается никогда).
+  const { guardedAction: issueSelectedUnit } = useDoubleSubmitGuard(async (request: Parameters<typeof directMutation.mutate>[0]) => {
+    await directMutation.mutateAsync(request).catch(() => {});
+  });
+  const { guardedAction: issueManualUnit } = useDoubleSubmitGuard(async (unitId: number) => {
+    await manualDirectMutation.mutateAsync(unitId).catch(() => {});
+  });
+
+  const { guardedAction: issueBySize } = useDoubleSubmitGuard(async (request: Parameters<typeof manualFindMutation.mutate>[0]) => {
+    await manualFindMutation.mutateAsync(request).catch(() => {});
+  });
+
   const closeLineMutation = useMutation({
     mutationFn: ({ taskId, lineId, isClosed }: { taskId: number; lineId: number; isClosed: boolean }) =>
       closeTaskLine(taskId, lineId, isClosed),
@@ -1286,7 +1312,6 @@ export function useIssue() {
     removeStockDecision,
     decidedLineIds,
     executingAll,
-    setExecutingAll,
     lineInfoMap,
     setLineInfoMap,
     reportGroupInfos,
@@ -1352,6 +1377,7 @@ export function useIssue() {
     shopFloorRequestMutation,
     openShortageModal,
     directMutation,
+    issueSelectedUnit,
     finishSingleCut,
     remainderSuggestion,
     placeRemainderMutation,
@@ -1359,7 +1385,9 @@ export function useIssue() {
     manualSku,
     manualAvailableQuery,
     manualDirectMutation,
+    issueManualUnit,
     manualFindMutation,
+    issueBySize,
     closeLineMutation,
     issuedNoteForLine,
     lineActuals,

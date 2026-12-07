@@ -243,7 +243,7 @@ export function SheetTable({
         <ResponsiveTable
           exportTitle={title("комплектующие и материалы")}
           exportNote={orderNote ? `Комментарий: ${orderNote}` : undefined}
-          cardBreakpoint="xs"
+          cardBreakpoint="lg"
           size="small"
           rowKey="name"
           pagination={false}
@@ -322,7 +322,7 @@ export function SheetTable({
             tableLayout="fixed"
             exportTitle={title(g.op)}
             exportNote={orderNote ? `Комментарий: ${orderNote}` : undefined}
-            cardBreakpoint="xs"
+            cardBreakpoint="lg"
             size="small"
             rowKey={(r) => r.rowKey}
             pagination={false}

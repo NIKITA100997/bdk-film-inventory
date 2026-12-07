@@ -93,7 +93,7 @@ export default function GroupedTable<T extends object>({
   renderGroupContent?: (g: GroupNode<T>) => ReactNode;
   exportTitle?: string;
   exportNote?: string;
-  cardBreakpoint?: "xs" | "sm" | "md" | "lg";
+  cardBreakpoint?: "sm" | "md" | "lg";
 }) {
   const [active, setActive] = usePersistentState<string[]>(`grp.${storageKey}`, defaultDims);
   const [sort, setSort] = usePersistentState<SortState>(`sort.${storageKey}`, null);

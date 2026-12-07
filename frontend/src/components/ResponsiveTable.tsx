@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Table, Card, Space, Empty, Pagination, Button } from "antd";
+import { Table, Card, Space, Empty, Pagination, Button, Segmented, Skeleton } from "antd";
 import { FileExcelOutlined, PrinterOutlined } from "@ant-design/icons";
 import type { TableProps, TablePaginationConfig } from "antd";
 import { Grid } from "antd";
@@ -53,10 +53,11 @@ export default function ResponsiveTable<T extends object>({
   columns,
   dataSource,
   rowKey,
-  cardBreakpoint = "sm",
+  cardBreakpoint = "md",
   locale,
   loading,
   tableKey,
+  allowViewSelection = false,
   lockedColumns,
   defaultHiddenColumns,
   exportTitle,
@@ -70,9 +71,10 @@ export default function ResponsiveTable<T extends object>({
    * (жирным, без подписи). По умолчанию — первый из «Деталь», «Позиция»,
    * «Название», «Что», «Наименование», «Рулон», «Плёнка», иначе первый столбец. */
   cardTitleColumn?: string;
-  cardBreakpoint?: "xs" | "sm" | "md" | "lg" | "xl";
+  cardBreakpoint?: "sm" | "md" | "lg" | "xl";
   cardCollapsedColumns?: string[];
   tableKey?: string;
+  allowViewSelection?: boolean;
   lockedColumns?: string[];
   defaultHiddenColumns?: string[];
   /** Отчёт (05.10): над таблицей «Excel» и «Печать» — по видимым столбцам,
@@ -110,7 +112,15 @@ export default function ResponsiveTable<T extends object>({
   }, [containerEl]);
 
   const BREAKPOINT_PX = { xs: 0, sm: 576, md: 768, lg: 992, xl: 1200, xxl: 1600 } as const;
-  const wide = containerWidth != null ? containerWidth >= BREAKPOINT_PX[cardBreakpoint] : (screens[cardBreakpoint] ?? true);
+  const [view, setView] = usePersistentState<"auto" | "table" | "cards">(
+    `table.view.${tableKey ?? ""}`, "auto",
+  );
+  const canSelectView = allowViewSelection && !!tableKey && !!columns;
+  const automaticWide = containerWidth != null
+    ? containerWidth >= BREAKPOINT_PX[cardBreakpoint]
+    : (screens[cardBreakpoint] ?? true);
+
+  const wide = !canSelectView || view === "auto" ? automaticWide : view === "table";
 
   // Отделяем pagination и onChange, чтобы централизованно управлять размером страницы
   // и текущей страницей как в обычном Table на широких экранах, так и в карточках.
@@ -261,9 +271,16 @@ export default function ResponsiveTable<T extends object>({
   };
   const fileName = `${(exportTitle ?? "").replace(/[\/:*?"<>|]/g, " ").trim()} ${new Date().toISOString().slice(0, 10)}`;
 
-  const settingsBar = (settings.enabled || exportTitle) && (
+  const settingsBar = (settings.enabled || exportTitle || canSelectView) && (
     <div style={{ display: "flex", justifyContent: "space-between", gap: 8, marginBottom: 8, flexWrap: "wrap" }}>
       <Space wrap size={6}>
+        {canSelectView && (
+          <Segmented aria-label="Вид списка" value={view} onChange={setView} options={[
+            { value: "auto", label: "Авто" },
+            { value: "cards", label: "Карточки" },
+            { value: "table", label: "Таблица" },
+          ]} />
+        )}
         {exportTitle && (
           <>
             <Button
@@ -360,7 +377,9 @@ export default function ResponsiveTable<T extends object>({
     return (
       <div ref={containerRef}>
         {settingsBar}
-        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={(locale as { emptyText?: string })?.emptyText ?? "Нет данных"} />
+        {(typeof loading === "object" ? loading.spinning !== false : loading)
+          ? <Skeleton active paragraph={{ rows: 4 }} />
+          : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={typeof locale?.emptyText === "function" ? locale.emptyText() : locale?.emptyText ?? "Нет данных"} />}
       </div>
     );
   }

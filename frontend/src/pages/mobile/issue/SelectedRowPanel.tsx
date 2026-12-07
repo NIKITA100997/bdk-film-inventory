@@ -23,7 +23,7 @@ import { type IssueState } from "./useIssue";
 
 /** Панель выбранной строки очереди «Выдачи участку» (06.10: из Issue.tsx). */
 export default function SelectedRowPanel({ s }: { s: IssueState }) {
-  const { navigate, canIssue, canOverrideMaterial, selected, substituteSkuId, setSubstituteSkuId, result, lastIssued, setCuttingSession, skusQuery, widthAnalogGroups, areaLabel, confirmIfWrongWarehouse, selectedSku, selectedStripWidth, findMutation, substituteSku, substituteAvailableQuery, availableQuery, exactMatch, neededM2, availableM2, shortfallM2, openShortageModal, directMutation, finishSingleCut, remainderSuggestion, placeRemainderMutation, finishAndReset } = s;
+  const { navigate, canIssue, canOverrideMaterial, selected, substituteSkuId, setSubstituteSkuId, result, lastIssued, setCuttingSession, skusQuery, widthAnalogGroups, areaLabel, confirmIfWrongWarehouse, selectedSku, selectedStripWidth, findMutation, substituteSku, substituteAvailableQuery, availableQuery, exactMatch, neededM2, availableM2, shortfallM2, openShortageModal, directMutation, issueSelectedUnit, finishSingleCut, remainderSuggestion, placeRemainderMutation, finishAndReset } = s;
   // Раздел про разбор задания единой таблицей — прежняя правая панель
   // (точное совпадение/донор-рекомендация/замена материала/карточка
   // "Выдано") без изменений в логике, просто вызывается теперь из
@@ -106,6 +106,14 @@ export default function SelectedRowPanel({ s }: { s: IssueState }) {
             </Typography.Text>
           )}
 
+          {canIssue && (availableQuery.isError || findMutation.isError) && (
+            <Alert type="error" showIcon title="Не удалось подобрать штрипс"
+              action={<Button onClick={() => {
+                if (availableQuery.isError) void availableQuery.refetch();
+                else findMutation.mutate();
+              }}>Повторить</Button>} />
+          )}
+
           {canIssue && (availableQuery.isLoading || findMutation.isPending) && (
             <Typography.Text type="secondary">Подбираем штрипс…</Typography.Text>
           )}
@@ -124,7 +132,7 @@ export default function SelectedRowPanel({ s }: { s: IssueState }) {
                 loading={directMutation.isPending}
                 onClick={() =>
                   confirmIfWrongWarehouse(exactMatch.warehouse_name, selected?.task.area, () =>
-                    directMutation.mutate({ unitId: exactMatch.id }),
+                    void issueSelectedUnit({ unitId: exactMatch.id }),
                   )
                 }
               >
@@ -233,7 +241,7 @@ export default function SelectedRowPanel({ s }: { s: IssueState }) {
                               size="small"
                               type="primary"
                               loading={directMutation.isPending}
-                              onClick={() => confirmIfWrongWarehouse(u.warehouse_name, selected?.task.area, () => directMutation.mutate({ unitId: u.id }))}
+                              onClick={() => confirmIfWrongWarehouse(u.warehouse_name, selected?.task.area, () => void issueSelectedUnit({ unitId: u.id }))}
                             >
                               Выдать целиком
                             </Button>
@@ -313,7 +321,7 @@ export default function SelectedRowPanel({ s }: { s: IssueState }) {
                                         loading={directMutation.isPending}
                                         onClick={() =>
                                           confirmIfWrongWarehouse(u.warehouse_name, selected?.task.area, () =>
-                                            directMutation.mutate({ unitId: u.id, override: true }),
+                                            void issueSelectedUnit({ unitId: u.id, override: true }),
                                           )
                                         }
                                       >

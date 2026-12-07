@@ -7,6 +7,8 @@ import { UnitLink, PartUnitLink } from "../../components/EntityLink";
 import LotActions from "../../components/lotOps/LotActions";
 import LotOperationById from "../../components/lotOps/LotOperationById";
 import { useAuth } from "../../auth/AuthContext";
+import QueryBoundary from "../../components/QueryBoundary";
+import { stockQueryKeys } from "../../api/queryKeys";
 import ResponsiveTable from "../../components/ResponsiveTable";
 import { usePersistentState } from "../../hooks/usePersistentState";
 import { exportToExcel } from "../../utils/excel";
@@ -35,7 +37,7 @@ export function LotsTab() {
   const [q, setQ] = useState("");
   const [withWrittenOff, setWithWrittenOff] = useState(false);
   const lotsQuery = useQuery({
-    queryKey: ["unified-lots", withWrittenOff],
+    queryKey: [...stockQueryKeys.lots, withWrittenOff],
     queryFn: () => listLots({ include_written_off: withWrittenOff }),
   });
   const areasQuery = useQuery({ queryKey: ["areas"], queryFn: listAreas });
@@ -59,6 +61,8 @@ export function LotsTab() {
     for (const r of rows) t[r.unit] = (t[r.unit] ?? 0) + r.qty;
     return t;
   }, [rows]);
+
+  if (!lotsQuery.data) return <QueryBoundary query={lotsQuery} title="Не удалось загрузить складские партии">{null}</QueryBoundary>;
 
   const exportRows = () =>
     exportRecords(
@@ -118,6 +122,8 @@ export function LotsTab() {
       </Card>
       <ResponsiveTable<Lot>
         tableKey="unified-lots"
+        allowViewSelection
+        cardBreakpoint="xl"
         lockedColumns={["Позиция"]}
         size="small"
         rowKey={(r) => `${r.kind}-${r.lot_id}`}
