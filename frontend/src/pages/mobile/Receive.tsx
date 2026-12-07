@@ -1,5 +1,6 @@
 import { useState } from "react";
 import NextStep from "../../components/NextStep";
+import QueryErrorNotice from "../../components/QueryErrorNotice";
 import { Alert, Button, Card, Form, Input, InputNumber, Modal, Segmented, Select, Space, Steps, Switch, Tag, Typography, List, Row, Col, message } from "antd";
 import dayjs, { type Dayjs } from "dayjs";
 import { useNavigate, useSearchParams } from "react-router-dom";
@@ -143,6 +144,7 @@ export default function Receive() {
 
   return (
     <Card>
+      <QueryErrorNotice query={warehousesQuery} title="Не удалось загрузить склады" />
       <Space align="center" style={{ marginBottom: 8 }} wrap>
         <Typography.Title level={4} style={{ margin: 0 }}>
           Приёмка плёнки
@@ -397,13 +399,14 @@ function ReceiptsHistoryModal({ open, onClose }: { open: boolean; onClose: () =>
   const [detail, setDetail] = useState<ReceiptSession | null>(null);
   const receiptsQuery = useQuery({
     queryKey: ["receipts", search],
-    queryFn: () => listReceipts({ search: search.trim() || undefined, limit: 50 }),
+    queryFn: ({ signal }) => listReceipts({ search: search.trim() || undefined, limit: 50 }, signal),
     enabled: open,
   });
 
   return (
     <>
       <Modal title="История приёмок" open={open} onCancel={onClose} footer={null} width={820} destroyOnHidden>
+        <QueryErrorNotice query={receiptsQuery} title="Не удалось загрузить историю приёмок" />
         <Typography.Paragraph type="secondary" style={{ marginTop: -8 }}>
           Одна строка — одна приёмка (УПД + паллета). Кликните строку, чтобы свериться, что было реально введено.
         </Typography.Paragraph>

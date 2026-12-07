@@ -151,8 +151,8 @@ export async function listReceipts(params?: {
   date_to?: string;
   limit?: number;
   offset?: number;
-}): Promise<ReceiptSession[]> {
-  const { data } = await apiClient.get<ReceiptSession[]>("/units/receipts", { params });
+}, signal?: AbortSignal): Promise<ReceiptSession[]> {
+  const { data } = await apiClient.get<ReceiptSession[]>("/units/receipts", { params, signal });
   return data;
 }
 

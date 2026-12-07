@@ -5,6 +5,7 @@ import Statistic from "../../components/Statistic";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { receiveUnits, printLabel, printLabelsBatch, skuLabel, type MaterialUnit, type ReceiveRequest } from "../../api/units";
 import { listRacks, getRackOccupancy } from "../../api/storage";
+import QueryErrorNotice from "../../components/QueryErrorNotice";
 import DictAutoComplete from "../../components/DictAutoComplete";
 import ExistingSkuPicker from "../../components/ExistingSkuPicker";
 import { toOccurredAtIso } from "../../utils/occurredAt";
@@ -46,13 +47,13 @@ export default function InitialStock({ embedded = false }: { embedded?: boolean 
   const [occurredAt, setOccurredAt] = useState<Dayjs | null>(null);
   const [lineForm] = Form.useForm<LineValues>();
 
-  const racksQuery = useQuery({ queryKey: ["racks"], queryFn: () => listRacks() });
+  const racksQuery = useQuery({ queryKey: ["racks"], queryFn: ({ signal }) => listRacks(undefined, signal) });
   const activeRacks = (racksQuery.data ?? []).filter((r) => r.is_active);
   const selectedRack = activeRacks.find((r) => r.id === rackId) ?? null;
 
   const occupancyQuery = useQuery({
     queryKey: ["rack-occupancy", rackId],
-    queryFn: () => getRackOccupancy(rackId!),
+    queryFn: ({ signal }) => getRackOccupancy(rackId!, signal),
     enabled: rackId != null,
   });
   const availableShelves = (occupancyQuery.data ?? []).filter((c) => c.units.length < c.capacity);
@@ -108,6 +109,7 @@ export default function InitialStock({ embedded = false }: { embedded?: boolean 
   const Wrap = embedded ? "div" : Card;
   return (
     <Wrap>
+      <QueryErrorNotice query={[racksQuery, occupancyQuery]} title="Не удалось загрузить стеллажи" />
       {!embedded && <Typography.Title level={4}>Начальные остатки</Typography.Title>}
 
       {/* Шапка: выбор стеллажа и даты — остаётся стабильно на месте и не скачет */}

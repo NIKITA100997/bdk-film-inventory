@@ -49,8 +49,8 @@ export interface UnlinkedLineGroup {
 
 export const listItemKinds = async (): Promise<ItemKind[]> => (await apiClient.get<ItemKind[]>("/item-kinds")).data;
 
-export const listItems = async (params: { kind?: string; q?: string; include_inactive?: boolean }): Promise<Item[]> =>
-  (await apiClient.get<Item[]>("/items", { params })).data;
+export const listItems = async (params: { kind?: string; q?: string; include_inactive?: boolean }, signal?: AbortSignal): Promise<Item[]> =>
+  (await apiClient.get<Item[]>("/items", { params, signal })).data;
 
 /** Группа номенклатуры — папка, как в 1С (вложенная, внутри вида). */
 export interface ItemGroup {

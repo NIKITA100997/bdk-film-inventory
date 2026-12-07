@@ -176,9 +176,10 @@ export async function receiveItemPurchaseRequest(
   return data;
 }
 
-export async function listPurchaseRequests(statusFilter?: string): Promise<PurchaseRequest[]> {
+export async function listPurchaseRequests(statusFilter?: string, signal?: AbortSignal): Promise<PurchaseRequest[]> {
   const { data } = await apiClient.get<PurchaseRequest[]>("/purchase-requests", {
     params: statusFilter ? { status_filter: statusFilter } : undefined,
+    signal,
   });
   return data;
 }

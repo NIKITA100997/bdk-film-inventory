@@ -37,6 +37,7 @@ import { apiErrorMessage } from "../../utils/apiError";
 import { getStockByItem, type ItemStock } from "../../api/unifiedStock";
 import { hasPerm } from "../../auth/permissions";
 import { DecorThumbnail } from "../../components/DecorThumbnail";
+import QueryErrorNotice from "../../components/QueryErrorNotice";
 
 const KIND_COLOR: Record<string, string> = { plenka: "blue", pf: "orange", izdelie: "green", material: "cyan" };
 
@@ -114,7 +115,7 @@ function ItemsTab() {
   const groups = useMemo(() => groupsQuery.data ?? [], [groupsQuery.data]);
   const itemsQuery = useQuery({
     queryKey: ["items", includeInactive],
-    queryFn: () => listItems({ include_inactive: includeInactive }),
+    queryFn: ({ signal }) => listItems({ include_inactive: includeInactive }, signal),
   });
   const stockQuery = useQuery({ queryKey: ["unified-stock", "by-item"], queryFn: getStockByItem });
   const stockOf = useMemo(() => new Map((stockQuery.data ?? []).map((s) => [s.item_id, s])), [stockQuery.data]);
@@ -320,6 +321,7 @@ function ItemsTab() {
 
   return (
     <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
+      <QueryErrorNotice query={[itemsQuery, stockQuery]} title="Не удалось загрузить номенклатуру" />
       <Card>
         <Typography.Paragraph type="secondary">
           Все позиции в одном списке: плёнка, п/ф, изделия. Вид задаёт, в чём позиция учитывается. Клик по строке —

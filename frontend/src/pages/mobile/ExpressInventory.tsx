@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { UiBadge } from "../../components/UiBadge";
+import QueryErrorNotice from "../../components/QueryErrorNotice";
 import {
   Alert,
   Badge,
@@ -90,7 +91,7 @@ export default function ExpressInventory() {
   // Если сессия выбрана, загружаем её детали
   const detailQuery = useQuery({
     queryKey: ["part-count", activeSessionId],
-    queryFn: () => getPartCount(activeSessionId!),
+    queryFn: ({ signal }) => getPartCount(activeSessionId!, signal),
     enabled: !!activeSessionId,
   });
 
@@ -98,6 +99,7 @@ export default function ExpressInventory() {
 
   return (
     <div style={{ maxWidth: 1200, margin: "0 auto", padding: "12px 16px 80px" }}>
+      <QueryErrorNotice query={[sessionsQuery, detailQuery]} title="Не удалось загрузить инвентаризацию" />
       {/* Шапка экрана экспресс-ревизии */}
       <Card
         style={{ marginBottom: 16, borderRadius: 12, boxShadow: "0 2px 8px rgba(0,0,0,0.06)" }}

@@ -73,8 +73,8 @@ export interface MacroZoneRuleCreate {
   manufacturer?: string;
 }
 
-export const listRacks = async (warehouseId?: number): Promise<Rack[]> =>
-  (await apiClient.get<Rack[]>("/racks", { params: warehouseId ? { warehouse_id: warehouseId } : undefined })).data;
+export const listRacks = async (warehouseId?: number, signal?: AbortSignal): Promise<Rack[]> =>
+  (await apiClient.get<Rack[]>("/racks", { params: warehouseId ? { warehouse_id: warehouseId } : undefined, signal })).data;
 
 export const createRack = async (payload: {
   code: string;
@@ -104,8 +104,8 @@ export interface RackOccupancyCell {
   capacity: number;
 }
 
-export const getRackOccupancy = async (rackId: number): Promise<RackOccupancyCell[]> =>
-  (await apiClient.get<RackOccupancyCell[]>(`/racks/${rackId}/occupancy`)).data;
+export const getRackOccupancy = async (rackId: number, signal?: AbortSignal): Promise<RackOccupancyCell[]> =>
+  (await apiClient.get<RackOccupancyCell[]>(`/racks/${rackId}/occupancy`, { signal })).data;
 
 export const suggestLocation = async (params: {
   material_sku_id: number;

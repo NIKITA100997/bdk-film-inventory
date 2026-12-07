@@ -71,23 +71,25 @@ export const getStockSummary = async (
   warehouseId?: number,
   manufacturer?: string,
   showArchived?: boolean,
+  signal?: AbortSignal,
 ): Promise<StockSummaryLine[]> =>
   (
     await apiClient.get<StockSummaryLine[]>("/reports/stock-summary", {
       params: { warehouse_id: warehouseId, manufacturer, show_archived: showArchived },
+      signal,
     })
   ).data;
 
-export const getStockByWidth = async (warehouseId?: number, manufacturer?: string): Promise<StockByWidthLine[]> =>
+export const getStockByWidth = async (warehouseId?: number, manufacturer?: string, signal?: AbortSignal): Promise<StockByWidthLine[]> =>
   (
-    await apiClient.get<StockByWidthLine[]>("/reports/stock-by-width", {
+    await apiClient.get<StockByWidthLine[]>("/reports/stock-by-width", { signal,
       params: { warehouse_id: warehouseId, manufacturer },
     })
   ).data;
 
-export const getRollsVsStrips = async (warehouseId?: number, manufacturer?: string): Promise<RollsVsStripsLine[]> =>
+export const getRollsVsStrips = async (warehouseId?: number, manufacturer?: string, signal?: AbortSignal): Promise<RollsVsStripsLine[]> =>
   (
-    await apiClient.get<RollsVsStripsLine[]>("/reports/rolls-vs-strips", {
+    await apiClient.get<RollsVsStripsLine[]>("/reports/rolls-vs-strips", { signal,
       params: { warehouse_id: warehouseId, manufacturer },
     })
   ).data;
@@ -104,16 +106,16 @@ export const getMovement = async (
     })
   ).data;
 
-export const getDonorAccuracy = async (dateFrom: string, dateTo: string): Promise<DonorAccuracy> =>
+export const getDonorAccuracy = async (dateFrom: string, dateTo: string, signal?: AbortSignal): Promise<DonorAccuracy> =>
   (
-    await apiClient.get<DonorAccuracy>("/reports/donor-accuracy", {
+    await apiClient.get<DonorAccuracy>("/reports/donor-accuracy", { signal,
       params: { date_from: dateFrom, date_to: dateTo },
     })
   ).data;
 
-export const getStaleUnits = async (thresholdDays?: number): Promise<StaleUnitLine[]> =>
+export const getStaleUnits = async (thresholdDays?: number, signal?: AbortSignal): Promise<StaleUnitLine[]> =>
   (
-    await apiClient.get<StaleUnitLine[]>("/reports/stale-units", {
+    await apiClient.get<StaleUnitLine[]>("/reports/stale-units", { signal,
       params: thresholdDays ? { threshold_days: thresholdDays } : undefined,
     })
   ).data;
@@ -135,9 +137,9 @@ export interface CuttingDiscrepancyLine {
   user_id: number;
 }
 
-export const getCuttingDiscrepancies = async (dateFrom: string, dateTo: string): Promise<CuttingDiscrepancyLine[]> =>
+export const getCuttingDiscrepancies = async (dateFrom: string, dateTo: string, signal?: AbortSignal): Promise<CuttingDiscrepancyLine[]> =>
   (
-    await apiClient.get<CuttingDiscrepancyLine[]>("/reports/cutting-discrepancies", {
+    await apiClient.get<CuttingDiscrepancyLine[]>("/reports/cutting-discrepancies", { signal,
       params: { date_from: dateFrom, date_to: dateTo },
     })
   ).data;

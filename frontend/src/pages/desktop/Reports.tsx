@@ -22,6 +22,7 @@ import { listAreas } from "../../api/areas";
 import { useWarehouseFilter } from "../../hooks/useWarehouseFilter";
 import { UnitLink, PartUnitLink } from "../../components/EntityLink";
 import { fmtDate, fmtDateTime } from "../../utils/dates";
+import QueryErrorNotice from "../../components/QueryErrorNotice";
 import Economics from "./Economics";
 import StripManagementReport from "./StripManagementReport";
 
@@ -30,7 +31,7 @@ function StockSummaryTab() {
   const [manufacturer, setManufacturer] = useState<string>();
   const query = useQuery({
     queryKey: ["report-stock-summary", warehouseId, manufacturer],
-    queryFn: () => getStockSummary(warehouseId, manufacturer),
+    queryFn: ({ signal }) => getStockSummary(warehouseId, manufacturer, undefined, signal),
   });
   const [material, setMaterial] = useState<string>();
   const [color, setColor] = useState<string>();
@@ -50,6 +51,7 @@ function StockSummaryTab() {
 
   return (
     <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
+      <QueryErrorNotice query={query} title="Не удалось загрузить отчёт" />
       <Space wrap>
         <DictAutoComplete kind="materials" placeholder="Материал" value={material} onChange={(v) => setMaterial(v || undefined)} allowCreate={false} />
         <DictAutoComplete kind="colors" placeholder="Цвет" value={color} onChange={(v) => setColor(v || undefined)} allowCreate={false} />
@@ -74,7 +76,7 @@ function StockByWidthTab() {
   const [manufacturer, setManufacturer] = useState<string>();
   const query = useQuery({
     queryKey: ["report-stock-by-width", warehouseId, manufacturer],
-    queryFn: () => getStockByWidth(warehouseId, manufacturer),
+    queryFn: ({ signal }) => getStockByWidth(warehouseId, manufacturer, signal),
   });
   const [material, setMaterial] = useState<string>();
   const [color, setColor] = useState<string>();
@@ -98,6 +100,7 @@ function StockByWidthTab() {
 
   return (
     <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
+      <QueryErrorNotice query={query} title="Не удалось загрузить отчёт" />
       <Space wrap>
         <DictAutoComplete kind="materials" placeholder="Материал" value={material} onChange={(v) => setMaterial(v || undefined)} allowCreate={false} />
         <DictAutoComplete kind="colors" placeholder="Цвет" value={color} onChange={(v) => setColor(v || undefined)} allowCreate={false} />
@@ -122,7 +125,7 @@ function RollsVsStripsTab() {
   const [manufacturer, setManufacturer] = useState<string>();
   const query = useQuery({
     queryKey: ["report-rolls-vs-strips", warehouseId, manufacturer],
-    queryFn: () => getRollsVsStrips(warehouseId, manufacturer),
+    queryFn: ({ signal }) => getRollsVsStrips(warehouseId, manufacturer, signal),
   });
   const [material, setMaterial] = useState<string>();
   const [color, setColor] = useState<string>();
@@ -147,6 +150,7 @@ function RollsVsStripsTab() {
 
   return (
     <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
+      <QueryErrorNotice query={query} title="Не удалось загрузить отчёт" />
       <Space wrap>
         <DictAutoComplete kind="materials" placeholder="Материал" value={material} onChange={(v) => setMaterial(v || undefined)} allowCreate={false} />
         <DictAutoComplete kind="colors" placeholder="Цвет" value={color} onChange={(v) => setColor(v || undefined)} allowCreate={false} />
@@ -170,11 +174,12 @@ function DonorAccuracyTab() {
   const [range, setRange] = useState<[Dayjs, Dayjs]>([dayjs().subtract(29, "day"), dayjs()]);
   const query = useQuery({
     queryKey: ["report-donor-accuracy", range[0].format("YYYY-MM-DD"), range[1].format("YYYY-MM-DD")],
-    queryFn: () => getDonorAccuracy(range[0].format("YYYY-MM-DD"), range[1].format("YYYY-MM-DD")),
+    queryFn: ({ signal }) => getDonorAccuracy(range[0].format("YYYY-MM-DD"), range[1].format("YYYY-MM-DD"), signal),
   });
 
   return (
     <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
+      <QueryErrorNotice query={query} title="Не удалось загрузить отчёт" />
       <DatePicker.RangePicker
         format="DD.MM.YYYY"
         value={range}
@@ -198,7 +203,7 @@ function DonorAccuracyTab() {
 }
 
 function StaleUnitsTab() {
-  const query = useQuery({ queryKey: ["report-stale-units"], queryFn: () => getStaleUnits() });
+  const query = useQuery({ queryKey: ["report-stale-units"], queryFn: ({ signal }) => getStaleUnits(undefined, signal) });
   const rows = query.data ?? [];
   const columns: ReportColumn<(typeof rows)[number]>[] = [
     { key: "unit_id", header: "№", render: (r) => <UnitLink id={r.unit_id} />, printValue: (r) => r.unit_id },
@@ -218,6 +223,7 @@ function StaleUnitsTab() {
 
   return (
     <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
+      <QueryErrorNotice query={query} title="Не удалось загрузить отчёт" />
       <span style={{ color: "rgba(0,0,0,0.45)" }}>
         Единицы На_хранении без единого события дольше порога из настроек (Настройки → «давно не двигалась») —
         сигнал провести внеплановую ревизию адреса, а не ошибка.
@@ -238,7 +244,7 @@ function CuttingDiscrepancyTab() {
   const [range, setRange] = useState<[Dayjs, Dayjs]>([dayjs().subtract(6, "day"), dayjs()]);
   const query = useQuery({
     queryKey: ["report-cutting-discrepancies", range[0].format("YYYY-MM-DD"), range[1].format("YYYY-MM-DD")],
-    queryFn: () => getCuttingDiscrepancies(range[0].format("YYYY-MM-DD"), range[1].format("YYYY-MM-DD")),
+    queryFn: ({ signal }) => getCuttingDiscrepancies(range[0].format("YYYY-MM-DD"), range[1].format("YYYY-MM-DD"), signal),
   });
   const areasQuery = useQuery({ queryKey: ["areas"], queryFn: listAreas });
   const areaLabel = (code: string | null) => (code ? areasQuery.data?.find((a) => a.code === code)?.name ?? code : "—");
@@ -278,6 +284,7 @@ function CuttingDiscrepancyTab() {
 
   return (
     <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
+      <QueryErrorNotice query={query} title="Не удалось загрузить отчёт" />
       <span style={{ color: "rgba(0,0,0,0.45)" }}>
         Резка по плану на несколько ширин за проход (Выдача участку → «Взять в работу») — где контрольная длина,
         введённая по факту резки, заметно отличается от расчётной (донор той же длины, что и до резки).
@@ -333,6 +340,7 @@ export function UnitReconciliationTab() {
 
   return (
     <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
+      <QueryErrorNotice query={query} title="Не удалось загрузить отчёт" />
       <span style={{ color: "rgba(0,0,0,0.45)" }}>
         Сверка по всем рулонам/штрипсам, привязанным к заданию: выданное должно сходиться с расходом по отчётам,
         списанием и фактическим остатком. Показаны только расхождения больше допуска (5%, не меньше 0.1 м).
@@ -379,6 +387,7 @@ export function PartUnitReconciliationTab() {
 
   return (
     <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
+      <QueryErrorNotice query={query} title="Не удалось загрузить отчёт" />
       <span style={{ color: "rgba(0,0,0,0.45)" }}>
         Партии п/ф, по которым отчитано (по FIFO) больше готовых деталей, чем в них когда-либо было —
         признак задвоенного расхода.
@@ -416,6 +425,7 @@ export function ReorderTab() {
 
   return (
     <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
+      <QueryErrorNotice query={query} title="Не удалось загрузить отчёт" />
       <span style={{ color: "rgba(0,0,0,0.45)" }}>
         Позиции, по которым расход обгоняет остаток и открытые заявки поставщику — тот же сигнал, что карточка «Пора
         заказывать» на «Обзоре».

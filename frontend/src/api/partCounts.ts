@@ -95,7 +95,7 @@ export const startPartCount = async (payload: {
   note?: string | null;
 }): Promise<PartCountDetail> => (await apiClient.post<PartCountDetail>("/part-counts", payload)).data;
 
-export const getPartCount = async (id: number): Promise<PartCountDetail> => (await apiClient.get<PartCountDetail>(`/part-counts/${id}`)).data;
+export const getPartCount = async (id: number, signal?: AbortSignal): Promise<PartCountDetail> => (await apiClient.get<PartCountDetail>(`/part-counts/${id}`, { signal })).data;
 
 export const setPartCountLine = async (id: number, lineId: number, counted: number | null): Promise<PartCountDetail> =>
   (await apiClient.put<PartCountDetail>(`/part-counts/${id}/lines/${lineId}`, { counted_qty: counted })).data;

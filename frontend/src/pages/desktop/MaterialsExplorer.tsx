@@ -46,6 +46,7 @@ import {
 } from "../../api/units";
 import { listWriteOffReasons } from "../../api/writeOffReasons";
 import { rub } from "../../utils/format";
+import QueryErrorNotice from "../../components/QueryErrorNotice";
 import { getStockSummary, getRollsVsStrips, type StockSummaryLine, type RollsVsStripsLine } from "../../api/reports";
 import { getRollWidths, getStockOverview, type RollWidths, type StockOverviewLine } from "../../api/purchasing";
 import FilmCartDrawer from "../../components/FilmCartDrawer";
@@ -240,7 +241,7 @@ export default function MaterialsExplorer({ mode }: { mode?: "positions" | "unit
   // "Производитель" теперь просто сужает исходные единицы на бэкенде.
   const positionsQuery = useQuery({
     queryKey: ["materials-explorer", "positions", showArchived, warehouseId, filters.manufacturer],
-    queryFn: () => getStockSummary(warehouseId, filters.manufacturer, showArchived),
+    queryFn: ({ signal }) => getStockSummary(warehouseId, filters.manufacturer, showArchived, signal),
     enabled: viewMode === "positions",
   });
   // Раздел про объединение с "Остатками и резервом" — тот же эндпоинт,
@@ -263,7 +264,7 @@ export default function MaterialsExplorer({ mode }: { mode?: "positions" | "unit
   // смотрят остаток) её не было вовсе.
   const rollsVsStripsQuery = useQuery({
     queryKey: ["materials-explorer", "rolls-vs-strips", warehouseId, filters.manufacturer],
-    queryFn: () => getRollsVsStrips(warehouseId, filters.manufacturer),
+    queryFn: ({ signal }) => getRollsVsStrips(warehouseId, filters.manufacturer, signal),
     enabled: viewMode === "positions",
   });
   const rollsVsStripsByGroup = useMemo(() => {
@@ -275,13 +276,13 @@ export default function MaterialsExplorer({ mode }: { mode?: "positions" | "unit
     queryKey: ["materials-explorer", "units", filters, warehouseId, unitKind, illiquidFilter],
     // Рулон/штрипс — отбор на сервере: иначе он работал бы только по
     // пришедшей части списка.
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       searchUnits({
         ...filters,
         warehouse_id: warehouseId,
         is_strip: unitKind === "all" ? undefined : unitKind === "strip",
         illiquid: illiquidFilter === "all" ? undefined : illiquidFilter === "only",
-      }),
+      }, signal),
     enabled: viewMode === "units",
   });
   const classesQuery = useQuery({ queryKey: ["abc-classes", "all"], queryFn: () => listAbcClasses() });
@@ -652,6 +653,7 @@ export default function MaterialsExplorer({ mode }: { mode?: "positions" | "unit
 
   return (
     <Space orientation="vertical" size="large" style={{ width: "100%" }}>
+      <QueryErrorNotice query={[unitsQuery, positionsQuery, rollsVsStripsQuery]} title="Не удалось загрузить остатки" />
       <Card
         title="Материалы"
         extra={
