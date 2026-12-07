@@ -375,7 +375,10 @@ class BatchCuttingPlanItem(BaseModel):
     manufacturer: str | None = None
     needed_widths_mm: list[float]
     needed_lengths_m: list[float]
-    area: ProductionArea | None = None
+    # Участок группы — код участка строкой (см. CuttingPlanRequest.area и
+    # AreaValue во фронтенде); тип ProductionArea здесь не определён и не
+    # импортирован, из-за чего модель не достраивалась и эндпоинт отдавал 500.
+    area: str | None = None
     illiquid: bool = False
 
 
