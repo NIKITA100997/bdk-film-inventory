@@ -621,7 +621,8 @@ def check_foreign_reserve(db: Session, *, part_id: int, quantity: float, task_id
 
 
 def compute_pf_demand(
-    db: Session, task_ids: list[int] | None = None, site: str | None = None
+    db: Session, task_ids: list[int] | None = None, site: str | None = None,
+    through_area: str | None = None,
 ) -> list[PfDemandRow]:
     """Детали с этапами, у которых задан минимальный остаток, есть
     потребность по заданиям цеха или заказам на производство, или что-то в
@@ -634,11 +635,18 @@ def compute_pf_demand(
     под эти задания плюс запущенное без привязки к заданию; в список
     попадают только детали этих заданий.
 
-    site — площадка ('Северный' | 'Фабрика'): фильтрует потребность по площадке."""
+    site — площадка ('Северный' | 'Фабрика'): фильтрует потребность по площадке.
+
+    through_area — код участка: в список попадают только детали, чей
+    маршрут проходит через этот участок (этап с этим участком). Задания
+    при этом не режутся: у детали остаются все источники потребности.
+    Пусто — без ограничения по маршруту."""
     st = _state(db)
     selected = set(task_ids or [])
     rows = []
     for p in st.parts:
+        if through_area and not any(stage.area == through_area for stage in p.stages):
+            continue
         sources = st.demand.get(p.id, [])
         if site:
             sources = [s for s in sources if s.site_name == site]

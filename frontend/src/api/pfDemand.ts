@@ -66,18 +66,23 @@ export const suggestLaminationArea = (r: PfDemandRow, qty: number | null | undef
   !r.lamination_area ? undefined : r.factory_area && r.factory_min_pieces && (qty ?? 0) >= r.factory_min_pieces ? r.factory_area : r.lamination_area;
 
 // indexes: null — task_ids=1&task_ids=2, как ждёт FastAPI, а не task_ids[]=1.
-export const listPfDemand = async (options: { site?: string; task_ids?: number[] } | number[] = []): Promise<PfDemandRow[]> => {
+export const listPfDemand = async (
+  options: { site?: string; task_ids?: number[]; through_area?: string } | number[] = [],
+): Promise<PfDemandRow[]> => {
   let taskIds: number[] = [];
   let site: string | undefined;
+  let throughArea: string | undefined;
   if (Array.isArray(options)) {
     taskIds = options;
   } else if (options) {
     taskIds = options.task_ids || [];
     site = options.site;
+    throughArea = options.through_area;
   }
   const params: Record<string, any> = {};
   if (taskIds.length) params.task_ids = taskIds;
   if (site) params.site = site;
+  if (throughArea) params.through_area = throughArea;
   return (
     await apiClient.get<PfDemandRow[]>("/pf-demand", {
       params: Object.keys(params).length ? params : undefined,

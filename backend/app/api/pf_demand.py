@@ -157,10 +157,17 @@ class PfProduceOut(BaseModel):
 def list_pf_demand(
     task_ids: list[int] | None = Query(default=None),
     site: str | None = Query(default=None, description="Площадка: 'Северный' | 'Фабрика'"),
+    through_area: str | None = Query(
+        default=None, description="Код участка: только детали, чей маршрут проходит через него"
+    ),
     db: Session = Depends(get_db),
     user: User = Depends(view),
 ) -> list[PfDemandOut]:
-    return _outs(compute_pf_demand(db, task_ids, site=site), db, include_lamination=True)
+    return _outs(
+        compute_pf_demand(db, task_ids, site=site, through_area=through_area),
+        db,
+        include_lamination=True,
+    )
 
 
 def _outs(

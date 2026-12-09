@@ -45,6 +45,8 @@ import { normsLabel } from "../../../utils/normatives";
 import { hasPerm } from "../../../auth/permissions";
 
 const fmt = (n: number) => Math.round(n * 100) / 100;
+/** Раздел показывает п/ф, которые проходят через окутку царговых (09.12). */
+const OKUTKA_AREA = "okutka_tsargovykh";
 type Horizon = "all" | "overdue" | "today" | "week";
 type FilterStatus = "all" | "ready_transfer" | "area_need" | "shortage" | "in_work";
 
@@ -126,7 +128,14 @@ export default function PfDemand() {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const screens = Grid.useBreakpoint();
-  const tabletLayout = !screens.xl;
+  // Сенсорные устройства (планшет, телефон) — всегда карточки, даже в
+  // альбомной ориентации: при ширине от 1200 px включались таблицы, и на
+  // планшете страница зависала или вкладка закрывалась (09.12).
+  const coarsePointer =
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(pointer: coarse)").matches;
+  const tabletLayout = !screens.xl || coarsePointer;
   const { user } = useAuth();
   const canManage = hasPerm(user, "production_tasks.manage");
   const canOperate =
@@ -148,6 +157,10 @@ export default function PfDemand() {
   const [selected, setSelected] = useState<number[]>([]);
   const [editTarget, setEditTarget] = useState<PfDemandRow | null>(null);
   const [taskFilter, setTaskFilter] = useState<number[]>([]);
+  // Пока показываем только п/ф, проходящие через окутку царговых:
+  // задания по доборному погонажу на Фабрике сюда не попадают.
+  const [onlyOkutka, setOnlyOkutka] = useState(true);
+  const throughArea = onlyOkutka ? OKUTKA_AREA : undefined;
 
   // Модальные окна действий
   const [transferTarget, setTransferTarget] = useState<TransferTarget | null>(null);
@@ -157,12 +170,12 @@ export default function PfDemand() {
   const { byPart: pfAttrs, groups: itemGroups } = usePfIndex();
 
   const allQuery = useQuery({
-    queryKey: ["pf-demand", [], siteFilter],
-    queryFn: () => listPfDemand({ site: siteFilter === "all" ? undefined : siteFilter }),
+    queryKey: ["pf-demand", [], siteFilter, throughArea],
+    queryFn: () => listPfDemand({ site: siteFilter === "all" ? undefined : siteFilter, through_area: throughArea }),
   });
   const demandQuery = useQuery({
-    queryKey: ["pf-demand", taskFilter, siteFilter],
-    queryFn: () => listPfDemand({ task_ids: taskFilter, site: siteFilter === "all" ? undefined : siteFilter }),
+    queryKey: ["pf-demand", taskFilter, siteFilter, throughArea],
+    queryFn: () => listPfDemand({ task_ids: taskFilter, site: siteFilter === "all" ? undefined : siteFilter, through_area: throughArea }),
   });
   const areasQuery = useQuery({ queryKey: ["areas"], queryFn: listAreas });
   const partsQuery = useQuery({ queryKey: ["dict-autocomplete", "parts"], queryFn: listParts, enabled: !!user?.area });
@@ -492,11 +505,15 @@ export default function PfDemand() {
               value={dueDate}
               onChange={setDueDate}
               format="DD.MM.YYYY"
-              placeholder="Срок для новых заданий"
+              placeholder="Срок новых заданий"
+              style={{ minWidth: 190 }}
               disabledDate={(d) => d.isBefore(dayjs(), "day")}
               status={toCreate.length > 0 && !dueDate ? "warning" : undefined}
             />
           )}
+          <Checkbox checked={onlyOkutka} onChange={(e) => setOnlyOkutka(e.target.checked)}>
+            Только через окутку царговых
+          </Checkbox>
           <Checkbox checked={showAllCatalog} onChange={(e) => setShowAllCatalog(e.target.checked)}>
             Весь справочник
           </Checkbox>
@@ -525,9 +542,18 @@ export default function PfDemand() {
                   key={t.id}
                   checked={taskFilter.includes(t.id)}
                   onChange={() => toggleTask(t.id)}
-                  style={{ fontSize: 13, padding: "3px 10px", border: "1px solid #E4E4DF" }}
+                  // Название задания не режем: длинное переносится на вторую строку.
+                  style={{
+                    fontSize: 13,
+                    padding: "3px 10px",
+                    border: "1px solid #E4E4DF",
+                    whiteSpace: "normal",
+                    wordBreak: "break-word",
+                    maxWidth: "100%",
+                    lineHeight: 1.35,
+                  }}
                 >
-                  №{t.id} {t.name.length > 28 ? t.name.slice(0, 27) + "…" : t.name}
+                  №{t.id} {t.name}
                   {t.siteName && (
                     <span style={{ marginLeft: 4, color: t.siteName === "Фабрика" ? "#d4380d" : "#0958d9", fontSize: 11, fontWeight: 500 }}>
                       [{t.siteName}]
@@ -1524,6 +1550,7 @@ export default function PfDemand() {
                       },
                       {
                         title: "Ламинация",
+                        width: 260,
                         render: (_: any, r: PfDemandRow) => (
                           <LaminationAreaSelect
                             row={r}

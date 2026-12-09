@@ -146,3 +146,38 @@ def test_produce_and_transfer_quick():
         db.rollback()
         db.close()
 
+def test_through_area_keeps_only_parts_routed_through_it():
+    """Фильтр по участку маршрута (09.12): в список попадают только детали,
+    у которых есть этап на этом участке; без фильтра список шире."""
+    from app.db.session import SessionLocal
+    from app.models.dictionaries import PartStage
+    from app.services.pf_demand import compute_pf_demand
+
+    db = SessionLocal()
+    try:
+        all_rows = compute_pf_demand(db)
+        filtered = compute_pf_demand(db, through_area="okutka_tsargovykh")
+        assert len(filtered) <= len(all_rows)
+        filtered_ids = {r.part_id for r in filtered}
+        assert filtered_ids <= {r.part_id for r in all_rows}
+        if not filtered_ids:
+            return  # в локальной базе нет деталей с этим участком
+        stages = db.query(PartStage).filter(PartStage.part_id.in_(filtered_ids)).all()
+        areas_by_part: dict[int, set[str]] = {}
+        for stage in stages:
+            areas_by_part.setdefault(stage.part_id, set()).add(stage.area or "")
+        for part_id in filtered_ids:
+            assert "okutka_tsargovykh" in areas_by_part.get(part_id, set())
+    finally:
+        db.close()
+
+
+def test_through_area_unknown_keeps_nothing():
+    from app.db.session import SessionLocal
+    from app.services.pf_demand import compute_pf_demand
+
+    db = SessionLocal()
+    try:
+        assert compute_pf_demand(db, through_area="net_takogo_uchastka") == []
+    finally:
+        db.close()

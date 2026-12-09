@@ -22,7 +22,9 @@ export default function LaminationAreaSelect({
   return (
     <Select
       size="small"
-      style={{ width: 230 }}
+      // Ширина по ячейке: длинные названия участков в узком селекте
+      // обрезались многоточием (09.12).
+      style={{ width: "100%", minWidth: 200 }}
       disabled={disabled}
       value={value}
       placeholder={placeholder}
