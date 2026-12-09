@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from types import SimpleNamespace
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session, joinedload, selectinload
@@ -106,6 +106,9 @@ class FilmIssueBoardOut(BaseModel):
     rolls_on_areas: list[AreaRollOut]
     fabrika: list[SiteStockOut]
     reserve_enabled: bool
+    # Участки с корзинным учётом плёнки (09.12.2026): фронтенд показывает
+    # по ним вкладку «Корзины участка», остальные считаются построчно.
+    basket_areas: list[str] = []
 
 
 class FilmIssueQueueAssignmentOut(BaseModel):
@@ -278,11 +281,25 @@ def film_line_states(
 
     pool_by_area: dict[str, dict] = {}
     shortfalls_by_area: dict[str, dict[int, float]] = {}
+    basket_issued_by_area: dict[str, dict[int, float]] = {}
+    from app.services.film_baskets import area_baskets, basket_accounting_enabled
+
     for task in tasks:
         if task.area not in pool_by_area:
             pool = _area_roll_pool(db, task.area)
             pool_by_area[task.area] = pool
-            shortfalls_by_area[task.area] = _area_shortfalls(db, task.area, pool)
+            if basket_accounting_enabled(task.area):
+                # Корзинный учёт (09.12.2026): спрос и предложение участка
+                # считаются корзинами, а не построчно.
+                baskets = area_baskets(db, task.area, pool=pool)
+                shortfalls_by_area[task.area] = {
+                    line.line_id: line.shortfall_m for basket in baskets for line in basket.lines
+                }
+                basket_issued_by_area[task.area] = {
+                    line.line_id: line.issued_m for basket in baskets for line in basket.lines
+                }
+            else:
+                shortfalls_by_area[task.area] = _area_shortfalls(db, task.area, pool)
 
     model_ids = {task.product_model_id for task in tasks if task.product_model_id is not None}
     order_ids = {task.production_order_id for task in tasks if task.production_order_id is not None}
@@ -316,7 +333,10 @@ def film_line_states(
             if line.material_id is None or (line.is_closed and not include_closed):
                 continue
             good, defect = reports.get(line.id, (0.0, 0.0))
-            issued_length = round(float(issued.get(line.id, 0.0)), 2)
+            if task.area in basket_issued_by_area:
+                issued_length = round(float(basket_issued_by_area[task.area].get(line.id, 0.0)), 2)
+            else:
+                issued_length = round(float(issued.get(line.id, 0.0)), 2)
             shortfall = round(float(shortfalls_by_area[task.area].get(line.id, 0.0)), 2)
             remaining_pieces = compute_remaining_pieces(float(line.quantity_pieces), good)
             remaining_length = compute_remaining_length_m(float(line.length_m), remaining_pieces)
@@ -473,6 +493,7 @@ def film_issue_mobile_queue(
 @router.get("/board", response_model=FilmIssueBoardOut)
 def film_issue_board(db: Session = Depends(get_db), user: User = Depends(view)) -> FilmIssueBoardOut:
     from app.services.area_supply import serves_all_areas
+    from app.services.film_baskets import BASKET_AREAS
 
     all_areas = _can_see_all_areas(user) or serves_all_areas(db, user)
     areas = {a.code: a for a in db.query(Area)}
@@ -602,4 +623,210 @@ def film_issue_board(db: Session = Depends(get_db), user: User = Depends(view)) 
             ),
             key=lambda s: -s.to_transfer_m2,
         )
-    return FilmIssueBoardOut(areas=area_rows, rolls_on_areas=rolls, fabrika=fabrika, reserve_enabled=reserve_on)
+    basket_areas = sorted(code for code in BASKET_AREAS if code in areas)
+    return FilmIssueBoardOut(
+        areas=area_rows,
+        rolls_on_areas=rolls,
+        fabrika=fabrika,
+        reserve_enabled=reserve_on,
+        basket_areas=basket_areas,
+    )
+
+
+class FilmBasketLineOut(BaseModel):
+    line_id: int
+    task_id: int | None
+    task_name: str | None
+    part_name: str | None
+    need_m: float
+    issued_m: float
+    to_issue_m: float
+
+
+class FilmBasketUnitOut(BaseModel):
+    unit_id: int
+    width_mm: float
+    issued_m: float
+    consumed_m: float
+    on_area_m: float
+    bound_line_id: int | None
+    gross_issued_m: float  # выдано при выдаче, до вычета возврата
+    returned_m: float  # возвращено на склад после этой выдачи
+
+
+class FilmBasketOut(BaseModel):
+    material_id: int | None
+    color_id: int | None
+    thickness_id: int | None
+    film: str
+    width_key: float
+    need_m: float
+    issued_m: float
+    consumed_m: float
+    on_area_m: float
+    to_issue_m: float
+    lines: list[FilmBasketLineOut]
+    units: list[FilmBasketUnitOut]
+
+
+class FilmBasketsOut(BaseModel):
+    area: str
+    area_name: str | None
+    enabled: bool
+    baskets: list[FilmBasketOut]
+
+
+class FilmBasketJournalEntryOut(BaseModel):
+    kind: str  # issue | return | consume
+    at: datetime | None
+    m: float
+    unit_id: int | None
+    width_mm: float
+    task_id: int | None
+    task_name: str | None
+    part_name: str | None
+    user_name: str | None
+    note: str | None
+
+
+def _require_area_access(user: User, area: str) -> None:
+    """Участок видят все, у кого есть обзор, и начальник своего участка."""
+    if not _can_see_all_areas(user) and user.area != area:
+        raise HTTPException(status_code=403, detail="Нет доступа к этому участку")
+
+
+@router.get("/area-baskets", response_model=FilmBasketsOut)
+def film_issue_area_baskets(
+    area: str, db: Session = Depends(get_db), user: User = Depends(view)
+) -> FilmBasketsOut:
+    """Корзины участка (09.12.2026): участок + плёнка + ширина штрипса.
+
+    Спрос корзины — план открытых строк, «выдано» — выдачи минус возвраты,
+    расход по отчётам спрос не возвращает. Для участков без корзинного учёта
+    (enabled=False) отдаётся пустой список — цифры там считаются построчно."""
+    from app.api.production import _film_label
+    from app.services.film_baskets import area_baskets, basket_accounting_enabled
+
+    _require_area_access(user, area)
+    area_row = db.get(Area, area)
+    area_name = area_row.name if area_row is not None else None
+    if not basket_accounting_enabled(area):
+        return FilmBasketsOut(area=area, area_name=area_name, enabled=False, baskets=[])
+
+    baskets = area_baskets(db, area)
+    line_ids = {line.line_id for basket in baskets for line in basket.lines}
+    lines = (
+        {
+            line.id: line
+            for line in db.query(ProductionTaskLine).filter(ProductionTaskLine.id.in_(line_ids)).all()
+        }
+        if line_ids
+        else {}
+    )
+    task_ids = {line.task_id for line in lines.values()}
+    tasks = (
+        {task.id: task for task in db.query(ProductionTask).filter(ProductionTask.id.in_(task_ids)).all()}
+        if task_ids
+        else {}
+    )
+
+    out: list[FilmBasketOut] = []
+    for basket in baskets:
+        line_outs: list[FilmBasketLineOut] = []
+        for line in basket.lines:
+            row = lines.get(line.line_id)
+            task = tasks.get(row.task_id) if row is not None else None
+            line_outs.append(
+                FilmBasketLineOut(
+                    line_id=line.line_id,
+                    task_id=row.task_id if row is not None else None,
+                    task_name=task.name if task is not None else None,
+                    part_name=row.part_name if row is not None else None,
+                    need_m=line.need_m,
+                    issued_m=line.issued_m,
+                    to_issue_m=line.shortfall_m,
+                )
+            )
+        out.append(
+            FilmBasketOut(
+                material_id=basket.spec[0],
+                color_id=basket.spec[1],
+                thickness_id=basket.spec[2],
+                film=_film_label(db, basket.spec[0], basket.spec[1], basket.spec[2]),
+                width_key=basket.width_key,
+                need_m=basket.need_m,
+                issued_m=basket.issued_m,
+                consumed_m=basket.consumed_m,
+                on_area_m=basket.on_area_m,
+                to_issue_m=basket.to_issue_m,
+                lines=line_outs,
+                units=[
+                    FilmBasketUnitOut(
+                        unit_id=unit.unit_id,
+                        width_mm=unit.width_mm,
+                        issued_m=unit.issued_m,
+                        consumed_m=unit.consumed_m,
+                        on_area_m=unit.on_area_m,
+                        bound_line_id=unit.bound_line_id,
+                        gross_issued_m=unit.gross_issued_m,
+                        returned_m=unit.returned_m,
+                    )
+                    for unit in basket.units
+                ],
+            )
+        )
+    return FilmBasketsOut(area=area, area_name=area_name, enabled=True, baskets=out)
+
+
+@router.get("/area-baskets/journal", response_model=list[FilmBasketJournalEntryOut])
+def film_issue_area_basket_journal(
+    area: str,
+    material_id: int | None = None,
+    color_id: int | None = None,
+    thickness_id: int | None = None,
+    width_key: float = 0.0,
+    limit: int = 200,
+    db: Session = Depends(get_db),
+    user: User = Depends(view),
+) -> list[FilmBasketJournalEntryOut]:
+    """Журнал корзины: выдача, возврат, расход — «израсходовано X из Y»."""
+    from app.services.film_baskets import area_baskets, basket_accounting_enabled, basket_journal
+
+    _require_area_access(user, area)
+    if not basket_accounting_enabled(area):
+        return []
+    basket = next(
+        (
+            b
+            for b in area_baskets(db, area)
+            if b.spec == (material_id, color_id, thickness_id) and abs(b.width_key - width_key) < 0.01
+        ),
+        None,
+    )
+    if basket is None:
+        return []
+    entries = basket_journal(db, basket, limit=max(1, min(limit, 500)))
+    user_ids = {entry["user_id"] for entry in entries if entry.get("user_id")}
+    names = (
+        {
+            row.id: (row.full_name or row.username)
+            for row in db.query(User).filter(User.id.in_(user_ids)).all()
+        }
+        if user_ids
+        else {}
+    )
+    return [
+        FilmBasketJournalEntryOut(
+            kind=entry["kind"],
+            at=entry["at"],
+            m=entry["m"],
+            unit_id=entry.get("unit_id"),
+            width_mm=entry.get("width_mm") or 0.0,
+            task_id=entry.get("task_id"),
+            task_name=entry.get("task_name"),
+            part_name=entry.get("part_name"),
+            user_name=names.get(entry.get("user_id")),
+            note=entry.get("note"),
+        )
+        for entry in entries
+    ]

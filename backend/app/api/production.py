@@ -1091,6 +1091,24 @@ def _keep_task_refs(db: Session, tasks: list[ProductionTask]) -> None:
     keep["done"].add("task_headers")
 
 
+def _basket_lines_for_area(
+    db: Session, area: str, pool_cache: dict | None
+) -> dict[int, tuple[float, float]] | None:
+    """Корзинный учёт (09.12.2026): (выдано, ещё выдать) по строкам участка.
+    None — участок считается построчно, как раньше."""
+    from app.services.film_baskets import area_basket_lines, basket_accounting_enabled
+
+    if not basket_accounting_enabled(area):
+        return None
+    key = ("basket_lines", area)
+    if pool_cache is not None and key in pool_cache:
+        return pool_cache[key]
+    result = area_basket_lines(db, area)
+    if pool_cache is not None:
+        pool_cache[key] = result
+    return result
+
+
 def _task_out(db: Session, task: ProductionTask, pool_cache: dict | None = None) -> ProductionTaskOut:
     _keep_refs(db, task.lines)
     model = db.get(ProductModel, task.product_model_id) if task.product_model_id else None
@@ -1102,9 +1120,16 @@ def _task_out(db: Session, task: ProductionTask, pool_cache: dict | None = None)
     assignment_report_aggs = _assignment_report_aggregates(db, assignment_ids)
     issued_length_by_line = _issued_length_by_task_line(db, line_ids)
     issued_units_by_line = _line_issued_units_map(db, line_ids)
+    # Корзинный учёт (09.12.2026): на участках из BASKET_AREAS «выдано» и
+    # «ещё выдать» считаются корзинами (участок + плёнка + ширина).
+    basket_lines = _basket_lines_for_area(db, task.area, pool_cache)
+    if basket_lines is not None:
+        issued_length_by_line = {line_id: values[0] for line_id, values in basket_lines.items()}
     group_shortfall_by_line, borrowable_by_line = _task_borrowable_and_shortfall(
         db, task, report_aggregates, issued_length_by_line, issued_units_by_line, pool_cache
     )
+    if basket_lines is not None:
+        group_shortfall_by_line = {line_id: values[1] for line_id, values in basket_lines.items()}
     deficit_aggregates = _line_deficit_aggregates(db, line_ids)
     # Пул штрипсов на участке (погонаж/фабрика)
     area_stock_cache_key = ("area_stock", task.area)

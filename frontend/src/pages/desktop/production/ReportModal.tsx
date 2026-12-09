@@ -12,6 +12,7 @@ import { listPartUnits } from "../../../api/partUnits";
 import { listParts } from "../../../api/dictionaries";
 import { listAreas } from "../../../api/areas";
 import RollPicker, { type RollPickerOption } from "../../../components/RollPicker";
+import { LineBasketInfo } from "../../../components/areaSupply/AreaBasketsPanel";
 import { apiErrorMessage } from "../../../utils/apiError";
 
 /** Отчёт о производстве/браке (раздел про брак по дням) — отчёт обычно
@@ -275,6 +276,7 @@ export default function ReportModal({
       {(line.film_warnings ?? []).map((w) => (
         <Alert key={w} type="warning" showIcon message={w} style={{ marginBottom: 8 }} />
       ))}
+      {area && <LineBasketInfo area={area} lineId={line.id} />}
       {!requiresRoll && line.material && (
         <Alert
           type={line.film_deficit_m && line.film_deficit_m > 0 ? "error" : "info"}

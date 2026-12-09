@@ -60,6 +60,85 @@ export interface FilmIssueBoard {
   rolls_on_areas: AreaRoll[];
   fabrika: SiteStock[];
   reserve_enabled: boolean;
+  /** Участки с корзинным учётом плёнки (09.12.2026); пусто — корзин нет. */
+  basket_areas: string[];
 }
 
 export const getFilmIssueBoard = async (): Promise<FilmIssueBoard> => (await apiClient.get<FilmIssueBoard>("/film-issue/board")).data;
+
+/** Корзинный учёт плёнки на участке (09.12.2026): участок + плёнка + ширина
+ * штрипса. «Выдано» — выдачи минус возвраты; расход по отчётам мастера
+ * потребность не возвращает. */
+export interface FilmBasketLine {
+  line_id: number;
+  task_id: number | null;
+  task_name: string | null;
+  part_name: string | null;
+  need_m: number;
+  issued_m: number;
+  to_issue_m: number;
+}
+
+export interface FilmBasketUnit {
+  unit_id: number;
+  width_mm: number;
+  issued_m: number;
+  consumed_m: number;
+  on_area_m: number;
+  bound_line_id: number | null;
+  /** Выдано при выдаче, до вычета возврата. */
+  gross_issued_m: number;
+  /** Возвращено на склад после этой выдачи. */
+  returned_m: number;
+}
+
+export interface FilmBasket {
+  material_id: number | null;
+  color_id: number | null;
+  thickness_id: number | null;
+  film: string;
+  width_key: number;
+  need_m: number;
+  issued_m: number;
+  consumed_m: number;
+  on_area_m: number;
+  to_issue_m: number;
+  lines: FilmBasketLine[];
+  units: FilmBasketUnit[];
+}
+
+export interface FilmBaskets {
+  area: string;
+  area_name: string | null;
+  enabled: boolean;
+  baskets: FilmBasket[];
+}
+
+export type FilmBasketJournalKind = "issue" | "return" | "consume";
+
+export interface FilmBasketJournalEntry {
+  kind: FilmBasketJournalKind;
+  at: string | null;
+  m: number;
+  unit_id: number | null;
+  width_mm: number;
+  task_id: number | null;
+  task_name: string | null;
+  part_name: string | null;
+  user_name: string | null;
+  note: string | null;
+}
+
+export const getAreaBaskets = async (area: string): Promise<FilmBaskets> =>
+  (await apiClient.get<FilmBaskets>("/film-issue/area-baskets", { params: { area } })).data;
+
+export const getAreaBasketJournal = async (args: {
+  area: string;
+  material_id?: number | null;
+  color_id?: number | null;
+  thickness_id?: number | null;
+  width_key: number;
+  limit?: number;
+}): Promise<FilmBasketJournalEntry[]> =>
+  (await apiClient.get<FilmBasketJournalEntry[]>("/film-issue/area-baskets/journal", { params: args })).data;
+

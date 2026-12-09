@@ -10,6 +10,7 @@ import { UnitLink } from "../../components/EntityLink";
 import IssueFactPanel from "../../components/areaSupply/IssueFactPanel";
 import FilmReservesPanel from "../../components/FilmReservesPanel";
 import IssueRollModal from "./IssueRollModal";
+import AreaBasketsPanel from "../../components/areaSupply/AreaBasketsPanel";
 
 const STATUS: Record<FilmIssueStatus, { label: string; color: string; bg: string; border: string }> = {
   none: { label: "не выдано", color: "#cf1322", bg: "#fff1f0", border: "#ffa39e" },
@@ -75,6 +76,8 @@ export default function FilmIssueBoard() {
     };
   });
 
+  // Участки с корзинным учётом плёнки (09.12.2026) — их отдаёт бэкенд.
+  const basketAreas = q.data?.basket_areas ?? [];
   if (q.isLoading) return <Spin style={{ margin: 32 }} />;
   if (q.isError) return <Alert type="error" showIcon message="Не удалось загрузить доску выдачи" />;
 
@@ -310,6 +313,15 @@ export default function FilmIssueBoard() {
             ? [{ key: "fabrika", label: "Фабрика: собрать и переместить", children: <Fabrika rows={q.data!.fabrika} /> }]
             : []),
           ...(q.data?.reserve_enabled ? [{ key: "reserve", label: "Резерв", children: <FilmReservesPanel /> }] : []),
+          ...(basketAreas.length
+            ? [
+                {
+                  key: "baskets",
+                  label: `Корзины участка · ${basketAreas.length}`,
+                  children: <AreaBasketsPanel areaCodes={basketAreas} defaultArea={area} />,
+                },
+              ]
+            : []),
           // прессы и ламинация без заданий — «закончилась — выдают» (15.10)
           { key: "fact", label: "Факт резки и выдачи", children: <IssueFactPanel /> },
         ]}
