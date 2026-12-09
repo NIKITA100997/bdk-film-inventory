@@ -22,6 +22,8 @@ export interface FilmIssueLine {
   to_issue_m2: number;
   reserved_m: number;
   need_by: string | null;
+  /** Когда задание поступило — очередь выдачи по поступлению (09.12.2026). */
+  task_created_at: string | null;
   status: FilmIssueStatus;
 }
 
@@ -45,6 +47,11 @@ export interface AreaRoll {
   issued_at: string | null;
   task_name: string | null;
   leftover: boolean;
+  /** Поля единицы для окна возврата/списания прямо с доски (09.12.2026). */
+  length_m: number;
+  material_sku_id: number;
+  parent_id: number | null;
+  status: string;
 }
 
 export interface SiteStock {
