@@ -96,20 +96,22 @@ function BasketStat({
 function FabrikaBlock({ rows }: { rows: SiteStock[] }) {
   const [onlyTransfer, setOnlyTransfer] = useState(true);
   const shown = rows.filter((r) => !onlyTransfer || r.to_transfer_m2 > 0);
+  const shortCount = rows.filter((r) => r.to_transfer_m2 > 0).length;
   return (
-    <Space orientation="vertical" size="small" style={{ width: "100%" }}>
-      <Typography.Text type="secondary">
-        Фабрика работает со своего склада: сколько нужно её открытым заданиям, сколько свободно на складе Фабрики и сколько
-        собрать на Северном и переместить.
-      </Typography.Text>
-      <Segmented
-        value={onlyTransfer ? "transfer" : "all"}
-        onChange={(v) => setOnlyTransfer(v === "transfer")}
-        options={[
-          { value: "transfer", label: "Только чего не хватает" },
-          { value: "all", label: "Все позиции" },
-        ]}
-      />
+    <Card
+      size="small"
+      title={`Фабрика: собрать и переместить${shortCount ? ` · не хватает ${shortCount} поз.` : " · хватает"}`}
+      extra={
+        <Segmented
+          value={onlyTransfer ? "transfer" : "all"}
+          onChange={(v) => setOnlyTransfer(v === "transfer")}
+          options={[
+            { value: "transfer", label: "Только чего не хватает" },
+            { value: "all", label: "Все позиции" },
+          ]}
+        />
+      }
+    >
       <ResponsiveTable<SiteStock>
         tableKey="film-issue-simple-fabrika"
         exportTitle="Фабрика: плёнка к перемещению"
@@ -142,7 +144,7 @@ function FabrikaBlock({ rows }: { rows: SiteStock[] }) {
           },
         ]}
       />
-    </Space>
+    </Card>
   );
 }
 
@@ -166,6 +168,11 @@ export default function FilmIssueBoardSimple() {
   const [issueTarget, setIssueTarget] = useState<Row | null>(null);
   const [manualIssueOpen, setManualIssueOpen] = useState(false);
   const [returnTarget, setReturnTarget] = useState<ProductionTaskLineIssuedUnit | null>(null);
+
+  /** Переход к разделу без прокрутки двух экранов (09.12.2026). */
+  const jumpTo = (id: string) => {
+    document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
 
   const rows: Row[] = useMemo(
     () => (q.data?.areas ?? []).flatMap((a) => a.lines.map((l) => ({ ...l, area: a.area, area_name: a.area_name, site: a.site }))),
@@ -386,6 +393,32 @@ export default function FilmIssueBoardSimple() {
         Нажмите на карточку, чтобы отфильтровать список: «К выдаче» — все строки к выдаче, «Просрочено по плану» — только
         просроченные, «На участках» — остатки прошлых заданий, «Корзины» — участок корзины. Повторное нажатие снимает фильтр.
       </Typography.Text>
+      <div style={{ position: "sticky", top: 8, zIndex: 20, background: "#fff", padding: "6px 0" }}>
+        <Space wrap size={[8, 8]}>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            Перейти:
+          </Typography.Text>
+          <Button size="small" onClick={() => jumpTo("sec-fabrika")}>
+            Фабрика
+          </Button>
+          <Button size="small" onClick={() => jumpTo("sec-issue")}>
+            Выдать
+          </Button>
+          {basketAreas.length > 0 && (
+            <Button size="small" onClick={() => jumpTo("sec-baskets")}>
+              Корзины
+            </Button>
+          )}
+          <Button size="small" onClick={() => jumpTo("sec-rolls")}>
+            На участках
+          </Button>
+        </Space>
+      </div>
+
+      <div id="sec-fabrika">
+        {fabrika.length > 0 && <FabrikaBlock rows={fabrika} />}
+      </div>
+      <div id="sec-issue">
       <Card
         title="Выдать"
         extra={
@@ -469,13 +502,17 @@ export default function FilmIssueBoardSimple() {
           )}
         </Space>
       </Card>
+      </div>
 
       {basketAreas.length > 0 && (
-        <Card title="Корзины участков">
-          <AreaBasketsPanel areaCodes={basketAreas} defaultArea={area} />
-        </Card>
+        <div id="sec-baskets">
+          <Card title="Корзины участков">
+            <AreaBasketsPanel areaCodes={basketAreas} defaultArea={area} />
+          </Card>
+        </div>
       )}
 
+      <div id="sec-rolls">
       <Card
         title={`На участках · ${rollsShown.length}`}
         extra={
@@ -550,12 +587,7 @@ export default function FilmIssueBoardSimple() {
           />
         </Space>
       </Card>
-
-      {fabrika.length > 0 && (
-        <Card title="Фабрика: собрать и переместить">
-          <FabrikaBlock rows={fabrika} />
-        </Card>
-      )}
+      </div>
 
       {issueTarget && (
         <IssueRollModal
