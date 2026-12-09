@@ -68,6 +68,7 @@ class FilmIssueLineOut(BaseModel):
     to_issue_m2: float
     reserved_m: float  # закреплено на складе под строку (резерв под заказ), метров штрипса
     need_by: date | None  # первый день плана по строке
+    task_created_at: datetime | None  # когда задание поступило (очередь выдачи — по поступлению, 09.12.2026)
     status: str  # issued — выдано; covered — покрыто остатком участка; partial — частично; none — не выдано; site_stock — со склада площадки (Фабрика)
 
 
@@ -91,6 +92,11 @@ class AreaRollOut(BaseModel):
     issued_at: datetime | None
     task_name: str | None
     leftover: bool  # с прошлого (закрытого) задания или выдан без задания
+    # Поля единицы для окна возврата/списания прямо с доски (09.12.2026):
+    length_m: float  # выданная длина по учёту
+    material_sku_id: int
+    parent_id: int | None
+    status: str
 
 
 class SiteStockOut(BaseModel):
@@ -541,6 +547,7 @@ def film_issue_board(db: Session = Depends(get_db), user: User = Depends(view)) 
             quantity_pieces=float(l.quantity_pieces), produced_pieces=float(lo.produced_good_pieces),
             need_m=need, issued_m=issued, covered_by_area_m=covered, to_issue_m=to_issue,
             to_issue_m2=round(to_issue * sw / 1000, 3), reserved_m=round(reserved_m2.get(l.id, 0.0) * 1000 / sw, 2), need_by=first_slot.get(l.id), status=status,
+            task_created_at=t.created_at,
         ))
     area_rows = sorted(
         (
@@ -587,6 +594,8 @@ def film_issue_board(db: Session = Depends(get_db), user: User = Depends(view)) 
             width_mm=float(u.width_mm), remaining_m=rem, remaining_m2=round(rem * float(u.width_mm) / 1000, 3), is_strip=bool(u.is_strip),
             issued_at=issued_at.get(u.id), task_name=(line.task.name or f"Задание №{line.task.id}") if line is not None else None,
             leftover=line is None or line.is_closed or not line.task.is_active,
+            length_m=float(u.length_m), material_sku_id=u.material_sku_id, parent_id=u.parent_id,
+            status=u.status.value if hasattr(u.status, "value") else str(u.status),
         ))
     rolls.sort(key=lambda r: (r.area_name, r.film, -r.remaining_m))
 
