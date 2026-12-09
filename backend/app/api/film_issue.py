@@ -425,7 +425,9 @@ def film_issue_mobile_queue(
     )
     if not _can_see_all_areas(user):
         query = query.filter(ProductionTask.area == user.area)
-    tasks = [task for task in query.order_by(ProductionTask.created_at.desc()).all() if task.lines]
+    # Очередь выдачи — по поступлению заданий, старые первыми (правило владельца
+    # 09.12.2026: плана «на сегодня/завтра» в выдаче нет).
+    tasks = [task for task in query.order_by(ProductionTask.created_at.asc()).all() if task.lines]
     if not tasks:
         return []
 
