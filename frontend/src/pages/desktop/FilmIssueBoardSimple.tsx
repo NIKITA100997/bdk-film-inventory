@@ -317,7 +317,47 @@ export default function FilmIssueBoardSimple() {
   ];
 
   return (
+    <>
+    <div
+      id="sec-nav"
+      style={{
+        position: "sticky",
+        top: 8,
+        zIndex: 20,
+        background: "#fff",
+        border: "1px solid #f0f0f0",
+        borderRadius: 8,
+        padding: "6px 8px",
+        marginBottom: 12,
+      }}
+    >
+      <Space wrap size={[8, 8]}>
+        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+          Перейти:
+        </Typography.Text>
+        <Button size="small" style={btnStyle} onClick={() => jumpTo("sec-issue")}>
+          Выдать
+        </Button>
+        {fabrika.length > 0 && (
+          <Button size="small" style={btnStyle} onClick={() => jumpTo("sec-fabrika")}>
+            Фабрика
+          </Button>
+        )}
+        {basketAreas.length > 0 && (
+          <Button size="small" style={btnStyle} onClick={() => jumpTo("sec-baskets")}>
+            Корзины
+          </Button>
+        )}
+        <Button size="small" style={btnStyle} onClick={() => jumpTo("sec-rolls")}>
+          На участках
+        </Button>
+        <Button size="small" style={btnStyle} onClick={() => jumpTo("sec-top")}>
+          ↑ В начало
+        </Button>
+      </Space>
+    </div>
     <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
+      <div id="sec-top">
       <Row gutter={[12, 12]}>
         <Col xs={12} lg={6}>
           <Card
@@ -389,35 +429,13 @@ export default function FilmIssueBoardSimple() {
           </Col>
         ))}
       </Row>
+      </div>
       <Typography.Text type="secondary" style={{ fontSize: 12 }}>
         Нажмите на карточку, чтобы отфильтровать список: «К выдаче» — все строки к выдаче, «Просрочено по плану» — только
         просроченные, «На участках» — остатки прошлых заданий, «Корзины» — участок корзины. Повторное нажатие снимает фильтр.
       </Typography.Text>
-      <div style={{ position: "sticky", top: 8, zIndex: 20, background: "#fff", padding: "6px 0" }}>
-        <Space wrap size={[8, 8]}>
-          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            Перейти:
-          </Typography.Text>
-          <Button size="small" onClick={() => jumpTo("sec-fabrika")}>
-            Фабрика
-          </Button>
-          <Button size="small" onClick={() => jumpTo("sec-issue")}>
-            Выдать
-          </Button>
-          {basketAreas.length > 0 && (
-            <Button size="small" onClick={() => jumpTo("sec-baskets")}>
-              Корзины
-            </Button>
-          )}
-          <Button size="small" onClick={() => jumpTo("sec-rolls")}>
-            На участках
-          </Button>
-        </Space>
-      </div>
 
-      <div id="sec-fabrika">
-        {fabrika.length > 0 && <FabrikaBlock rows={fabrika} />}
-      </div>
+
       <div id="sec-issue">
       <Card
         title="Выдать"
@@ -502,6 +520,10 @@ export default function FilmIssueBoardSimple() {
           )}
         </Space>
       </Card>
+      </div>
+
+      <div id="sec-fabrika">
+        {fabrika.length > 0 && <FabrikaBlock rows={fabrika} />}
       </div>
 
       {basketAreas.length > 0 && (
@@ -625,5 +647,6 @@ export default function FilmIssueBoardSimple() {
         />
       )}
     </Space>
+    </>
   );
 }
