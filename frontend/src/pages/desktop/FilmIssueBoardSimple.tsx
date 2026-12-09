@@ -57,14 +57,29 @@ const toIssuedUnit = (r: AreaRoll): ProductionTaskLineIssuedUnit => ({
 const useTouch = () =>
   typeof window !== "undefined" && !!window.matchMedia?.("(pointer: coarse)").matches;
 
+/** Активная карточка сводки — нажатие ставит фильтр, повторное снимает. */
+const cardStyle = (active: boolean) => ({
+  cursor: "pointer" as const,
+  borderColor: active ? "#c97b2d" : undefined,
+  background: active ? "#fff7e6" : undefined,
+});
+
 /** Одна корзина участка в сводке: сколько корзин с нехваткой и сколько метров. */
-function BasketStat({ area }: { area: string }) {
+function BasketStat({
+  area,
+  active,
+  onClick,
+}: {
+  area: string;
+  active: boolean;
+  onClick: () => void;
+}) {
   const q = useAreaBaskets(area);
   const baskets = q.data?.baskets ?? [];
   const short = baskets.filter((b) => b.to_issue_m > 0);
   const m = short.reduce((s, b) => s + b.to_issue_m, 0);
   return (
-    <Card size="small">
+    <Card size="small" hoverable style={cardStyle(active)} onClick={onClick}>
       <Statistic
         title={`Корзины: ${q.data?.area_name ?? area}`}
         value={short.length}
@@ -147,6 +162,7 @@ export default function FilmIssueBoardSimple() {
   const [only, setOnly] = useState<"need" | "all">("need");
   const [text, setText] = useState("");
   const [rollsFilter, setRollsFilter] = useState<"all" | "old" | "free">("all");
+  const [bucket, setBucket] = useState<Bucket | "all">("all");
   const [issueTarget, setIssueTarget] = useState<Row | null>(null);
   const [manualIssueOpen, setManualIssueOpen] = useState(false);
   const [returnTarget, setReturnTarget] = useState<ProductionTaskLineIssuedUnit | null>(null);
@@ -180,7 +196,7 @@ export default function FilmIssueBoardSimple() {
   const groups = BUCKETS.map((b) => ({
     ...b,
     rows: shown.filter((r) => bucketOf(r, today, week) === b.key).sort(byReceipt),
-  })).filter((g) => g.rows.length > 0);
+  })).filter((g) => g.rows.length > 0 && (bucket === "all" || g.key === bucket));
 
   const rollsShown = areaRolls.filter((r) =>
     rollsFilter === "all" ? true : rollsFilter === "old" ? r.leftover && !!r.task_name : !r.task_name,
@@ -297,7 +313,15 @@ export default function FilmIssueBoardSimple() {
     <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
       <Row gutter={[12, 12]}>
         <Col xs={12} lg={6}>
-          <Card size="small">
+          <Card
+            size="small"
+            hoverable
+            style={cardStyle(only === "need" && bucket === "all")}
+            onClick={() => {
+              setOnly("need");
+              setBucket("all");
+            }}
+          >
             <Statistic
               title="К выдаче"
               value={needRows.length}
@@ -310,7 +334,19 @@ export default function FilmIssueBoardSimple() {
           </Card>
         </Col>
         <Col xs={12} lg={6}>
-          <Card size="small">
+          <Card
+            size="small"
+            hoverable
+            style={cardStyle(bucket === "overdue")}
+            onClick={() => {
+              if (bucket === "overdue") {
+                setBucket("all");
+              } else {
+                setOnly("need");
+                setBucket("overdue");
+              }
+            }}
+          >
             <Statistic
               title="Просрочено по плану"
               value={overdue}
@@ -323,8 +359,18 @@ export default function FilmIssueBoardSimple() {
           </Card>
         </Col>
         <Col xs={12} lg={6}>
-          <Card size="small">
-            <Statistic title="На участках" value={areaRolls.length} suffix="ед." styles={{ content: { fontSize: 20 } }} />
+          <Card
+            size="small"
+            hoverable
+            style={cardStyle(rollsFilter === "old")}
+            onClick={() => setRollsFilter(rollsFilter === "old" ? "all" : "old")}
+          >
+            <Statistic
+              title="На участках"
+              value={areaRolls.length}
+              suffix="ед."
+              styles={{ content: { fontSize: 20 } }}
+            />
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
               {r1(onAreaM2)} м² · прошлых заданий {oldRolls} · без задания {freeRolls}
             </Typography.Text>
@@ -332,11 +378,14 @@ export default function FilmIssueBoardSimple() {
         </Col>
         {basketAreas.map((code) => (
           <Col xs={12} lg={6} key={code}>
-            <BasketStat area={code} />
+            <BasketStat area={code} active={area === code} onClick={() => setArea(area === code ? null : code)} />
           </Col>
         ))}
       </Row>
-
+      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+        Нажмите на карточку, чтобы отфильтровать список: «К выдаче» — все строки к выдаче, «Просрочено по плану» — только
+        просроченные, «На участках» — остатки прошлых заданий, «Корзины» — участок корзины. Повторное нажатие снимает фильтр.
+      </Typography.Text>
       <Card
         title="Выдать"
         extra={
@@ -377,6 +426,19 @@ export default function FilmIssueBoardSimple() {
               value={text}
               onChange={(e) => setText(e.target.value)}
             />
+            {(area || bucket !== "all" || only !== "need" || text) && (
+              <Button
+                size="small"
+                onClick={() => {
+                  setArea(null);
+                  setBucket("all");
+                  setOnly("need");
+                  setText("");
+                }}
+              >
+                Сбросить фильтры
+              </Button>
+            )}
           </Space>
           <Typography.Text type="secondary">
             Очередь: сначала срок по плану производства, внутри срока — по поступлению задания (старые первыми). Срок берётся из
