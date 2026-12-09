@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Button,
   InputNumber,
@@ -108,29 +108,30 @@ export default function IssueRollModal({
     },
   });
 
-  const autoFifoMutation = useMutation({
-    mutationFn: async () => {
-      if (!targetLine) return;
-      const candidates = availableQuery.data ?? [];
-      if (!candidates.length) {
-        throw new Error("На складе нет свободных рулонов этой плёнки.");
-      }
-      // Самый старый рулон по FIFO (минимальный ID / дата прихода)
-      const oldest = candidates.reduce((prev, curr) => (curr.id < prev.id ? curr : prev));
-      return await issueUnitDirect(oldest.id, targetLine.area, targetLine.lineId);
-    },
-    onSuccess: (unit) => {
-      if (unit) {
-        message.success(`Рулон №${unit.id} подобран по FIFO и выдан участку!`);
-        qc.invalidateQueries({ queryKey: ["film-issue-board"] });
-        qc.invalidateQueries({ queryKey: ["production-tasks"] });
-        onClose();
-      }
-    },
-    onError: (err) => {
-      message.error(apiErrorMessage(err, "Ошибка подбора рулона"));
-    },
-  });
+  // Выбор рулона (09.12.2026): ввод номера, сканирование QR, «Выбрать» в списке
+  // и «Автоподбор FIFO» только подставляют рулон. Сама выдача — отдельным
+  // нажатием «Выдать на участок»: случайное касание на планшете ничего не выдаёт.
+  const handleAutoFifo = () => {
+    if (!targetLine) return;
+    const candidates = availableQuery.data ?? [];
+    if (!candidates.length) {
+      message.warning("На складе нет свободных рулонов этой плёнки.");
+      return;
+    }
+    // Самый старый рулон по FIFO (минимальный ID / дата прихода)
+    const oldest = candidates.reduce((prev, curr) => (curr.id < prev.id ? curr : prev));
+    setManualRollId(oldest.id);
+  };
+
+  // Сброс выбора при открытии окна: рулон, выбранный в прошлый раз, выдавать нельзя.
+  useEffect(() => {
+    if (open) setManualRollId(null);
+  }, [open]);
+
+  const availableUnits = availableQuery.data ?? [];
+  const selectedUnit = availableUnits.find((u) => u.id === manualRollId) ?? null;
+  const isStripUnit = (u: MaterialUnit) =>
+    u.is_strip || !!u.parent_id || (u.width_mm != null && u.width_mm < 500);
 
   const areaCode = targetLine?.area ?? selectedArea;
   const isLineMode = !!targetLine;
@@ -193,65 +194,101 @@ export default function IssueRollModal({
           <Space wrap align="center">
             <InputNumber
               placeholder="№ рулона / ID"
-              style={{ width: 160 }}
+              style={{ width: 160, minHeight: 44 }}
               value={manualRollId}
               onChange={(val) => setManualRollId(val)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && manualRollId && areaCode) {
-                  issueDirectMutation.mutate({
-                    unitId: manualRollId,
-                    lineId: targetLine?.lineId,
-                    area: areaCode,
-                  });
-                }
-              }}
             />
             <QrScanButton
               size="middle"
               tooltip="Сканировать QR с бирки рулона"
               onScan={(code) => {
-                const num = parseInt(code.replace(/\D/g, ""), 10);
+                const digits = String(code)
+                  .split("")
+                  .filter((ch) => ch >= "0" && ch <= "9")
+                  .join("");
+                const num = parseInt(digits, 10);
                 if (!isNaN(num)) {
                   setManualRollId(num);
-                  if (areaCode) {
-                    issueDirectMutation.mutate({
-                      unitId: num,
-                      lineId: targetLine?.lineId,
-                      area: areaCode,
-                    });
-                  }
+                } else {
+                  message.warning("В QR не найден номер рулона.");
                 }
               }}
             />
-            <Button
-              type="primary"
-              disabled={!manualRollId || !areaCode}
-              loading={issueDirectMutation.isPending}
-              onClick={() => {
-                if (manualRollId && areaCode) {
-                  issueDirectMutation.mutate({
-                    unitId: manualRollId,
-                    lineId: targetLine?.lineId,
-                    area: areaCode,
-                  });
-                }
-              }}
-            >
-              Выдать на участок
-            </Button>
             {isLineMode && (
               <Button
                 icon={<ThunderboltOutlined style={{ color: "#faad14" }} />}
-                loading={autoFifoMutation.isPending}
-                disabled={!(availableQuery.data ?? []).length}
-                onClick={() => autoFifoMutation.mutate()}
+                disabled={!availableUnits.length}
+                style={{ minHeight: 44 }}
+                onClick={handleAutoFifo}
               >
                 Автоподбор FIFO
               </Button>
             )}
           </Space>
-        </div>
 
+          {/* Что именно будет выдано — видно до нажатия */}
+          <div
+            style={{
+              marginTop: 10,
+              padding: "10px 12px",
+              borderRadius: 8,
+              background: !manualRollId ? "#f5f5f5" : selectedUnit ? "#f6ffed" : "#fffbe6",
+              border:
+                "1px solid " +
+                (!manualRollId ? "#e8e8e8" : selectedUnit ? "#b7eb8f" : "#ffe58f"),
+            }}
+          >
+            {!manualRollId ? (
+              <Text type="secondary">
+                Выберите рулон: введите номер, отсканируйте QR, нажмите «Выбрать» в списке
+                или «Автоподбор FIFO». Выдача произойдёт только по кнопке «Выдать на участок».
+              </Text>
+            ) : selectedUnit ? (
+              <Space size={12} wrap>
+                <Text strong>Будет выдан:</Text>
+                <Tag color={isStripUnit(selectedUnit) ? "orange" : "blue"}>
+                  {isStripUnit(selectedUnit) ? "Штрипс" : "Рулон"}
+                </Tag>
+                <UnitLink id={selectedUnit.id} />
+                <Text>
+                  {(selectedUnit.material_sku?.material?.name ?? "").trim() +
+                    " " +
+                    (selectedUnit.material_sku?.color?.name ?? "").trim()}
+                </Text>
+                <Text>{selectedUnit.width_mm} мм</Text>
+                <Text strong>{Math.round(selectedUnit.length_m)} м</Text>
+                {selectedUnit.location_code ? (
+                  <Tag color="geekblue">{selectedUnit.location_code}</Tag>
+                ) : null}
+              </Space>
+            ) : (
+              <Text>
+                Рулон №{manualRollId} не найден среди свободных на складе — проверьте номер
+                перед выдачей.
+              </Text>
+            )}
+          </div>
+
+          <Button
+            type="primary"
+            size="large"
+            block
+            style={{ marginTop: 10, minHeight: 48, fontWeight: 600 }}
+            disabled={!manualRollId || !areaCode}
+            loading={issueDirectMutation.isPending}
+            onClick={() => {
+              if (manualRollId && areaCode) {
+                issueDirectMutation.mutate({
+                  unitId: manualRollId,
+                  lineId: targetLine?.lineId,
+                  area: areaCode,
+                });
+              }
+            }}
+          >
+            Выдать на участок
+          </Button>
+        </div>
         {/* Подходящие рулоны и штрипсы на складе */}
         {isLineMode && (
           <div>
@@ -268,12 +305,15 @@ export default function IssueRollModal({
               dataSource={availableQuery.data ?? []}
               loading={availableQuery.isLoading}
               pagination={{ pageSize: 5 }}
+              onRow={(u) => ({
+                style: u.id === manualRollId ? { background: "#f6ffed" } : undefined,
+              })}
               columns={[
                 {
                   title: "Тип и №",
                   dataIndex: "id",
                   render: (id: number, u) => {
-                    const isStrip = u.is_strip || !!u.parent_id || (u.width_mm != null && u.width_mm < 500);
+                    const isStrip = isStripUnit(u);
                     return (
                       <Space size={4}>
                         <Tag color={isStrip ? "orange" : "blue"}>{isStrip ? "Штрипс" : "Рулон"}</Tag>
@@ -307,25 +347,18 @@ export default function IssueRollModal({
                 {
                   title: "Действие",
                   align: "right",
-                  render: (_, u) => (
-                    <Button
-                      size="small"
-                      type="primary"
-                      ghost
-                      loading={issueDirectMutation.isPending}
-                      onClick={() => {
-                        if (areaCode) {
-                          issueDirectMutation.mutate({
-                            unitId: u.id,
-                            lineId: targetLine?.lineId,
-                            area: areaCode,
-                          });
-                        }
-                      }}
-                    >
-                      Выдать
-                    </Button>
-                  ),
+                  render: (_, u) =>
+                    u.id === manualRollId ? (
+                      <Tag color="green">Выбрано</Tag>
+                    ) : (
+                      <Button
+                        size="middle"
+                        style={{ minHeight: 44, minWidth: 96 }}
+                        onClick={() => setManualRollId(u.id)}
+                      >
+                        Выбрать
+                      </Button>
+                    ),
                 },
               ]}
               locale={{
