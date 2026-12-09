@@ -25,7 +25,10 @@ from app.api.production import (
     _line_effective_strip_width,
     _line_issued_units_map,
     _line_report_aggregates,
+    _loose_unit_width_key,
+    _pool_unit_spec,
     _preload_issued_unit_remaining,
+    _strip_over_mm,
     begin_read_cache,
 )
 from app.core.security import require_permission
@@ -205,6 +208,27 @@ def _area_shortfalls(db: Session, area: str, pool: dict) -> dict[int, float]:
         )
 
     for _unit, source_line, source_active, remaining in pool["units"]:
+        if source_line is None:
+            # Штрипс, выданный без строки задания (09.12): остаток участка
+            # засчитывается в потребность открытых строк той же плёнки и
+            # ширины — ближайшей подходящей по допуску «шире на ≤N мм».
+            key = _loose_unit_width_key(
+                _unit, lines_by_id.values(), pool["skus"], _strip_over_mm(db),
+                lambda w: equivalent_widths(db, w), any_width,
+            )
+            if key is None:
+                continue
+            group = by_spec.setdefault(_pool_unit_spec(_unit, pool["skus"]), {})
+            pseudo_id = -_unit.id
+            previous = group.get(pseudo_id)
+            group[pseudo_id] = GroupShortfallLine(
+                line_id=pseudo_id,
+                width_key=key,
+                needed_length_m=0.0,
+                issued_length_m=(previous.issued_length_m if previous else 0.0) + remaining,
+                is_closed=True,
+            )
+            continue
         if source_active or source_line.id in lines_by_id:
             continue
         group = by_spec.setdefault(

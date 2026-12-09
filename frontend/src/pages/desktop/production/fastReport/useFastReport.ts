@@ -261,7 +261,14 @@ export const rollChoices = (l: ProductionTaskLine): RollChoice[] => [
     .map((u) => ({ id: u.id, width_mm: u.width_mm, left: u.remaining_length_m ?? u.length_m, from: null })),
   ...(l.borrowable_units ?? [])
     .filter((u) => (u.remaining_length_m ?? 0) > 0)
-    .map((u) => ({ id: u.id, width_mm: u.width_mm, left: u.remaining_length_m ?? u.length_m, from: u.from_part_name ?? "другое задание" })),
+    .map((u) => ({
+      id: u.id,
+      width_mm: u.width_mm,
+      left: u.remaining_length_m ?? u.length_m,
+      // Раздел про выдачу без строки задания (09.12): штрипс без привязки —
+      // подпись «с участка», а не «с детали».
+      from: u.from_line_id == null ? "с участка, без строки" : u.from_part_name ?? "другое задание",
+    })),
 ];
 
 /** Рулон по умолчанию: свой последний выданный, иначе общий рулон участка

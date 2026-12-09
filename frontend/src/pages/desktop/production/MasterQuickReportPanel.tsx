@@ -593,6 +593,7 @@ export default function MasterQuickReportPanel({ area }: { area: string }) {
                             remainingM: u.remaining_length_m ?? u.length_m,
                             own: false,
                             fromPartName: u.from_part_name,
+                            fromLineId: u.from_line_id,
                           })),
                         ];
                         return (

@@ -374,7 +374,7 @@ class BorrowableUnitOut(ProductionTaskLineIssuedUnitOut):
     выданными до этой доработки). from_line_id/from_part_name — чтобы
     пикер подписал, с какой детали рулон."""
 
-    from_line_id: int
+    from_line_id: int | None
     from_part_name: str | None
 
 

@@ -100,7 +100,7 @@ export interface ProductionTaskLineIssuedUnit {
 // метража хватает, не возвращая на склад. from_line_id/from_part_name —
 // чтобы подписать, с какой детали рулон.
 export interface BorrowableUnit extends ProductionTaskLineIssuedUnit {
-  from_line_id: number;
+  from_line_id: number | null;
   from_part_name: string | null;
 }
 

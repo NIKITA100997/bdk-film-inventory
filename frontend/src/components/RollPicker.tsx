@@ -15,6 +15,9 @@ export interface RollPickerOption {
   remainingM: number;
   own: boolean;
   fromPartName?: string | null;
+  // Раздел про выдачу без строки задания (09.12): штрипс, выданный на участок
+  // без привязки к строке, — fromLineId пустой, подписываем «с участка».
+  fromLineId?: number | null;
 }
 
 export interface RollPickerExtra {
@@ -87,7 +90,13 @@ export default function RollPicker({
           <Space key={o.value} align="start" wrap>
             <Checkbox checked={checked} onChange={(e) => setChecked(o.value, e.target.checked)}>
               {rollNo(o.value)} — {o.widthMm} мм, остаток {o.remainingM} м{" "}
-              {o.own ? <Tag color="green">своя</Tag> : <Tag color="blue">с детали «{o.fromPartName ?? "?"}»</Tag>}
+              {o.own ? (
+                <Tag color="green">своя</Tag>
+              ) : o.fromLineId == null ? (
+                <Tag color="blue">с участка</Tag>
+              ) : (
+                <Tag color="blue">с детали «{o.fromPartName ?? "?"}»</Tag>
+              )}
               {isPrimary && <Tag>основной</Tag>}
             </Checkbox>
             {extra && (

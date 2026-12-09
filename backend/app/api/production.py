@@ -484,8 +484,10 @@ def _task_line_out(
                 status=u.status.value if hasattr(u.status, "value") else str(u.status),
                 remaining_length_m=_issued_unit_remaining_m(db, u),
                 area=u.area,
-                from_line_id=src_line.id,
-                from_part_name=src_line.part_name,
+                # Раздел про выдачу без строки (09.12): у такого штрипса
+                # строки-источника нет — подпись «с какой детали» пустая.
+                from_line_id=src_line.id if src_line is not None else None,
+                from_part_name=src_line.part_name if src_line is not None else None,
             )
             for u, src_line in (borrowable_units or [])
         ],
@@ -686,6 +688,47 @@ def _line_issued_units_map(db: Session, line_ids: list[int]) -> dict[int, list[M
     return _read_cached_map(db, "issued_units_by_line", line_ids, load, list)
 
 
+def _pool_unit_spec(unit: MaterialUnit, skus: dict[int, MaterialSku]) -> tuple[int | None, int | None, int | None]:
+    """Спецификация плёнки штрипса: материал, цвет, толщина. Для штрипса,
+    выданного без строки задания, берём её из самого штрипса (SKU), а не из
+    строки — строки у него нет."""
+    sku = skus.get(unit.material_sku_id)
+    if sku is None:
+        return (None, None, None)
+    return (sku.material_id, sku.color_id, sku.thickness_id)
+
+
+def _loose_unit_width_key(
+    unit: MaterialUnit,
+    open_lines,
+    skus: dict[int, MaterialSku],
+    over_mm: float,
+    equiv,
+    any_width: bool,
+) -> float | None:
+    """Канонический ключ группы ширины для остатка штрипса, выданного без
+    строки задания: ближайшая по размеру ширина строки открытого задания
+    участка, которой этот штрипс подходит (та же ширина, аналог или шире не
+    больше чем на допуск — лишнее обрезают). None — ни одна строка не
+    подходит, засчитывать остаток некуда."""
+    spec = _pool_unit_spec(unit, skus)
+    best: float | None = None
+    for line in open_lines:
+        if (line.material_id, line.color_id, line.thickness_id) != spec:
+            continue
+        sw = _line_effective_strip_width(line)
+        if sw is None:
+            continue
+        sw = float(sw)
+        if not strip_width_fits(float(unit.width_mm), sw, set(equiv(sw)), over_mm):
+            continue
+        if best is None or sw > best:
+            best = sw
+    if best is None:
+        return None
+    return 0.0 if any_width else min(equiv(best))
+
+
 def _area_roll_pool(db: Session, area: str) -> dict:
     """Общий рулон участка: рулон стоит у станка и режется под всё, что идёт
     в этой плёнке, — не только под строку, на которую его выдали. Участок
@@ -712,16 +755,46 @@ def _area_roll_pool(db: Session, area: str) -> dict:
         )
         .all()
     )
-    remaining_by_unit = _preload_issued_unit_remaining(db, [u for u, _src, _active in rows])
+    # Раздел про выдачу без строки задания (09.12): штрипс, выданный на
+    # участок без привязки к строке, — такой же кусок общего рулона участка.
+    # Раньше он попадал в пул только через JOIN по production_task_line_id,
+    # поэтому 229 из 312 штрипсов на участках (73 %) не покрывали потребность
+    # и отвергались в отчёте («выдан без строки задания»). Для таких единиц
+    # источник строки — None.
+    loose_rows = (
+        db.query(MaterialUnit)
+        .filter(
+            MaterialUnit.production_task_line_id.is_(None),
+            MaterialUnit.area == area,
+            or_(
+                MaterialUnit.status == UnitStatus.VYDAN_UCHASTKU,
+                and_(MaterialUnit.status == UnitStatus.NA_KHRANENII, MaterialUnit.area.isnot(None)),
+            ),
+        )
+        .all()
+    )
+    all_units = [u for u, _src, _active in rows] + list(loose_rows)
+    remaining_by_unit = _preload_issued_unit_remaining(db, all_units)
     units = []
     for u, src, src_active in rows:
         remaining = remaining_by_unit[u.id]
         if remaining > 0:
             units.append((u, src, bool(src_active), remaining))
+    for u in loose_rows:
+        remaining = remaining_by_unit[u.id]
+        if remaining > 0:
+            units.append((u, None, False, remaining))
+    sku_ids = {u.material_sku_id for u in all_units}
+    skus = (
+        {s.id: s for s in db.query(MaterialSku).filter(MaterialSku.id.in_(sku_ids)).all()}
+        if sku_ids
+        else {}
+    )
     ids = [l.id for l in active_lines]
     return {
         "active_lines": active_lines,
         "units": units,
+        "skus": skus,
         "reports": _line_report_aggregates(db, ids),
         "issued": _issued_length_by_task_line(db, ids),
     }
@@ -743,7 +816,10 @@ def _roll_mismatch_reason(db: Session, unit: MaterialUnit | None, line: Producti
     if unit.status not in (UnitStatus.VYDAN_UCHASTKU, UnitStatus.NA_KHRANENII):
         return f"Рулон {no} не на участке (статус: {unit.status.value.replace('_', ' ').lower()})"
     if unit.production_task_line_id is None:
-        return f"Рулон {no} выдан без строки задания — выдайте его под строку или выберите другой рулон"
+        return (
+            f"Рулон {no} выдан на участок без строки задания — он подходит, если лежит "
+            f"на этом участке, та же плёнка и подходящая ширина"
+        )
     sku = unit.material_sku
     unit_film = _film_label(db, sku.material_id, sku.color_id, sku.thickness_id)
     line_film = _film_label(db, line.material_id, line.color_id, line.thickness_id)
@@ -806,6 +882,10 @@ def _task_borrowable_and_shortfall(
     # считаются по плёнке без ширины штрипса.
     any_width = cuts_film_on_site(db, task.area)
     width_key_of = lambda l: 0.0 if any_width else min(equiv(_line_effective_strip_width(l)))  # noqa: E731
+    # Допуск «штрипс шире нужного» — из Параметров расчётов (по умолчанию 10 мм).
+    # Нужен и для подбора рулона к отчёту, и для остатка штрипса, выданного
+    # без строки задания.
+    over_mm = _strip_over_mm(db)
     reports = {**pool["reports"], **report_aggregates}
     issued = {**pool["issued"], **issued_length_by_line}
 
@@ -829,6 +909,28 @@ def _task_borrowable_and_shortfall(
                 is_closed=line.is_closed,
             )
         for unit, source_line, source_active, remaining in pool["units"]:
+            if source_line is None:
+                # Штрипс, выданный без строки задания (09.12): его остаток
+                # на участке засчитывается в потребность открытых строк той
+                # же плёнки и ширины — так же, как остаток рулона закрытого
+                # задания. Ширина берётся по ближайшей подходящей строке
+                # (та же, аналог или шире не больше чем на допуск).
+                key = _loose_unit_width_key(
+                    unit, film_lines.values(), pool["skus"], over_mm, equiv, any_width
+                )
+                if key is None:
+                    continue
+                group = by_spec.setdefault(_pool_unit_spec(unit, pool["skus"]), {})
+                pseudo_id = -unit.id
+                previous = group.get(pseudo_id)
+                group[pseudo_id] = GroupShortfallLine(
+                    line_id=pseudo_id,
+                    width_key=key,
+                    needed_length_m=0.0,
+                    issued_length_m=(previous.issued_length_m if previous else 0.0) + remaining,
+                    is_closed=True,
+                )
+                continue
             if source_active or source_line.id in film_lines:
                 continue
             group = by_spec.setdefault(spec(source_line), {})
@@ -878,6 +980,23 @@ def _task_borrowable_and_shortfall(
                 is_closed=line.is_closed,
             )
         for unit, source_line, source_active, remaining in pool["units"]:
+            if source_line is None:
+                key = _loose_unit_width_key(
+                    unit, lines_all.values(), pool["skus"], over_mm, equiv, any_width
+                )
+                if key is None:
+                    continue
+                group = by_spec.setdefault(_pool_unit_spec(unit, pool["skus"]), {})
+                pseudo_id = -unit.id
+                previous = group.get(pseudo_id)
+                group[pseudo_id] = GroupShortfallLine(
+                    line_id=pseudo_id,
+                    width_key=key,
+                    needed_length_m=0.0,
+                    issued_length_m=(previous.issued_length_m if previous else 0.0) + remaining,
+                    is_closed=True,
+                )
+                continue
             if source_active or source_line.id in lines_all:
                 continue
             group = by_spec.setdefault(spec(source_line), {})
@@ -893,18 +1012,28 @@ def _task_borrowable_and_shortfall(
         for group in by_spec.values():
             group_shortfall_by_line.update(distribute_group_shortfall(list(group.values())))
 
-    borrowable_by_line: dict[int, list[tuple[MaterialUnit, ProductionTaskLine]]] = {}
-    over_mm = _strip_over_mm(db)
+    borrowable_by_line: dict[int, list[tuple[MaterialUnit, ProductionTaskLine | None]]] = {}
     for l in task.lines:
         if l.material_id is None:
             continue
         sw = _line_effective_strip_width(l)
         want_widths = set(equiv(sw))
-        found = [
-            (u, src)
-            for u, src, _a, _r in pool["units"]
-            if src.id != l.id and spec(src) == spec(l) and (any_width or strip_width_fits(float(u.width_mm), sw, want_widths, over_mm))
-        ]
+        found: list[tuple[MaterialUnit, ProductionTaskLine | None]] = []
+        for u, src, _a, _r in pool["units"]:
+            # Раздел про выдачу без строки (09.12): штрипс без привязки к
+            # строке — такой же кандидат для отчёта мастера, как штрипс чужой
+            # строки участка; спецификация такого штрипса берётся из SKU.
+            if src is None:
+                src_spec = _pool_unit_spec(u, pool["skus"])
+            else:
+                if src.id == l.id:
+                    continue
+                src_spec = spec(src)
+            if src_spec != spec(l):
+                continue
+            if not (any_width or strip_width_fits(float(u.width_mm), sw, want_widths, over_mm)):
+                continue
+            found.append((u, src))
         if found:
             borrowable_by_line[l.id] = found
     return {k: v for k, v in group_shortfall_by_line.items() if k in {l.id for l in task.lines}}, borrowable_by_line
@@ -1733,6 +1862,26 @@ def _build_task_line_report(
         if unit is not None and status_ok:
             if unit.production_task_line_id == line_id:
                 line_ok = True
+            elif unit.production_task_line_id is None:
+                # Раздел про выдачу без строки (09.12): штрипс, выданный на
+                # участок без привязки к строке, — такой же кусок общего
+                # рулона участка, как чужой штрипс. Подходит, если физически
+                # на этом участке, та же плёнка и подходящая ширина.
+                task_area = line.task.area
+                sku = unit.material_sku
+                line_ok = (
+                    unit.area == task_area
+                    and sku is not None
+                    and (sku.material_id, sku.color_id, sku.thickness_id)
+                    == (line.material_id, line.color_id, line.thickness_id)
+                    and (
+                        cuts_film_on_site(db, task_area)
+                        or strip_width_fits(
+                            float(unit.width_mm), _line_effective_strip_width(line),
+                            set(equivalent_widths(db, _line_effective_strip_width(line))), _strip_over_mm(db),
+                        )
+                    )
+                )
             elif unit.production_task_line_id is not None:
                 src_line = db.get(ProductionTaskLine, unit.production_task_line_id)
                 src_task = db.get(ProductionTask, src_line.task_id) if src_line is not None else None
