@@ -17,8 +17,12 @@ import { issueUnitDirect, searchUnits, type MaterialUnit } from "../../api/units
 import { UnitLink } from "../../components/EntityLink";
 import QrScanButton from "../../components/QrScanButton";
 import { apiErrorMessage } from "../../utils/apiError";
+import { isWidthMatch, listWidthAnalogGroups } from "../../api/widthAnalogs";
 
 const { Text } = Typography;
+
+// Допуск по ширине штрипса — как на сервере (backend/app/core/constants.py).
+const WIDTH_TOLERANCE_MM = 10;
 
 interface IssueModalProps {
   open: boolean;
@@ -33,6 +37,8 @@ interface IssueModalProps {
     film: string;
     stripWidthMm: number;
     toIssueM: number;
+    /** Ключ номенклатуры строки «материал-цвет-толщина» — точное совпадение плёнки (09.12.2026). */
+    specKey?: string | null;
   } | null;
   defaultArea?: string | null;
   areas?: Array<{ area: string; area_name: string }>;
@@ -51,28 +57,37 @@ export default function IssueRollModal({
   );
   const [manualRollId, setManualRollId] = useState<number | null>(null);
 
-  // Поиск подходящих рулонов на складе под строку задания
+  // Подбор плёнки под строку задания (09.12.2026): только та же номенклатура
+  // (материал, цвет, толщина) и та же ширина штрипса — с допуском и аналогами,
+  // как принимает сервер. Раньше условие было «ширина ИЛИ плёнка», и в список
+  // попадали чужие цвета и чужие ширины, которые сервер всё равно отклонял.
   const availableQuery = useQuery({
-    queryKey: ["warehouse-available-rolls", targetLine?.film, targetLine?.stripWidthMm],
+    queryKey: ["warehouse-available-rolls", targetLine?.film, targetLine?.stripWidthMm, targetLine?.specKey],
     queryFn: async () => {
-      // Ищем рулоны на хранении
-      const units = await searchUnits({
-        status: "На_хранении",
-        unassigned_only: true,
-      });
+      const [units, analogGroups] = await Promise.all([
+        searchUnits({
+          status: "На_хранении",
+          unassigned_only: true,
+        }),
+        listWidthAnalogGroups(),
+      ]);
       if (!targetLine) return units;
-      // Фильтруем по совпадению ширины и декора
       const targetWidth = targetLine.stripWidthMm;
       return units.filter((u) => {
-        // Проверка совпадения ширины штрипса/рулона (с допуском 5 мм)
-        const widthMatch = Math.abs(u.width_mm - targetWidth) <= 5;
-        // Проверка по названию плёнки
-        const filmTitle = `${u.material_sku?.material?.name ?? ""} ${u.material_sku?.color?.name ?? ""}`.trim();
-        const filmMatch =
-          !targetLine.film ||
-          targetLine.film.toLowerCase().includes(filmTitle.toLowerCase()) ||
-          filmTitle.toLowerCase().includes(targetLine.film.toLowerCase());
-        return widthMatch || filmMatch;
+        const sku = u.material_sku;
+        if (!sku) return false;
+        if (targetLine.specKey) {
+          // точное совпадение материала, цвета и толщины
+          if (`${sku.material.id}-${sku.color.id}-${sku.thickness.id}` !== targetLine.specKey) return false;
+        } else if (targetLine.film) {
+          // без структурного ключа — запасная проверка по названию «материал цвет»
+          const filmTitle = `${sku.material.name} ${sku.color.name}`.trim().toLowerCase();
+          if (!targetLine.film.toLowerCase().includes(filmTitle)) return false;
+        }
+        return (
+          isWidthMatch(analogGroups, u.width_mm, targetWidth) ||
+          Math.abs(u.width_mm - targetWidth) <= WIDTH_TOLERANCE_MM
+        );
       });
     },
     enabled: open,
@@ -314,7 +329,7 @@ export default function IssueRollModal({
                 },
               ]}
               locale={{
-                emptyText: "На складе нет свободных штрипсов этой ширины. Требуется нарезка целого рулона на штрипсы.",
+                emptyText: "На складе нет свободных штрипсов этой плёнки и ширины. Требуется нарезка целого рулона на штрипсы.",
               }}
             />
           </div>

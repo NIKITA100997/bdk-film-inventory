@@ -338,6 +338,7 @@ export default function FilmIssueBoardLegacy() {
             area: issueTarget.area,
             areaName: issueTarget.area_name,
             film: issueTarget.film,
+            specKey: issueTarget.spec_key,
             stripWidthMm: issueTarget.strip_width_mm ?? 0,
             toIssueM: issueTarget.to_issue_m,
           }}
