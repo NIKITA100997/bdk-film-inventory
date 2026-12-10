@@ -16,11 +16,13 @@ const r2 = (v: number) => Math.round(v * 100) / 100;
  * кромка, упаковка, п/ф). Тот же отчёт, что у мастера: переспрос сверх
  * плана и повтора, ключ операции от двойного нажатия. compact — в строку
  * таблицы, иначе — столбиком (во всплывающем окне). */
-export default function QuickReport({ row, compact = false, onDone }: { row: MonitorRow; compact?: boolean; onDone?: () => void }) {
+export default function QuickReport({ row, compact = false, initialGood = null, onDone }: {
+  row: MonitorRow; compact?: boolean; initialGood?: number | null; onDone?: () => void;
+}) {
   const qc = useQueryClient();
   const details = reportRowDetails(row);
   const left = r2(Math.max(0, row.plan - row.good));
-  const [good, setGood] = useState<number | null>(null);
+  const [good, setGood] = useState<number | null>(initialGood);
   const [defect, setDefect] = useState<number | null>(null);
   const [reason, setReason] = useState<string | undefined>();
   const [opKey, setOpKey] = useState(newOpKey);

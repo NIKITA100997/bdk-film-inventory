@@ -81,6 +81,7 @@ export default function BatchQuickReport({
   const totalGood = r2(rows.reduce((s, r) => s + (r.closed ? r.plan : Math.min(r.good, r.plan)), 0));
   const totalLeft = r2(Math.max(0, totalPlan - totalGood));
 
+  const [selectedLineId, setSelectedLineId] = useState<number | null>(null);
   const [good, setGood] = useState<number | null>(null);
   const [defect, setDefect] = useState<number | null>(null);
   const [reason, setReason] = useState<string | undefined>();
@@ -287,6 +288,17 @@ export default function BatchQuickReport({
     },
   });
 
+  const selectedRow = rows.find((row) => row.task_line_id === selectedLineId);
+  if (selectedRow) {
+    return (
+      <div style={{ display: "grid", gap: 12, justifyItems: "start" }}>
+        <Button type="link" onClick={() => setSelectedLineId(null)}>← К списку позиций</Button>
+        <QuickReport key={selectedRow.task_line_id} row={selectedRow}
+          initialGood={r2(Math.max(0, selectedRow.plan - selectedRow.good))} onDone={onDone} />
+      </div>
+    );
+  }
+
   if (rows.length === 1) {
     return <QuickReport row={rows[0]} onDone={onDone} />;
   }
@@ -381,8 +393,8 @@ export default function BatchQuickReport({
                         size="small"
                         type="link"
                         style={{ padding: "0 2px", fontSize: 11 }}
-                        title={`Заполнить остаток ${rem} шт в поле отчёта`}
-                        onClick={() => setGood(rem)}
+                        title={`Отчёт по позиции: ${r.position}`}
+                        onClick={() => setSelectedLineId(r.task_line_id)}
                       >
                         +{rem}
                       </Button>
