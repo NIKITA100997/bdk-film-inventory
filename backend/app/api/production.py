@@ -2613,7 +2613,7 @@ def _previous_stage_gaps(
             or 0.0
         )
         prev_source_total = sum(prev_sources.values())
-        if prev_source_total <= 0:
+        if prev_source_total <= 0 or reported_good >= prev_source_total:
             continue
         # Отчёт объединённой строки не содержит отдельного order_line_id,
         # поэтому известный факт распределяем по тем же долям, что и её план.
@@ -2624,7 +2624,7 @@ def _previous_stage_gaps(
             )
             for source_id in shared_sources
         )
-        if missing > 0:
+        if missing > 1e-9:
             out.append((prev_line, missing))
     return out
 
