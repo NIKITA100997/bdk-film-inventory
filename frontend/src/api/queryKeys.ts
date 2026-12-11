@@ -21,8 +21,8 @@ export type RealtimeGroup = "units" | "partUnits" | "tasks" | "approvals";
 
 export const realtimeQueryKeys: Record<RealtimeGroup, readonly (readonly string[])[]> = {
   units: [["production-tasks"], ["factoryPulse"]],
-  partUnits: [stockQueryKeys.lots, ["part-units"], ["production-tasks"], ["factoryPulse"]],
-  tasks: [["production-monitor"], ["production-tasks"], ["inbox"], ["factoryPulse"]],
+  partUnits: [stockQueryKeys.lots, ["part-units"], ["production-monitor"], ["production-tasks"], ["production-report-input-preview"], ["factoryPulse"]],
+  tasks: [["production-monitor"], ["production-tasks"], ["production-report-input-preview"], ["inbox"], ["factoryPulse"]],
   approvals: [["action-requests-summary"], ["inbox"]],
 };
 

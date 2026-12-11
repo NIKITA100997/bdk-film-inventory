@@ -393,6 +393,7 @@ def write_off_part_fifo_endpoint(
     except ValueError as e:
         raise HTTPException(status.HTTP_409_CONFLICT, str(e)) from e
     db.commit()
+    publish_event("part_units", {"action": "write_off_fifo", "part_id": payload.part_id})
     return PartWriteOffFifoOut(written_off=round(sum(float(u.quantity_pieces) for u in done), 2), units=len(done))
 
 
@@ -414,6 +415,7 @@ def write_off_part_unit_endpoint(
     except ValueError as e:
         raise HTTPException(status.HTTP_409_CONFLICT, str(e)) from e
     db.commit()
+    publish_event("part_units", {"action": "write_off", "unit_id": unit_id})
     db.refresh(target)
     return _part_unit_out_single(db, target)
 
@@ -433,6 +435,7 @@ def return_part_unit_endpoint(
     except ValueError as e:
         raise HTTPException(status.HTTP_409_CONFLICT, str(e)) from e
     db.commit()
+    publish_event("part_units", {"action": "return", "unit_id": unit_id})
     db.refresh(unit)
     return _part_unit_out_single(db, unit)
 
@@ -453,6 +456,7 @@ def adjust_part_unit_endpoint(
         occurred_at=payload.occurred_at,
     )
     db.commit()
+    publish_event("part_units", {"action": "adjust", "unit_id": unit_id})
     db.refresh(unit)
     return _part_unit_out_single(db, unit)
 

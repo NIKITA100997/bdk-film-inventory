@@ -113,6 +113,7 @@ class MonitorRow(BaseModel):
     operation_role: str | None = None
     route_terminal: bool | None = None
     prepared_pieces: float | None = None
+    glue_available_pieces: float | None = None
     part_id: int | None = None
     task_name: str | None = None
     quick: bool = False
@@ -246,6 +247,15 @@ def production_monitor(include_done: bool = False, db: Session = Depends(get_db)
         db, [orders_by_id[oid] for oid in sorted(routed_order_ids) if oid in orders_by_id],
         routed_ids, areas=area_by_code, sites=site_map,
     )
+    glue_stock = {}
+    if prep:
+        from app.services.preparation_stock import available_preparation_stock
+
+        glue_stock = available_preparation_stock(
+            db, task_lines, routes, parts,
+            {ln.id: min(float(ln.quantity_pieces), agg.get(ln.id, (0, 0, None))[0]
+                        + sum(credits.get(ln.id, {}).values())) for ln in task_lines},
+        )
     from app.services.plan_fact import line_film_deficit_pieces
     deficit_aggregates = line_film_deficit_pieces(db, [ln.id for ln, _ in lines])
 
@@ -400,6 +410,7 @@ def production_monitor(include_done: bool = False, db: Session = Depends(get_db)
                 prepared_pieces=completed_preparation_quantity(
                     routes.get(ln.id), float(ln.quantity_pieces), g + sum(credits.get(ln.id, {}).values()),
                 ),
+                glue_available_pieces=glue_stock.get(ln.id),
                 operation_role=stage_obj.role if stage_obj else None,
                 part_id=ln.part_id, task_name=t.name,
                 film_deficit_m=round(deficit_aggregates.get(ln.id, 0.0) * float(ln.length_m), 2) if ln.material_id and float(ln.length_m) > 0 else 0.0,

@@ -76,83 +76,25 @@ function partKey(position: string): { kind: string; size: string } {
   return { kind: "Прочие п/ф", size: position };
 }
 
-function getReadyToGlue(l: LineRec, opsList: string[]): {
+function getReadyToGlue(l: LineRec): {
   readyPcs: number;
-  readySets: number;
   isPanel: boolean;
   formula: string;
   laminatedPcs: number;
 } {
   const isPanel = /панел|накладк|заготовк|мдф|скин/i.test(l.invoice) || /панел|накладк|заготовк|мдф|скин/i.test(l.source);
-  const isFrame = /каркас/i.test(l.invoice) || /каркас/i.test(l.source);
-
-  const allRows = Object.values(l.ops).flat();
-  if (allRows.length && allRows.every((r) => r.route_terminal != null)) {
-    const finalRows = allRows.filter((r) => r.route_terminal);
-    const completed = (r: MonitorRow) => Math.min(r.good, r.plan);
-    const readyPcs = finalRows.reduce((sum, r) => sum + (r.prepared_pieces ?? completed(r)), 0);
-    const readySets = isPanel ? Math.floor(readyPcs / 2) : readyPcs;
-    const final = [...new Set(finalRows.map((r) => r.operation))].join(", ");
-    const laminatedPcs = allRows.filter((r) => r.operation_role === "film").reduce((sum, r) => sum + completed(r), 0);
-    return { readyPcs, readySets, isPanel, formula: "Готово по завершающим этапам: " + final + " · " + r2(readyPcs) + " шт.", laminatedPcs };
-  }
-
-  if (isFrame) {
-    const finalOp = l.ops["Сборка каркаса"]?.length ? "Сборка каркаса" : opsList.filter((op) => l.ops[op]?.length).pop() || "";
-    const rs = l.ops[finalOp] || [];
-    const readyPcs = rs.reduce((s, r) => s + (r.closed ? r.plan : Math.min(r.good, r.plan)), 0);
-    const readySets = readyPcs;
-    const formula = `Готово каркасов по этапу «${finalOp}»: ${r2(readyPcs)} шт. На 1 дверь идёт 1 каркас = ${readySets} комплектов дверей.`;
-    return { readyPcs, readySets, isPanel: false, formula, laminatedPcs: 0 };
-  }
-
-  if (isPanel) {
-    // Для панелей детали могут иметь разный маршрут:
-    // Модели с рисунком идут на фрезеровку после ламинации, а глухие (напр. Щ-12) готовы к склейке сразу после ламинации!
-    const millingRows = l.ops["Фрезеровка после ламинации"] ?? l.ops["Фрезеровка ламинир."] ?? [];
-    const lamRows = Object.values(l.ops).flat().filter((r) => r.operation_role === "film" || /^(ламинац|окутк)/i.test(r.operation ?? ""));
-
-    const laminatedPcs = lamRows.reduce((s, r) => s + (r.closed ? r.plan : Math.min(r.good, r.plan)), 0);
-
-    // Определяем модели, для которых в заказе заведена фрезеровка
-    const millingModels = new Set(
-      millingRows.map((r) => (r.position.match(/^([^\s,]+)/)?.[1] || r.position).toLowerCase())
-    );
-
-    let readyPcs = 0;
-    // 1. По деталям с фрезеровкой — готовность берется с фрезеровки
-    for (const r of millingRows) {
-      readyPcs += r.closed ? r.plan : Math.min(r.good, r.plan);
-    }
-    // 2. По деталям БЕЗ фрезеровки (глухие щитовые накладки, напр. Щ-12) — готовы сразу после ламинации
-    for (const r of lamRows) {
-      const model = (r.position.match(/^([^\s,]+)/)?.[1] || r.position).toLowerCase();
-      if (!millingModels.has(model)) {
-        readyPcs += r.closed ? r.plan : Math.min(r.good, r.plan);
-      }
-    }
-
-    // Если нет ни ламинации, ни фрезеровки — fallback на последнюю доступную операцию
-    if (!millingRows.length && !lamRows.length) {
-      const finalOp = opsList.filter((op) => l.ops[op]?.length).pop() || "";
-      const rs = l.ops[finalOp] || [];
-      readyPcs = rs.reduce((s, r) => s + (r.closed ? r.plan : Math.min(r.good, r.plan)), 0);
-    }
-
-    const readySets = Math.floor(readyPcs / 2);
-    const millingGood = millingRows.reduce((s, r) => s + (r.closed ? r.plan : Math.min(r.good, r.plan)), 0);
-    const formula = `Готово облицовочных панелей к склейке: ${r2(readyPcs)} шт..\n• Сдано на ламинации: ${r2(laminatedPcs)} шт.\n• Сдано на фрезеровке: ${r2(millingGood)} шт.`;
-
-    return { readyPcs, readySets, isPanel: true, formula, laminatedPcs };
-  }
-
-  const finalOp = opsList.filter((op) => l.ops[op]?.length).pop() || "";
-  const rs = l.ops[finalOp] || [];
-  const readyPcs = rs.reduce((s, r) => s + (r.closed ? r.plan : Math.min(r.good, r.plan)), 0);
-  return { readyPcs, readySets: readyPcs, isPanel: false, formula: `${r2(readyPcs)} шт`, laminatedPcs: 0 };
+  const rows = Object.values(l.ops).flat();
+  const known = rows.filter((row) => row.glue_available_pieces != null);
+  const readyPcs = known.reduce((sum, row) => sum + (row.glue_available_pieces ?? 0), 0);
+  const laminatedPcs = rows
+    .filter((row) => row.operation_role === "film" || /^(ламинац|окутк)/i.test(row.operation ?? ""))
+    .reduce((sum, row) => sum + Math.min(row.good, row.plan), 0);
+  const formula = known.length && known.length === rows.length
+    ? `Доступно по партиям с учётом резервов · ${r2(readyPcs)} шт.`
+    : `Доступно по подтверждённым партиям · ${r2(readyPcs)} шт. Часть маршрутов не подтверждена.`;
+  return { readyPcs, isPanel, formula, laminatedPcs };
 }
 
-/** «Подготовка к склейке» (23.10): каркасы и панели под щитовые двери по этапам. */
 export default function PrepView({
   rows,
   orderRows,
@@ -276,7 +218,7 @@ export default function PrepView({
     let panelsReady = 0;
     let panelsPlan = 0;
     for (const l of data) {
-      const { readyPcs, isPanel } = getReadyToGlue(l, ops);
+      const { readyPcs, isPanel } = getReadyToGlue(l);
       if (isPanel) {
         panelsReady += readyPcs;
         panelsPlan += l.qty;
@@ -290,19 +232,19 @@ export default function PrepView({
 
   const visibleOrderIds = new Set(data.map((line) => line.order_id));
   const glueLines = orderRows.filter((row) => row.order_id != null && visibleOrderIds.has(row.order_id)
-    && !row.closed && row.good < row.plan && /склейка/i.test(row.operation ?? ""));
+    && !row.closed && row.good < row.plan && row.area === "skleyka_shchitov");
   const glueIds = glueLines.map((row) => row.task_line_id);
   const gluePreview = useQuery({
     queryKey: ["production-report-input-preview", glueIds, "glue"],
     queryFn: async ({ signal }) => (await apiClient.post<Record<number, {
-      available: number; tracks_input: boolean; previous_warning: boolean;
+      available: number; tracks_input: boolean;
     }>>("/production-report-input-preview", glueIds, { signal })).data,
-    enabled: false,
+    enabled: glueIds.length > 0 && glueIds.length <= 500,
   });
   const allGlueInputsTracked = gluePreview.data != null && glueIds.every((id) => gluePreview.data[id]?.tracks_input);
   const glueReady = glueIds.reduce((sum, id) => {
     const input = gluePreview.data?.[id];
-    return sum + (input && !input.previous_warning ? input.available : 0);
+    return sum + (input?.available ?? 0);
   }, 0);
 
 
@@ -392,7 +334,7 @@ export default function PrepView({
       width: 150,
       align: "right",
       render: (_, l) => {
-        const { readyPcs, isPanel, formula, laminatedPcs } = getReadyToGlue(l, ops);
+        const { readyPcs, isPanel, formula, laminatedPcs } = getReadyToGlue(l);
         const isFrame = /каркас/i.test(l.invoice) || /каркас/i.test(l.source);
         if (readyPcs <= 0 && (!isPanel || !laminatedPcs)) return <span style={{ color: "#bfbfbf" }}>0</span>;
         const isFull = readyPcs >= l.qty - 1e-6;
@@ -430,7 +372,7 @@ export default function PrepView({
         let pReady = 0;
         let pPlan = 0;
         for (const l of ls) {
-          const { readyPcs, isPanel } = getReadyToGlue(l, ops);
+          const { readyPcs, isPanel } = getReadyToGlue(l);
           if (isPanel) {
             pReady += readyPcs;
             pPlan += l.qty;
@@ -478,7 +420,7 @@ export default function PrepView({
 
           </div>
           <div style={{ fontSize: 12, color: "#595959", display: "flex", gap: 16 }}>
-            <span>• Каркасы (собрано): <b>{r2(orderSummary.framesReady)}</b> из {r2(orderSummary.framesPlan)} шт</span>
+            <span>• Каркасы (доступно): <b>{r2(orderSummary.framesReady)}</b> из {r2(orderSummary.framesPlan)} шт</span>
             <span>• Облицовочные панели: <b>{r2(orderSummary.panelsReady)}</b> из {r2(orderSummary.panelsPlan)} шт</span>
           </div>
         </div>

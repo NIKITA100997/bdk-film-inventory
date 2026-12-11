@@ -75,6 +75,7 @@ export interface MonitorRow {
   operation_role?: string | null;
   route_terminal?: boolean | null;
   prepared_pieces?: number | null;
+  glue_available_pieces?: number | null;
   part_id?: number | null;
   task_name?: string | null;
   quick?: boolean;

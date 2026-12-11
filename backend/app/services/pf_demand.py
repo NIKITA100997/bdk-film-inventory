@@ -586,6 +586,35 @@ def reserves_by_part(db: Session) -> list[PartReserve]:
     return out
 
 
+def load_part_reserve_state(db: Session, part_ids: set[int], *, flush: bool = False) -> _State | None:
+    if not part_ids:
+        return None
+    has_reserve = db.query(PartReservation.id).filter(PartReservation.part_id.in_(part_ids)).first() is not None
+    has_linked = (
+        db.query(ProductionTaskLine.id)
+        .join(ProductionTask, ProductionTask.id == ProductionTaskLine.task_id)
+        .filter(ProductionTaskLine.part_id.in_(part_ids), ProductionTask.for_task_id.isnot(None))
+        .first()
+        is not None
+    )
+    if not has_reserve and not has_linked:
+        return None
+    if flush:
+        db.flush()
+    return _state(db)
+
+
+def foreign_reserve_limit(state: _State, part_id: int, task_id: int | None, allocated=None):
+    others = [s for s in state.demand.get(part_id, ()) if s.task_id != task_id and s.reserved > 0]
+    allocated = allocated or {}
+    by_owner = defaultdict(float)
+    for source in others:
+        by_owner[source.task_id] += source.reserved
+    reserved = sum(max(0.0, qty - allocated.get(owner, 0.0)) for owner, qty in by_owner.items())
+    available = max(0.0, state.stock.get(part_id, 0.0) - reserved - sum(allocated.values()))
+    return available, reserved, others
+
+
 def check_foreign_reserve(db: Session, *, part_id: int, quantity: float, task_id: int | None) -> None:
     """Запрет расходовать чужой резерв: задание task_id (None — расход без
     задания) может взять не больше остатка детали за вычетом обеспеченных
@@ -593,23 +622,12 @@ def check_foreign_reserve(db: Session, *, part_id: int, quantity: float, task_id
     резервов и без заданий п/ф «под задание» не проверяются вовсе."""
     if quantity <= 0:
         return
-    has_reserve = db.query(PartReservation.id).filter(PartReservation.part_id == part_id).first() is not None
-    has_linked = (
-        db.query(ProductionTaskLine.id)
-        .join(ProductionTask, ProductionTask.id == ProductionTaskLine.task_id)
-        .filter(ProductionTaskLine.part_id == part_id, ProductionTask.for_task_id.isnot(None))
-        .first()
-        is not None
-    )
-    if not has_reserve and not has_linked:
+    st = load_part_reserve_state(db, {part_id}, flush=True)
+    if st is None:
         return
-    db.flush()  # autoflush выключен: отчёты этой же транзакции должны быть видны
-    st = _state(db)
-    others = [s for s in st.demand.get(part_id, []) if s.task_id != task_id and s.reserved > 0]
-    reserved = sum(s.reserved for s in others)
+    available, reserved, others = foreign_reserve_limit(st, part_id, task_id)
     if reserved <= 0:
         return
-    available = st.stock.get(part_id, 0.0) - reserved
     if quantity > available + 1e-9:
         part = db.get(Part, part_id)
         tasks = ", ".join(f"№{s.task_id} ({s.reserved:g} шт)" for s in others)
