@@ -220,7 +220,12 @@ def task_previous_stage_gaps(db: Session, lines: list[ProductionTaskLine]) -> di
 def raise_previous_stage_confirmation(gaps: dict[int, tuple[ProductionTaskLine, float]]) -> None:
     if not gaps:
         return
-    names = sorted({line.part_name or "этап участка" for line, _ in gaps.values()})
+    names = set()
+    for line, _ in gaps.values():
+        stage = stage_for_line(line, None)
+        label = line.part_name or "этап участка"
+        names.add(f"{label} · {stage.name}" if stage else label)
+    names = sorted(names)
     preview = ", ".join(names[:4]) + (f" и ещё {len(names) - 4}" if len(names) > 4 else "")
     total = sum(missing for _, missing in gaps.values())
     raise HTTPException(

@@ -21,6 +21,13 @@ export interface MonitorOrder {
   customer_orders?: { id: number; invoice_no: string | null; customer: string | null }[];
 }
 
+export interface RouteDependency {
+  line_id: number;
+  operation: string;
+  site: string;
+  sequence: number;
+}
+
 export interface MonitorRow {
   task_line_id: number;
   task_id: number;
@@ -63,6 +70,9 @@ export interface MonitorRow {
    * можно ли отчитаться из монитора (без рулона и дневного плана), дата запуска заказа */
   operation?: string | null;
   op_seq?: number | null;
+  route_dependencies?: RouteDependency[] | null;
+  operation_role?: string | null;
+  route_terminal?: boolean | null;
   part_id?: number | null;
   task_name?: string | null;
   quick?: boolean;

@@ -560,8 +560,9 @@ export default function OrdersInShopView({
         (r) => r.part_id != null && (/каркас/i.test(r.position) || r.area === "uchastok_sborki_karkasov" || (r.operation || "").toLowerCase().includes("каркас")),
       );
       if (frameRows.length > 0) {
-        const plan = frameRows.reduce((s, r) => s + r.plan, 0);
-        const done = frameRows.reduce((s, r) => s + doneOf(r), 0);
+        const finalFrames = frameRows.filter((r) => r.route_terminal !== false);
+        const plan = finalFrames.reduce((s, r) => s + r.plan, 0);
+        const done = finalFrames.reduce((s, r) => s + doneOf(r), 0);
         const left = Math.max(0, plan - done);
         const isDone = left <= 0;
         milestones.push({
@@ -579,11 +580,17 @@ export default function OrdersInShopView({
       );
       if (panelRows.length > 0) {
         // Разделяем переделы: ламинация vs фрезеровка ламинированных панелей
-        const millRows = panelRows.filter((r) => r.area === "frezerovka_laminirovannykh_paneley" || (r.operation || "").toLowerCase().includes("фрезер"));
-        const lamRows = panelRows.filter((r) => r.area === "fabrika" || r.area === "uchastok_membranno_vakuumnykh_pressov" || /ламинац|окутк/i.test(r.operation || ""));
+        const millRows = panelRows.filter((r) => r.route_terminal != null ? r.operation_role === "program" : r.area === "frezerovka_laminirovannykh_paneley" || (r.operation || "").toLowerCase().includes("фрезер"));
+        const lamRows = panelRows.filter((r) => r.route_terminal != null ? r.operation_role === "film" : r.area === "fabrika" || r.area === "uchastok_membranno_vakuumnykh_pressov" || /ламинац|окутк/i.test(r.operation || ""));
 
         // Финальным этапом является фрезеровка (если в заказе есть задания фрезеровки ламин. панелей), иначе ламинация
-        const finalRows = millRows.length > 0 ? millRows : lamRows.length > 0 ? lamRows : panelRows;
+        const legacy = panelRows.filter((r) => r.route_terminal == null);
+        const legacyMill = millRows.filter((r) => r.route_terminal == null);
+        const legacyLam = lamRows.filter((r) => r.route_terminal == null);
+        const finalRows = [
+          ...panelRows.filter((r) => r.route_terminal === true),
+          ...(legacyMill.length ? legacyMill : legacyLam.length ? legacyLam : legacy),
+        ];
         const plan = finalRows.reduce((s, r) => s + r.plan, 0);
         const done = finalRows.reduce((s, r) => s + doneOf(r), 0);
         const left = Math.max(0, plan - done);
@@ -637,7 +644,9 @@ export default function OrdersInShopView({
       // 4. Полотно / Сборка / Готовая продукция
       const doorRows = orderRows.filter((r) => r.part_id == null);
       if (doorRows.length > 0) {
-        const packRows = doorRows.filter((r) => (r.operation || "").toLowerCase().includes("упаков") || r.area.toLowerCase().includes("upakov") || r.area.toLowerCase().includes("pack"));
+        const packRows = doorRows.filter((r) => r.route_terminal ?? (
+          (r.operation || "").toLowerCase().includes("упаков") || r.area.toLowerCase().includes("upakov") || r.area.toLowerCase().includes("pack")
+        ));
         const edgeRows = doorRows.filter((r) => (r.operation || "").toLowerCase().includes("кромк") || (r.operation || "").toLowerCase().includes("формат") || (r.operation || "").toLowerCase().includes("петл") || (r.operation || "").toLowerCase().includes("замок"));
         const glueRows = doorRows.filter((r) => (r.operation || "").toLowerCase().includes("склей") || (r.operation || "").toLowerCase().includes("опресс") || r.area.toLowerCase().includes("skleik") || r.area.toLowerCase().includes("press"));
 
@@ -654,9 +663,9 @@ export default function OrdersInShopView({
           milestones.push({
             key: "assembly",
             label: "Сборка",
-            badge: `📦 Упаковано: ${r2(packDone)} ✔`,
+            badge: `📦 Готово: ${r2(packDone)} ✔`,
             status: "done",
-            tooltip: `Упаковано 100% (${r2(packDone)}/${r2(packPlan)} шт)`,
+            tooltip: `Завершающий этап выполнен (${r2(packDone)}/${r2(packPlan)} шт)`,
           });
         } else if (packRows.length > 0 && packDone > 0) {
           milestones.push({

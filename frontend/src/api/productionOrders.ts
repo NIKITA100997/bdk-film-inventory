@@ -405,10 +405,13 @@ export interface TaskPrintSheet {
   area: string;
   area_name: string;
   site: string | null;
+  operation?: string | null;
+  operation_role?: string | null;
   total: number;
   tasks: { id: number; name: string; order: string | null; ship_date: string | null; order_note?: string | null }[];
   rows: {
     task_id: number;
+    route_dependencies?: import("./productionMonitor").RouteDependency[];
     name: string;
     chars: ItemChar[];
     invoice_no: string | null;

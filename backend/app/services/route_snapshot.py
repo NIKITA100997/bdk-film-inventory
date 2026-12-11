@@ -95,10 +95,31 @@ def capture_task_sites(connection, task) -> None:
     areas = {row.code: row for row in rows}
     site_id, site_name = resolve_task_site(task.area, task.lam_area, areas, sites)
     physical = areas.get(task.area)
-    task.site_snapshot = {"id": site_id, "name": site_name, "physical_id": physical.site_id if physical else None}
+    task.site_snapshot = {
+        "id": site_id, "name": site_name,
+        "physical_id": physical.site_id if physical else None,
+        "physical_name": physical.name if physical else None,
+    }
 
 
 def task_site(task, area_map=None, site_map=None, *, db=None) -> tuple[int, str]:
     if getattr(task, "site_snapshot", None) is not None:
         return task.site_snapshot["id"], task.site_snapshot["name"]
     return resolve_task_site(task.area, getattr(task, "lam_area", None), area_map, site_map, db=db)
+
+
+def operation_site(task, areas=None, sites=None, *, db=None) -> str:
+    """Площадка выполнения. Назначение ламинации хранится отдельно."""
+    _, destination = task_site(task, areas, sites, db=db)
+    if not task.lam_area:
+        return destination
+    snapshot = task.site_snapshot
+    if snapshot is not None:
+        if snapshot.get("physical_name"):
+            return snapshot["physical_name"]
+        site_id = snapshot.get("physical_id")
+    else:
+        area = areas.get(task.area) if areas is not None else db.get(Area, task.area)
+        site_id = area.site_id if area else None
+    site = (sites.get(site_id) if sites is not None else db.get(Site, site_id)) if site_id is not None else None
+    return site.name if site else destination

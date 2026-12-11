@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Literal
 
@@ -588,12 +589,21 @@ class JobCardMaterialOut(BaseModel):
     rolls_assigned: list[str] = []
 
 
+@dataclass(frozen=True)
+class RouteDependency:
+    line_id: int
+    operation: str
+    site: str
+    sequence: int
+
+
 class JobCardLineOut(BaseModel):
     id: int
     line_id: int | None = None
     line_name: str | None = None
     part_name: str | None = None
     operation_name: str | None = None
+    route_dependencies: list[RouteDependency] = Field(default_factory=list)
     dimensions: str
     length_mm: float
     width_mm: float
@@ -626,6 +636,7 @@ class JobCardOut(BaseModel):
     task_name: str | None = None
     area_code: str
     area_name: str
+    site: str | None = None
     created_at: datetime
     deadline_date: date | None = None
     order_id: int | None = None

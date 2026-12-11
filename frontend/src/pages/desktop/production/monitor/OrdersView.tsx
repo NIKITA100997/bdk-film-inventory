@@ -240,9 +240,15 @@ export function OpCell({ rs, ready, onOpenTask }: { rs: MonitorRow[] | undefined
   );
 
   const quick = rs.filter((r) => r.quick);
+  const sites = [...new Set(rs.map((row) => row.site).filter(Boolean))];
+  const inputs = [...new Set(rs.flatMap((row) =>
+    (row.route_dependencies ?? []).map((dep) => dep.operation + " (" + dep.site + ")"),
+  ))];
   const tipContent = (
     <div>
       <div><b>Этап «{rs[0]?.operation || "—"}»</b></div>
+      {sites.length > 0 && <div>{sites.join(", ")}</div>}
+      {inputs.length > 0 && <div>После: {inputs.join(", ")}</div>}
       <div>• Сдано: <b>{r2(s.done)}</b> из <b>{r2(s.plan)} шт</b> ({pct}%)</div>
       <div>• Осталось сделать: {r2(Math.max(0, s.plan - s.done))} шт</div>
       {s.defect > 0 && <div style={{ color: "#ff4d4f" }}>• Брак: {r2(s.defect)} шт</div>}

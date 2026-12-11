@@ -1,4 +1,4 @@
-import type { JobCardData } from "../api/production";
+import type { JobCardData, JobCardLine } from "../api/production";
 import { fmtDateTime } from "./dates";
 import { renderQrSvg } from "./qrSvg";
 
@@ -7,6 +7,12 @@ const esc = (v: unknown) =>
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;");
+
+function operationDetails(line: JobCardLine): string {
+  const dependencies = [...new Set((line.route_dependencies ?? []).map((dep) => dep.operation + " (" + dep.site + ")"))];
+  const labels = [line.operation_name, dependencies.length ? "После: " + dependencies.join(", ") : null];
+  return labels.filter(Boolean).map((label) => '<div class="sub">' + esc(label) + '</div>').join("");
+}
 
 /** Печать сменного наряда-задания / маршрутной карты на станок (Job Card). */
 export function printJobCard(card: JobCardData, qrDataUrl?: string) {
@@ -54,7 +60,7 @@ export function printJobCard(card: JobCardData, qrDataUrl?: string) {
       .map(
         (l, i) => `<tr>
       <td class="n">${i + 1}</td>
-      <td><b>${esc(l.part_name || "Деталь")}</b>${l.operation_name ? `<div class="sub">${esc(l.operation_name)}</div>` : ""}</td>
+      <td><b>${esc(l.part_name || "Деталь")}</b>${operationDetails(l)}</td>
       <td class="nw"><b>${esc(l.dimensions)}</b></td>
       <td>${l.program ? `<span class="cnc-badge"><b>${esc(l.program)}</b></span>` : '<span class="warn">уточнить ЧПУ</span>'}</td>
       <td>${l.instruction ? `<div class="warn">⚑ ${esc(l.instruction)}</div>` : "—"}</td>
@@ -86,7 +92,7 @@ export function printJobCard(card: JobCardData, qrDataUrl?: string) {
       .map(
         (l, i) => `<tr>
       <td class="n">${i + 1}</td>
-      <td><b>${esc(l.part_name || "Полотно")}</b>${l.operation_name ? `<div class="sub">${esc(l.operation_name)}</div>` : ""}</td>
+      <td><b>${esc(l.part_name || "Полотно")}</b>${operationDetails(l)}</td>
       <td class="nw"><b>${esc(l.dimensions)}</b></td>
       <td class="nw"><b>${esc(l.edge_type || "ABS")}</b></td>
       <td>${esc(l.edge_color || "—")}</td>
@@ -118,7 +124,7 @@ export function printJobCard(card: JobCardData, qrDataUrl?: string) {
       .map(
         (l, i) => `<tr>
       <td class="n">${i + 1}</td>
-      <td><b>${esc(l.part_name || "Каркас")}</b>${l.operation_name ? `<div class="sub">${esc(l.operation_name)}</div>` : ""}</td>
+      <td><b>${esc(l.part_name || "Каркас")}</b>${operationDetails(l)}</td>
       <td class="nw"><b>${esc(l.dimensions)}</b></td>
       <td>${l.instruction ? `<div class="warn">⚑ ${esc(l.instruction)}</div>` : esc(l.material_label || "—")}</td>
       <td>${l.program ? `<code>${esc(l.program)}</code>` : "—"}</td>
@@ -149,7 +155,7 @@ export function printJobCard(card: JobCardData, qrDataUrl?: string) {
       .map(
         (l, i) => `<tr>
       <td class="n">${i + 1}</td>
-      <td><b>${esc(l.part_name || "Деталь")}</b>${l.operation_name ? `<div class="sub">${esc(l.operation_name)}</div>` : ""}</td>
+      <td><b>${esc(l.part_name || "Деталь")}</b>${operationDetails(l)}</td>
       <td class="nw"><b>${esc(l.dimensions)}</b></td>
       <td class="q">${l.strip_width_mm ? `${Math.round(l.strip_width_mm)} мм` : "—"}</td>
       <td>${l.program ? `<code>${esc(l.program)}</code>` : "—"}${l.instruction ? `<div class="warn">⚑ ${esc(l.instruction)}</div>` : ""}</td>
@@ -235,7 +241,7 @@ export function printJobCard(card: JobCardData, qrDataUrl?: string) {
     <div>
       <div class="brand">Белорусский Дверной Комбинат (БДК) · Производство</div>
       <div class="title">СМЕННЫЙ НАРЯД-ЗАДАНИЕ № ${card.task_id}</div>
-      <div class="subtitle">Участок: <b>${esc(card.area_name)}</b> ${card.primary_line_name ? ` · Линия/Станок: <b>${esc(card.primary_line_name)}</b>` : ""}</div>
+      <div class="subtitle">Участок: <b>${esc(card.area_name)}</b> ${card.site ? " · " + esc(card.site) : ""} ${card.primary_line_name ? ` · Линия/Станок: <b>${esc(card.primary_line_name)}</b>` : ""}</div>
       <div class="meta-box">
         <div class="meta-item">Заказ: <b>${esc(card.order_name || `№${card.external_order_ref || "—"}`)}</b></div>
         <div class="meta-item">Срок сдачи: <b>${esc(card.deadline_date || "Не указан")}</b></div>

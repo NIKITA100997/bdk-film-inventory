@@ -746,6 +746,7 @@ export interface JobCardLine {
   line_name: string | null;
   part_name: string | null;
   operation_name: string | null;
+  route_dependencies?: import("./productionMonitor").RouteDependency[];
   dimensions: string;
   length_mm: number;
   width_mm: number;
@@ -778,6 +779,7 @@ export interface JobCardData {
   task_name: string | null;
   area_code: string;
   area_name: string;
+  site?: string | null;
   created_at: string;
   deadline_date: string | null;
   order_id: number | null;

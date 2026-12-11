@@ -45,6 +45,9 @@ function FilmCell({ rs }: { rs: MonitorRow[] }) {
 
 /** Этапы до склейки щитов по ходу работ (23.10). */
 function stageOf(r: MonitorRow, areaName: Map<string, string>): { label: string; seq: number } {
+  if (r.route_dependencies != null && r.operation) {
+    return { label: r.operation, seq: r.op_seq ?? 90 };
+  }
   const op = (r.operation ?? "").toLowerCase();
   if (op.includes("сборка каркас")) return { label: "Сборка каркаса", seq: 10 };
   if (op.includes("распил")) return { label: "Распил заготовок", seq: 20 };
@@ -78,6 +81,17 @@ function getReadyToGlue(l: LineRec, opsList: string[]): {
 } {
   const isPanel = /панел|накладк|заготовк|мдф|скин/i.test(l.invoice) || /панел|накладк|заготовк|мдф|скин/i.test(l.source);
   const isFrame = /каркас/i.test(l.invoice) || /каркас/i.test(l.source);
+
+  const allRows = Object.values(l.ops).flat();
+  if (allRows.length && allRows.every((r) => r.route_terminal != null)) {
+    const finalRows = allRows.filter((r) => r.route_terminal);
+    const completed = (r: MonitorRow) => r.closed ? r.plan : Math.min(r.good, r.plan);
+    const readyPcs = finalRows.reduce((sum, r) => sum + completed(r), 0);
+    const readySets = isPanel ? Math.floor(readyPcs / 2) : readyPcs;
+    const final = [...new Set(finalRows.map((r) => r.operation))].join(", ");
+    const laminatedPcs = allRows.filter((r) => r.operation_role === "film").reduce((sum, r) => sum + completed(r), 0);
+    return { readyPcs, readySets, isPanel, formula: "Готово по завершающим этапам: " + final + " · " + r2(readyPcs) + " шт.", laminatedPcs };
+  }
 
   if (isFrame) {
     const finalOp = l.ops["Сборка каркаса"]?.length ? "Сборка каркаса" : opsList.filter((op) => l.ops[op]?.length).pop() || "";
@@ -180,7 +194,7 @@ export default function PrepView({
       const st = stageOf(r, areaName);
       const pk = partKey(r.position);
       const key = `${r.order_id}|${pk.kind}|${pk.size}`;
-      seqOf.set(st.label, st.seq);
+      seqOf.set(st.label, Math.min(seqOf.get(st.label) ?? st.seq, st.seq));
       let l = map.get(key);
       if (!l) {
         const o = orderBy.get(r.order_id);

@@ -21,7 +21,9 @@ from app.models.items import Item, ItemType
 from app.models.production import PlanSlot, ProductionTask, ProductionTaskLine, ProductionTaskLineReport
 from app.models.production_orders import ORDER_RELEASED, ProductionOrder, ProductionOrderLine
 from app.models.sites import Site
-from app.services.route_snapshot import stage_for_line, task_site
+from app.schemas.production import RouteDependency
+from app.services.route_dependencies import route_links
+from app.services.route_snapshot import operation_site, stage_for_line, task_site
 from app.services.door_cols import door_cols
 from app.services.item_attrs import effective_direction
 from app.services.operation_sequence import area_operation_sequence
@@ -106,6 +108,9 @@ class MonitorRow(BaseModel):
     # участок без рулона и дневного плана, строка без плёнки и открыта
     operation: str | None = None
     op_seq: int | None = None
+    route_dependencies: list[RouteDependency] | None = None
+    operation_role: str | None = None
+    route_terminal: bool | None = None
     part_id: int | None = None
     task_name: str | None = None
     quick: bool = False
@@ -221,10 +226,23 @@ def production_monitor(include_done: bool = False, db: Session = Depends(get_db)
     site_map = {s.id: s for s in db.query(Site)}
     stage_ids = {ln.part_stage_id for ln, _ in lines if ln.part_stage_id}
     stages = {st.id: st for st in db.query(PartStage).filter(PartStage.id.in_(stage_ids or {-1}))}
-    launched = {
-        o.id: (o.released_at.date() if o.released_at else None)
-        for o in db.query(ProductionOrder).filter(ProductionOrder.id.in_({t.production_order_id for _, t in lines if t.production_order_id} or {-1}))
-    }
+    orders_by_id = {o.id: o for o in db.query(ProductionOrder).filter(ProductionOrder.id.in_(task_order_ids))}
+    launched = {o.id: o.released_at.date() if o.released_at else None for o in orders_by_id.values()}
+    routed_ids = set()
+    routed_order_ids = set()
+    for ln, task in lines:
+        ol = order_lines.get(ln.order_line_id)
+        source_ids = source_qty_by_line.get(ln.id, {})
+        source_items = (order_lines[source].item_id for source in source_ids if source in order_lines)
+        if ln.route_snapshot and task.production_order_id and (
+            (ol and direction(ol.item_id) == "shield") or any(direction(item_id) == "shield" for item_id in source_items)
+        ):
+            routed_ids.add(ln.id)
+            routed_order_ids.add(task.production_order_id)
+    routes = route_links(
+        db, [orders_by_id[oid] for oid in sorted(routed_order_ids) if oid in orders_by_id],
+        routed_ids, areas=area_by_code, sites=site_map,
+    )
     from app.services.plan_fact import line_film_deficit_pieces
     deficit_aggregates = line_film_deficit_pieces(db, [ln.id for ln, _ in lines])
 
@@ -315,8 +333,9 @@ def production_monitor(include_done: bool = False, db: Session = Depends(get_db)
             t.is_active and not ln.is_closed
             and (
                 ln.material_id is None
-                or "ламинац" in op_name.lower()
-                or "окутк" in op_name.lower()
+                or (stage_obj.role == "film" if ln.route_snapshot and stage_obj else (
+                    "ламинац" in op_name.lower() or "окутк" in op_name.lower()
+                ))
                 or t.area in ("fabrika", "uchastok_membranno_vakuumnykh_pressov", "uchastok_laminatsii_naruzhnikh_tselnolistovykh_paneley_metallicheskikh_dverey", "tselnolistovye_dveri", "uchastok_laminatsii_obemnykh_filenok")
                 or not (area_obj and area_obj.requires_roll_on_report)
             )
@@ -331,7 +350,7 @@ def production_monitor(include_done: bool = False, db: Session = Depends(get_db)
                 part_size = re.sub(r"\s*[хx×]\s*", "×", part_dims.group(), flags=re.I)
             elif part.width_mm and part.length_m:
                 part_size = f"{float(part.width_mm):g}×{float(part.length_m) * 1000:g}"
-        lamination_area = area_by_code.get(t.lam_area) if t.lam_area else None
+        lamination_site = task_site(t, area_by_code, site_map)[1] if t.lam_area else None
         row_size = dc.get("size", "")
         if not row_size:
             m_sz = re.search(r"(\d+(?:[.,]\d+)?\s*[хx]\s*\d+(?:\s*[хx]\s*\d+)?)", position)
@@ -361,7 +380,7 @@ def production_monitor(include_done: bool = False, db: Session = Depends(get_db)
                 order_line_id=ol.id if ol else None, line_qty=float(ol.quantity) if ol else None,
                 series=dc.get("series", "") or ", ".join(sorted({src["series"] for src in source_orders if src["series"]})),
                 size=row_size, part_size=part_size, door_sizes=sorted(door_sizes),
-                lamination_area_name=lamination_area.name if lamination_area else None,
+                lamination_area_name=lamination_site,
                 color=row_color, source=dc.get("source", "") or position,
                 source_orders=source_orders,
                 source_missing=has_missing_order_source(
@@ -372,6 +391,9 @@ def production_monitor(include_done: bool = False, db: Session = Depends(get_db)
                 ),
                 operation=op_name,
                 op_seq=op_sequence,
+                route_dependencies=routes[ln.id].previous if ln.id in routes else None,
+                route_terminal=routes[ln.id].terminal if ln.id in routes else None,
+                operation_role=stage_obj.role if stage_obj else None,
                 part_id=ln.part_id, task_name=t.name,
                 film_deficit_m=round(deficit_aggregates.get(ln.id, 0.0) * float(ln.length_m), 2) if ln.material_id and float(ln.length_m) > 0 else 0.0,
                 quick=is_quick,
@@ -381,7 +403,7 @@ def production_monitor(include_done: bool = False, db: Session = Depends(get_db)
                 thickness_mm=ths.get(ln.thickness_id) if ln.thickness_id else None,
                 width_mm=float(ln.width_mm) if getattr(ln, "width_mm", None) else None,
                 height_mm=round(float(ln.length_m) * 1000.0, 1) if getattr(ln, "length_m", None) and float(ln.length_m) > 0 else None,
-                site=task_site(t, area_by_code, site_map)[1],
+                site=operation_site(t, area_by_code, site_map),
             )
         )
         area_codes.add(t.area)

@@ -18,6 +18,8 @@ from app.models.items import Item
 from app.models.sites import Site
 from app.services.task_line_sources import has_missing_order_source, source_allocations
 from app.services.door_cols import door_cols
+from app.services.route_dependencies import route_links
+from app.services.route_snapshot import frozen_stages, operation_site, stage_for_line, task_site
 from app.services.type_rules import item_chars_cached
 
 
@@ -35,7 +37,7 @@ def _panel_info(db: Session, ln: ProductionTaskLine, ol, cache: dict) -> dict | 
     if not ln.part_id and not is_panel_line:
         return None
 
-    key = (ln.part_id or 0, ln.task.production_order_id if ln.task else 0, pname)
+    key = (ln.part_id or 0, ln.task.production_order_id if ln.task else 0, pname, ln.part_stage_id)
     if key in cache:
         return cache[key]
 
@@ -93,7 +95,14 @@ def _panel_info(db: Session, ln: ProductionTaskLine, ol, cache: dict) -> dict | 
         sand = color
     else:
         sanded = False
-        if ln.part_id and ln.task and ln.task.production_order_id:
+        frozen = frozen_stages(ln)
+        if frozen is not None:
+            current = stage_for_line(ln, None)
+            sanded = current is not None and any(
+                stage.sequence_order <= current.sequence_order and "шлиф" in stage.name.lower()
+                for stage in frozen
+            )
+        elif ln.part_id and ln.task and ln.task.production_order_id:
             sanded = bool(
                 db.query(ProductionTaskLine.id)
                 .join(ProductionTask, ProductionTask.id == ProductionTaskLine.task_id)
@@ -160,10 +169,16 @@ def _components(db: Session, ln: ProductionTaskLine) -> list[tuple[str, float]]:
     from app.models.items import Item, ItemComponent
 
     if ln.component_snapshot is not None:
-        return [
-            (row["print_name"], row["qty_per_unit"] * float(ln.quantity_pieces))
-            for row in ln.component_snapshot if row["print_name"] is not None
-        ]
+        out = []
+        for row in ln.component_snapshot:
+            name = row.get("print_name")
+            if "print_name" not in row:
+                item = db.get(Item, row["component_item_id"])
+                if item and not item.stages and item.kind and item.kind.code in ("pf", "material"):
+                    name = item.name
+            if name is not None:
+                out.append((name, row["qty_per_unit"] * float(ln.quantity_pieces)))
+        return out
 
     part = db.get(Part, ln.part_id) if ln.part_id else None
     item_id = part.item_id if part and part.item_id else None
@@ -219,30 +234,45 @@ def print_sheets(db: Session, tasks: list[ProductionTask]) -> list[dict]:
     mats = {m.id: m.name for m in db.query(Material)}
     cols = {c.id: c.name for c in db.query(Color)}
     ths = {t.id: float(t.value_mm) for t in db.query(Thickness)}
-    by_area: dict[str, dict] = {}
+    areas = {area.code: area for area in db.query(Area)}
+    sites = {site.id: site for site in db.query(Site)}
+    orders = {order.id: order for order in db.query(ProductionOrder).filter(ProductionOrder.id.in_(task_order_ids))}
+    routed_ids = {
+        line.id for line in lines if line.route_snapshot and not line.production_closed and allocations.get(line.id)
+    }
+    routed_order_ids = {task.production_order_id for task in tasks if any(line.id in routed_ids for line in task.lines)}
+    routes = route_links(
+        db, [orders[oid] for oid in sorted(routed_order_ids & orders.keys())], routed_ids, areas=areas, sites=sites,
+    )
+    by_area: dict[tuple, dict] = {}
     panel_cache: dict = {}
     for t in sorted(tasks, key=lambda t: t.id):
-        area = db.get(Area, t.area)
-        site = db.get(Site, area.site_id) if area is not None and area.site_id else None
-        # ведомость распила / фрезеровки панелей — отдельно под ламинацию на Фабрике и на Северном (20.10)
-        dest = db.get(Area, t.lam_area) if t.lam_area else None
-        dest_site = db.get(Site, dest.site_id) if dest is not None and dest.site_id else None
-        lam = f" — для ламинации: {dest_site.name if dest_site else (dest.name if dest else t.lam_area)}" if t.lam_area else ""
-        sheet = by_area.setdefault(t.area + (f">{t.lam_area}" if t.lam_area else ""), {
-            "area": t.area, "area_name": (area.name if area else t.area) + lam, "site": site.name if site else None,
-            "tasks": [], "rows": [], "components": {}, "groups": {},
-        })
-        order = db.get(ProductionOrder, t.production_order_id) if t.production_order_id else None
-        sheet["tasks"].append({
+        area = areas.get(t.area)
+        site_id, site_name = task_site(t, areas, sites)
+        site = operation_site(t, areas, sites)
+        lam = f" — для ламинации: {site_name}" if t.lam_area else ""
+        order = orders.get(t.production_order_id)
+        task_entry = {
             "id": t.id, "name": t.name,
             "order": f"№{order.id} «{order.name}»" if order else None,
             "ship_date": order.ship_date.isoformat() if order and order.ship_date else None,
-            # шапка каждого задания (13.10): общий заказ и его комментарий
             "order_note": (order.note or "").strip() or None if order else None,
-        })
+        }
         for ln in t.lines:
             if ln.production_closed:
                 continue
+            stage = stage_for_line(ln, None)
+            area_name = area.name if area else t.area
+            title = f"{stage.name} · {area_name}" if stage and stage.name != area_name else area_name
+            operation = (stage.name, stage.sequence_order, stage.role) if stage else None
+            key = (t.area, t.lam_area, site, site_id, site_name, operation)
+            sheet = by_area.setdefault(key, {
+                "area": t.area, "area_name": title + lam, "site": site, "operation_role": stage.role if stage else None,
+                "operation": stage.name if stage else None, "operation_sequence": stage.sequence_order if stage else None,
+                "tasks": [], "rows": [], "components": {}, "groups": {},
+            })
+            if task_entry not in sheet["tasks"]:
+                sheet["tasks"].append(task_entry)
             ol = db.get(ProductionOrderLine, ln.order_line_id) if ln.order_line_id else None
             source_orders = []
             for source_order_line_id, source_qty in sorted(allocations.get(ln.id, {}).items()):
@@ -332,18 +362,28 @@ def print_sheets(db: Session, tasks: list[ProductionTask]) -> list[dict]:
                 frame_spec = ""
                 panel_spec = ""
                 foam_spec = ""
-                if ol and ol.item_id:
+                if ln.component_snapshot is not None and stage:
+                    component_ids = [
+                        row["component_item_id"] for row in ln.component_snapshot if row["stage_id"] == stage.id
+                    ]
+                elif ol and ol.item_id:
                     from app.models.items import ItemComponent
-                    for c in db.query(ItemComponent).filter(ItemComponent.parent_item_id == ol.item_id):
-                        ci = db.get(Item, c.component_item_id)
-                        if ci:
-                            if "каркас" in ci.name.lower():
-                                frame_spec = ci.name
-                            elif "панел" in ci.name.lower():
-                                panel_spec = f"2 шт. {ci.name}"
-                            elif "пенопласт" in ci.name.lower():
-                                foam_spec = ci.name
-                if not frame_spec and sz:
+                    component_ids = [
+                        iid for (iid,) in db.query(ItemComponent.component_item_id)
+                        .filter(ItemComponent.parent_item_id == ol.item_id)
+                    ]
+                else:
+                    component_ids = []
+                for component_id in component_ids:
+                    ci = db.get(Item, component_id)
+                    if ci:
+                        if "каркас" in ci.name.lower():
+                            frame_spec = ci.name
+                        elif "панел" in ci.name.lower():
+                            panel_spec = f"2 шт. {ci.name}"
+                        elif "пенопласт" in ci.name.lower():
+                            foam_spec = ci.name
+                if not frame_spec and sz and stage is None:
                     parts = sz.split("х")
                     if len(parts) == 2:
                         try:
@@ -367,6 +407,8 @@ def print_sheets(db: Session, tasks: list[ProductionTask]) -> list[dict]:
             )
             sheet["rows"].append({
                 "task_id": t.id,
+                "task_line_id": ln.id,
+                "route_dependencies": [vars(dep) for dep in routes[ln.id].previous] if ln.id in routes else [],
                 "name": ln.part_name or "",
                 "chars": row_chars,
                 **cols_data,
@@ -414,4 +456,8 @@ def print_sheets(db: Session, tasks: list[ProductionTask]) -> list[dict]:
             {"name": n, "qty": round(q, 2), "comment": _cut_comment(n)}
             for n, q in sorted(s["components"].items(), key=lambda pair: component_sort_key(pair[0]))
         ]
-    return sorted(out, key=lambda s: (min((r["date_from"] or "9999") for r in s["rows"]) if s["rows"] else "9999", s["area_name"]))
+    return sorted(out, key=lambda sheet: (
+        sheet["operation_sequence"] if sheet["operation_sequence"] is not None else 1000,
+        min((row["date_from"] or "9999" for row in sheet["rows"]), default="9999"),
+        sheet["area_name"],
+    ))

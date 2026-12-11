@@ -6,6 +6,15 @@ const esc = (v: unknown) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g,
 const dm = (s: string | null) => (s ? `${s.slice(8, 10)}.${s.slice(5, 7)}` : "");
 const period = (a: string | null, b: string | null) => (a && b && a !== b ? `${dm(a)}—${dm(b)}` : dm(a));
 type PrintSource = NonNullable<TaskPrintSheet["rows"][number]["source_orders"]>[number];
+function dependencyLabel(row: TaskPrintSheet["rows"][number]): string {
+  return [...new Set((row.route_dependencies ?? []).map((dep) => dep.operation + " (" + dep.site + ")"))]
+    .sort((a, b) => a.localeCompare(b, "ru")).join(", ");
+}
+
+function dependencyLine(label: string): string {
+  return label ? '<div class="sub">После: ' + esc(label) + "</div>" : "";
+}
+
 function sourceDetailsRow(sources: PrintSource[] | undefined, colSpan: number, sourceMissing = false, includeSingle = false): string {
   const totals = new Map<string, { invoice: string; series: string; qty: number }>();
   for (const source of sources ?? []) {
@@ -82,7 +91,7 @@ function orderHead(s: TaskPrintSheet): { title: string; html: string } {
 
 /** Ведомость панелей (фрезеровка / распил / шлифовка МДФ). */
 function panelPage(s: TaskPrintSheet, now: string): string {
-  const isCncArea = /фрезер|чпу/i.test(s.area_name || "");
+  const isCncArea = s.operation_role === "program" || /фрезер|чпу/i.test(s.area_name || "");
   const groups = new Map<
     string,
     {
@@ -96,6 +105,7 @@ function panelPage(s: TaskPrintSheet, now: string): string {
       done: number;
       name: string;
       sources: Map<number, PrintSource>;
+      dependencies: string;
       sourceMissing: boolean;
     }
   >();
@@ -104,7 +114,8 @@ function panelPage(s: TaskPrintSheet, now: string): string {
     const blank = p.blank || r.size || "";
     const series = p.series || r.series || "";
     const mdf = p.mdf || (r.name.includes("Kastamonu") ? "Kastamonu" : r.name.includes("Беларусь") ? "Беларусь" : "МДФ");
-    const k = [mdf, p.sand, r.program ?? "", r.instruction ?? "", series, blank, r.panel ? "" : r.name].join("|");
+    const dependencies = dependencyLabel(r);
+    const k = JSON.stringify([mdf, p.sand, r.program ?? "", r.instruction ?? "", series, blank, r.panel ? "" : r.name, dependencies]);
     const g =
       groups.get(k) ?? {
         ...p,
@@ -117,6 +128,7 @@ function panelPage(s: TaskPrintSheet, now: string): string {
         done: 0,
         name: r.panel ? "" : r.name,
         sources: new Map(),
+        dependencies,
         sourceMissing: false,
       };
     g.qty += r.qty;
@@ -136,7 +148,7 @@ function panelPage(s: TaskPrintSheet, now: string): string {
     .map(
       (g, i) => `<tr>
 <td class="n">${i + 1}</td><td><b>${esc(g.mdf || "МДФ")}</b></td><td>${esc(g.sand || "—")}</td>
-<td>${g.program ? `<span class="cnc-badge"><b>${esc(g.program)}</b></span>` : isCncArea ? '<span class="warn">уточнить программу</span>' : esc(g.name)}${g.instruction ? `<div class="sub-warn">⚑ ${esc(g.instruction)}</div>` : ""}</td>
+<td>${g.program ? `<span class="cnc-badge"><b>${esc(g.program)}</b></span>` : isCncArea ? '<span class="warn">уточнить программу</span>' : esc(g.name)}${g.instruction ? `<div class="sub-warn">⚑ ${esc(g.instruction)}</div>` : ""}${dependencyLine(g.dependencies)}</td>
 <td><b>${esc(g.series || "—")}</b></td><td class="nw"><b>${esc(g.blank || "—")}</b></td>
 <td class="q"><b>${Math.round(g.qty * 100) / 100}</b></td><td class="q">${g.done ? Math.round(g.done * 100) / 100 : ""}</td>
 <td class="w"></td><td class="w"></td><td class="w"></td>
@@ -187,7 +199,7 @@ ${r.invoice_no ? `<td class="nw">${esc(r.invoice_no)}</td>` : r.source_missing ?
 <td class="q"><b>${Math.round(r.qty * 100) / 100}</b></td>
 <td><b>${esc(r.skleyka?.frame || "—")}</b></td>
 <td>${esc(r.skleyka?.panels || "—")}</td>
-<td>${esc(r.skleyka?.foam || "—")}</td>
+<td>${esc(r.skleyka?.foam || "—")}${dependencyLine(dependencyLabel(r))}</td>
 <td class="q">${r.done ? Math.round(r.done * 100) / 100 : ""}</td>
 <td class="w"></td><td class="w"></td><td class="w"></td>
 </tr>${sourceDetailsRow(r.source_orders, head.length)}`,
@@ -267,13 +279,13 @@ export function printTaskSheets(sheets: TaskPrintSheet[], title = "Задани�
   const pages = sheets
     .map((s) => {
       const areaLow = (s.area_name || "").toLowerCase();
-      const isPanelArea = /фрезер|шлиф.*панел|распил.*мдф|склейк.*мдф|панел|мдф/i.test(areaLow);
+      const isPanelArea = s.operation_role === "program" || /фрезер|шлиф.*панел|распил.*мдф|склейк.*мдф|панел|мдф/i.test(areaLow);
       if (isPanelArea && (s.rows.some((r) => r.panel) || s.rows.some((r) => r.program))) return panelPage(s, now);
 
       const isSkleykaArea = /склейк.*щит|skleyka_shchitov/i.test(areaLow);
       if (isSkleykaArea && s.rows.some((r) => r.skleyka)) return skleykaPage(s, now);
 
-      if ((s.groups ?? []).length > 0 && (s.groups ?? []).length < s.rows.length && !s.rows.some((r) => r.size || r.series)) {
+      if ((s.groups ?? []).length > 0 && (s.groups ?? []).length < s.rows.length && !s.rows.some((r) => r.size || r.series || (r.route_dependencies?.length ?? 0) > 0)) {
         return groupsPage(s, now);
       }
 
@@ -313,7 +325,7 @@ export function printTaskSheets(sheets: TaskPrintSheet[], title = "Задани�
 <td class="n">${i + 1}</td>
 ${hasInv ? `<td class="nw">${esc(r.invoice_no ?? "")}</td>` : ""}
 ${hasSeries ? `<td class="nw"><b>${esc(r.series ?? "")}</b></td>` : ""}
-<td><b>${esc(displayName)}</b>${showSourceSub ? `<div class="sub">${esc(r.source)}</div>` : ""}${r.source_missing ? '<div class="warn">Источник счёта и серии не восстановлен — требуется сверка</div>' : ""}</td>
+<td><b>${esc(displayName)}</b>${showSourceSub ? `<div class="sub">${esc(r.source)}</div>` : ""}${r.source_missing ? '<div class="warn">Источник счёта и серии не восстановлен — требуется сверка</div>' : ""}${dependencyLine(dependencyLabel(r))}</td>
 ${hasSize ? `<td class="nw"><b>${esc(r.size ?? "")}</b></td>` : ""}
 ${hasColor ? `<td>${esc(r.color ?? "")}</td>` : ""}
 <td class="q"><b>${Math.round(r.qty * 100) / 100}</b></td>

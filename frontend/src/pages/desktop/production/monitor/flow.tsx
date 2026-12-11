@@ -52,10 +52,39 @@ export function computeFlow(lines: LineRec[], ops: string[]): Flow {
     const done = mine.map((op) => doneOf(l.ops[op]));
     const plan = mine.map((op) => planOf(l.ops[op]));
     const rec: Record<string, { ready: number; inWork: number }> = {};
+    const rows = mine.flatMap((op) => l.ops[op]);
+    const byId = new Map(rows.map((r) => [r.task_line_id, r]));
+    const successors = new Map<number, MonitorRow[]>();
+    const predecessors = new Map<number, MonitorRow[]>();
+    for (const row of rows) {
+      for (const dep of row.route_dependencies ?? []) {
+        const previous = byId.get(dep.line_id);
+        if (previous && previous.part_id === row.part_id) {
+          const incoming = predecessors.get(row.task_line_id) ?? [];
+          const outgoing = successors.get(previous.task_line_id) ?? [];
+          incoming.push(previous);
+          outgoing.push(row);
+          predecessors.set(row.task_line_id, incoming);
+          successors.set(previous.task_line_id, outgoing);
+        }
+      }
+    }
     mine.forEach((op, k) => {
-      const received = k === 0 ? plan[0] : Math.min(done[k - 1], plan[k]);
-      const inWork = Math.max(0, received - done[k]);
-      const ready = k < mine.length - 1 ? Math.max(0, done[k] - done[k + 1]) : 0;
+      const operationRows = l.ops[op];
+      let inWork = Math.max(0, (k === 0 ? plan[0] : Math.min(done[k - 1], plan[k])) - done[k]);
+      let ready = k < mine.length - 1 ? Math.max(0, done[k] - done[k + 1]) : 0;
+      if (operationRows.every((row) => row.route_dependencies != null)) {
+        inWork = 0;
+        ready = 0;
+        for (const row of operationRows) {
+          const finishedHere = doneOf([row]);
+          const inputs = predecessors.get(row.task_line_id);
+          const outputs = successors.get(row.task_line_id);
+          const received = inputs ? Math.min(doneOf(inputs), row.plan) : row.plan;
+          inWork += Math.max(0, received - finishedHere);
+          if (outputs) ready += Math.max(0, finishedHere - doneOf(outputs));
+        }
+      }
       rec[op] = { ready, inWork };
       const a = acc.get(op)!;
       a.plan += plan[k];

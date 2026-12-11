@@ -23,6 +23,8 @@ from app.schemas.production import (
     ProductionTaskOut,
 )
 from app.services.door_cols import door_cols
+from app.services.route_dependencies import route_links
+from app.services.route_snapshot import operation_site
 
 
 def build_job_card(
@@ -39,6 +41,8 @@ def build_job_card(
         if task.production_order_id
         else None
     )
+    routed_ids = {line.id for line in task.lines if line.route_snapshot}
+    routes = route_links(db, [order], routed_ids) if order and routed_ids else {}
     order_name = order.name if order else None
     order_note = order.note if order else None
     deadline_date = order.ship_date if order else None
@@ -111,6 +115,7 @@ def build_job_card(
                 line_name=l.line_name,
                 part_name=l.part_name,
                 operation_name=l.operation_name,
+                route_dependencies=routes[l.id].previous if l.id in routes else [],
                 dimensions=dims_str,
                 length_mm=len_mm,
                 width_mm=w_mm,
@@ -224,6 +229,7 @@ def build_job_card(
         task_name=task.name,
         area_code=task.area,
         area_name=area_name,
+        site=operation_site(task, db=db),
         created_at=task.created_at,
         deadline_date=deadline_date,
         order_id=task.production_order_id,

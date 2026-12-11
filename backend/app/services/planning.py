@@ -463,11 +463,11 @@ def order_chains(db: Session, order: ProductionOrder) -> OrderChains:
         chain.sort(key=lambda ln: stage_of[ln.id].sequence_order if ln.id in stage_of else 0)
     parts = {p.id: p for p in db.query(Part).filter(Part.id.in_({o for _, o in chains if o}))} if chains else {}
     consumers: dict[ChainKey, list[int]] = {}
+    legacy_components: dict[int, list[ItemComponent]] = {}
     for (ol, owner) in chains:
         if owner is None:
             continue
         part = parts.get(owner)
-        comps = db.query(ItemComponent).filter(ItemComponent.component_item_id == part.item_id).all() if part and part.item_id else []
         found = []
         for ln in by_source[ol]:
             st = stage_of.get(ln.id)
@@ -481,10 +481,17 @@ def order_chains(db: Session, order: ProductionOrder) -> OrderChains:
                     for c in ln.component_snapshot
                 ):
                     found.append(ln.id)
-            else:
+            elif part and part.item_id:
+                if part.item_id not in legacy_components:
+                    legacy_components[part.item_id] = (
+                        db.query(ItemComponent).filter(ItemComponent.component_item_id == part.item_id).all()
+                    )
                 live = live_stages[st.id]
                 first = min(live.item.stages, key=lambda x: x.sequence_order).id if live.item and live.item.stages else live.id
-                if any(c.parent_item_id == st.item_id and (c.stage_id or first) in inputs for c in comps):
+                if any(
+                    c.parent_item_id == st.item_id and (c.stage_id or first) in inputs
+                    for c in legacy_components[part.item_id]
+                ):
                     found.append(ln.id)
         consumers[(ol, owner)] = found
     return OrderChains(lines=lines, task_of=task_of, stage_of=stage_of, chains=dict(chains), consumers=consumers)
@@ -502,30 +509,36 @@ def order_edges(oc: OrderChains) -> list[tuple[int, int]]:
     return edges
 
 
+def route_predecessors(oc: OrderChains, source_id: int | None) -> dict[int, set[int]]:
+    """Прямые зависимости в разрезе исходной строки заказа."""
+    predecessors: dict[int, set[int]] = defaultdict(set)
+    for key, chain in oc.chains.items():
+        if key[0] != source_id:
+            continue
+        stages: dict[int, set[int]] = defaultdict(set)
+        for row in chain:
+            stage = oc.stage_of.get(row.id)
+            if stage is not None:
+                stages[stage.sequence_order].add(row.id)
+        previous: set[int] = set()
+        for sequence in sorted(stages):
+            current = stages[sequence]
+            for current_id in current:
+                predecessors[current_id].update(previous)
+            previous = current
+        for consumer_id in oc.consumers.get(key, []):
+            predecessors[consumer_id].update(previous - {consumer_id})
+
+    return dict(predecessors)
+
+
 def previous_order_line_sources(
     oc: OrderChains, line_id: int, source_ids: set[int]
 ) -> dict[int, set[int]]:
     """Операции, от которых зависит строка, отдельно для каждого заказа-источника."""
     result: dict[int, set[int]] = defaultdict(set)
     for source_id in source_ids:
-        predecessors: dict[int, set[int]] = defaultdict(set)
-        for key, chain in oc.chains.items():
-            if key[0] != source_id:
-                continue
-            stages: dict[int, set[int]] = defaultdict(set)
-            for row in chain:
-                stage = oc.stage_of.get(row.id)
-                if stage is not None:
-                    stages[stage.sequence_order].add(row.id)
-            previous: set[int] = set()
-            for sequence in sorted(stages):
-                current = stages[sequence]
-                for current_id in current:
-                    predecessors[current_id].update(previous)
-                previous = current
-            for consumer_id in oc.consumers.get(key, []):
-                predecessors[consumer_id].update(previous - {consumer_id})
-
+        predecessors = route_predecessors(oc, source_id)
         seen = {line_id}
         pending = list(predecessors.get(line_id, set()))
         while pending:
