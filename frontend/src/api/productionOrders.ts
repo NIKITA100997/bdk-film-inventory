@@ -68,6 +68,7 @@ export const setOrderLinesOption = async (
 ): Promise<ProductionOrder> => (await apiClient.post<ProductionOrder>(`/production-orders/${orderId}/lines/options`, payload)).data;
 
 export interface ProductionOrder {
+  rework_origin?: { order_id: number; report_id: number; task_id: number } | null;
   id: number;
   name: string;
   /** из каких заказов клиентов собран (28.10) */
@@ -241,7 +242,7 @@ export interface OrderTask {
   plan_to?: string | null;
 }
 
-export type OrderKind = "customer" | "stock";
+export type OrderKind = "customer" | "stock" | "rework";
 
 export interface OrderInput {
   name: string;

@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app.models.areas import Area
 from app.models.dictionaries import PartStage
 from app.models.finished_goods import FG_RECEIPT, FgMove
-from app.models.production import ProductionTaskLine, ProductionTaskLineReport
+from app.models.production import DefectReplacement, DefectReplacementStep, ProductionTaskLine, ProductionTaskLineReport
 from app.models.production_orders import ProductionOrderLine
 from app.services.route_snapshot import frozen_stages
 
@@ -34,7 +34,14 @@ def receive_from_report(db: Session, *, line: ProductionTaskLine, stage: PartSta
     last_operation = (route[-1].id == stage.id and route[-1].part_id is None) if route else is_last_item_operation(db, stage)
     if not last_operation:
         return None
-    ol = db.get(ProductionOrderLine, line.order_line_id)
+    order_line_id = line.order_line_id
+    step = db.get(DefectReplacementStep, line.id)
+    if step is not None:
+        replacement = db.get(DefectReplacement, step.replacement_id)
+        if replacement.final_line_id != line.id:
+            return None
+        order_line_id = replacement.order_line_id
+    ol = db.get(ProductionOrderLine, order_line_id)
     if ol is None:
         return None
     area = db.get(Area, line.task.area)

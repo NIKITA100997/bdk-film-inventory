@@ -16,7 +16,7 @@ interface ReplacementInfo {
   remaining: number;
   pooled?: boolean;
   sources: { id: number; name: string; invoice: string | null; quantity: number }[];
-  replacements: { id: number; quantity: number; task_ids: number[] }[];
+  replacements: { id: number; quantity: number; order_id?: number | null; task_ids: number[] }[];
 }
 
 export function ReplacementDialog({ reportId, onClose, onGo }: { reportId: number; onClose: () => void; onGo: () => void }) {
@@ -35,7 +35,7 @@ export function ReplacementDialog({ reportId, onClose, onGo }: { reportId: numbe
       (await apiClient.post<ReplacementInfo>(path, payload)).data,
     onSuccess: (info) => {
       cache.setQueryData(key, info);
-      for (const prefix of ["production-monitor", "production-tasks", "production-defects"]) {
+      for (const prefix of ["production-monitor", "production-tasks", "production-defects", "production-orders"]) {
         void cache.invalidateQueries({ queryKey: [prefix] });
       }
       setSource(undefined);
@@ -62,7 +62,7 @@ export function ReplacementDialog({ reportId, onClose, onGo }: { reportId: numbe
           {info.replacements.map((replacement) => (
             <Space key={replacement.id} wrap>
               Замена {replacement.quantity} шт
-              {replacement.task_ids.map((id) => (
+              {replacement.order_id ? <Link to={`/production-orders/${replacement.order_id}`} onClick={onGo}>Заказ №{replacement.order_id}</Link> : replacement.task_ids.map((id) => (
                 <Link key={id} to={`/production-tasks?task=${id}`} onClick={onGo}>Задание №{id}</Link>
               ))}
             </Space>

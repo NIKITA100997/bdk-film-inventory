@@ -1,6 +1,7 @@
 """Linked replacement work and quantity holds for rejected production pieces."""
 
 from collections import defaultdict
+from datetime import datetime, timezone
 from math import ceil
 
 from fastapi import HTTPException
@@ -11,7 +12,7 @@ from app.models.production import (
     DefectReplacement, DefectReplacementHold, DefectReplacementStep,
     ProductionTask, ProductionTaskLine, ProductionTaskLineReport,
 )
-from app.models.production_orders import ProductionOrder, ProductionOrderLine
+from app.models.production_orders import ORDER_RELEASED, ProductionOrder, ProductionOrderLine
 from app.services.planning import order_chains, previous_order_line_sources, route_predecessors
 from app.services.task_line_sources import allocate_source_quantities, source_allocations
 
@@ -114,6 +115,9 @@ def report_replacements(db: Session, report: ProductionTaskLineReport) -> dict:
         "replacements": [
             {
                 "id": case.id, "quantity": case.quantity,
+                "order_id": db.query(ProductionTask.production_order_id).join(
+                    ProductionTaskLine, ProductionTaskLine.task_id == ProductionTask.id,
+                ).filter(ProductionTaskLine.id == case.final_line_id).scalar(),
                 "task_ids": [task_id for (task_id,) in db.query(ProductionTaskLine.task_id)
                     .join(DefectReplacementStep, DefectReplacementStep.line_id == ProductionTaskLine.id)
                     .filter(DefectReplacementStep.replacement_id == case.id).order_by(ProductionTaskLine.id)],
@@ -203,14 +207,35 @@ def _launch_for_source(db: Session, report: ProductionTaskLineReport, source: di
                 downstream[candidate.id] = ceil(target_plan * quantity / source["quantity"])
 
     lock_lines(db, {line.id, *downstream})
+    replacement_order_id = db.query(ProductionTask.production_order_id).join(
+        ProductionTaskLine, ProductionTaskLine.task_id == ProductionTask.id,
+    ).join(DefectReplacement, DefectReplacement.final_line_id == ProductionTaskLine.id).filter(
+        DefectReplacement.report_id == report.id, ProductionTask.production_order_id.is_not(None),
+    ).limit(1).scalar()
+    replacement_order = db.get(ProductionOrder, replacement_order_id) if replacement_order_id else None
+    if replacement_order is None:
+        replacement_order = ProductionOrder(
+            name=f"Переделка брака · заказ №{order.id} · отчёт №{report.id}",
+            status=ORDER_RELEASED, released_at=datetime.now(timezone.utc), created_by=user_id,
+            kind="rework", release_settings={"rework_origin": {"order_id": order.id, "report_id": report.id, "task_id": line.task_id}}, note=f"Исходное задание №{line.task_id}",
+        )
+    from app.models.dictionaries import Part
+    original_source = db.get(ProductionOrderLine, source_id)
+    part = db.get(Part, line.part_id) if line.part_id else None
+    replacement_source = ProductionOrderLine(
+        order=replacement_order, item_id=part.item_id if part and part.item_id else original_source.item_id,
+        quantity=quantity, invoice_no=original_source.invoice_no,
+    )
+    db.add(replacement_source)
+    db.flush()
     new_lines = []
     for original in route:
         task = ProductionTask(
             name=f"Замена брака · заказ №{order.id} · задание №{line.task_id} · отчёт №{report.id}",
-            area=original.task.area, lam_area=original.task.lam_area, site_snapshot=original.task.site_snapshot, created_by=user_id,
+            production_order_id=replacement_order.id, area=original.task.area, lam_area=original.task.lam_area, site_snapshot=original.task.site_snapshot, created_by=user_id,
         )
         replacement_line = ProductionTaskLine(
-            task=task, quantity_pieces=quantity, part_name=original.part_name,
+            task=task, order_line_id=replacement_source.id, quantity_pieces=quantity, part_name=original.part_name,
             part_id=original.part_id, part_stage_id=original.part_stage_id,
             width_mm=original.width_mm, length_m=original.length_m, strip_width_mm=original.strip_width_mm,
             material_id=original.material_id, color_id=original.color_id, thickness_id=original.thickness_id,
@@ -345,6 +370,7 @@ def defect_hub_rows(db: Session, order_id: int | None, can_view_task, *, related
         good, defects = facts.get(line.id, (0, 0))
         steps_by_case[step.replacement_id].append({
             "task_id": task.id, "line_id": line.id, "previous_line_id": step.previous_line_id,
+            "order_id": task.production_order_id,
             "position": line.part_name or "", "area": task.area, "operation": operation(line, task),
             "plan": float(line.quantity_pieces), "good": good, "defects": defects,
         })
@@ -358,6 +384,7 @@ def defect_hub_rows(db: Session, order_id: int | None, can_view_task, *, related
     for report, line, task, order in origins:
         replacements = [{
             "id": case.id, "quantity": case.quantity,
+            "order_id": next((step["order_id"] for step in steps_by_case[case.id]), None),
             "source_line_id": case.order_line_id,
             "invoice_no": sources[case.order_line_id].invoice_no if case.order_line_id in sources else None,
             "returned": min(case.quantity, facts.get(case.final_line_id, (0, 0))[0]),

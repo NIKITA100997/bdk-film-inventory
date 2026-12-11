@@ -1,3 +1,4 @@
+import { Link } from "react-router-dom";
 import { useState } from "react";
 import { Button, Empty, Segmented, Select, Space, Tag } from "antd";
 import { useQuery } from "@tanstack/react-query";
@@ -23,6 +24,7 @@ interface Defect {
   replacements: {
     id: number;
     quantity: number;
+    order_id?: number | null;
     source_line_id: number;
     invoice_no: string | null;
     returned: number;
@@ -45,14 +47,14 @@ export default function DefectHub({ orderId, taskId, onOpenTask }: { orderId?: n
     row.order_id, { value: row.order_id, label: `№${row.order_id} · ${row.order_name}` },
   ])).values()];
   const rows = data.filter((row) => (filterOrder == null || row.order_id === filterOrder) &&
-    (status === "all" || (status === "pending" ? row.remaining > 0 : row.returned < row.quantity)));
+    (status === "all" || (status === "pending" ? row.remaining > 0 : status === "working" ? row.launched > row.returned : status === "returned" ? row.returned >= row.quantity : row.returned < row.quantity)));
 
   return (
     <QueryBoundary query={query} title="Не удалось загрузить брак">
       <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
         <Space wrap>
           <Segmented value={status} onChange={setStatus} options={[
-            { value: "open", label: "Открытые" }, { value: "pending", label: "К запуску" }, { value: "all", label: "Все" },
+            { value: "open", label: "Открытые" }, { value: "pending", label: "К запуску" }, { value: "working", label: "В переделке" }, { value: "returned", label: "Возвращено" }, { value: "all", label: "Все" },
           ]} />
           {orderId == null && taskId == null && <Select allowClear showSearch optionFilterProp="label"
             value={filterOrder} onChange={setFilterOrder} options={orderOptions}
@@ -63,7 +65,7 @@ export default function DefectHub({ orderId, taskId, onOpenTask }: { orderId?: n
           locale={{ emptyText: <Empty description="По выбранным условиям брака нет" /> }}
           columns={[
             { title: "Заказ и деталь", render: (_, row) => <Space orientation="vertical" size={2}>
-              <b>№{row.order_id} · {row.order_name}</b><span>{row.position}</span>
+              <Link to={`/production-orders/${row.order_id}`}>№{row.order_id} · {row.order_name}</Link><span>{row.position}</span>
             </Space> },
             { title: "Где обнаружен", render: (_, row) => <Space orientation="vertical" size={2}>
               <b>{row.operation}</b>
@@ -77,26 +79,20 @@ export default function DefectHub({ orderId, taskId, onOpenTask }: { orderId?: n
               <Tag color="processing">Запущено {row.launched}</Tag>
               <Tag color="success">Возвращено {row.returned}</Tag>
             </Space> },
-            { title: "Маршрут замены", render: (_, row) => <Space orientation="vertical" size={4}>
+            { title: "Заказ на переделку", render: (_, row) => <Space orientation="vertical" size={4}>
               {row.replacements.map((replacement) => (
-                <Space key={replacement.id} orientation="vertical" style={{ width: "100%" }}>
-                  <Tag color={replacement.returned >= replacement.quantity ? "success" : "processing"}>
-                    {replacement.returned >= replacement.quantity ? "Переделано" : "В работе"} · возвращено {replacement.returned}/{replacement.quantity} шт
-                  </Tag>
-                  {replacement.steps.map((step, i) => {
-                    const predecessor = replacement.steps.find((candidate) => candidate.line_id === step.previous_line_id);
-                    return <div key={step.line_id}>
-                      <Button type={taskId === step.task_id ? "primary" : "default"} onClick={() => onOpenTask(step.task_id)}>
-                        {i + 1}. {step.operation} · №{step.task_id}
-                      </Button>
-                      <div>{step.position} · {step.good}/{step.plan} шт{step.defects > 0 ? ` · брак ${step.defects}` : ""}</div>
-                      <div>{step.good >= step.plan ? "Выполнено" : predecessor && predecessor.good <= step.good ? `Ждёт этап «${predecessor.operation}»` : "К выполнению"}</div>
-                      {i === replacement.steps.length - 1 && <div>Возврат в исходный запуск №{row.order_id} · {replacement.invoice_no ? `счёт ${replacement.invoice_no}` : `строка №${replacement.source_line_id}`}</div>}
-                    </div>;
-                  })}
-                </Space>
+                <div key={replacement.id}>
+                  {replacement.order_id ? (
+                    <Link to={`/production-orders/${replacement.order_id}`}>Заказ №{replacement.order_id}</Link>
+                  ) : replacement.steps[0] && (
+                    <Button type="link" onClick={() => onOpenTask(replacement.steps[0].task_id)}>
+                      Задание №{replacement.steps[0].task_id}
+                    </Button>
+                  )}
+                  <div>Возвращено {replacement.returned} из {replacement.quantity} шт</div>
+                </div>
               ))}
-              {row.remaining > 0 && <Button onClick={() => setReportId(row.report_id)}>Замена брака</Button>}
+              {row.remaining > 0 && <Button onClick={() => setReportId(row.report_id)}>Запустить переделку</Button>}
             </Space> },
           ]}
         />

@@ -1,6 +1,5 @@
 import ReportMovements from "./ReportMovements";
 import { ReplacementDialog } from "./monitor/DefectReports";
-import DefectHub from "./monitor/DefectHub";
 import StripPoolAdjustModal from "../../../components/StripPoolAdjustModal";
 import { useState } from "react";
 import OverProductionTag, { overExcess } from "../../../components/OverProductionTag";
@@ -327,12 +326,6 @@ function TaskCardBody({
               <Button type="link" onClick={() => onGo(card.replacement_origin_task_id!)}>
                 Исходное задание №{card.replacement_origin_task_id}
               </Button>
-            )}
-            {(card?.replacement_origin_task_id || !!card?.replacement_task_ids?.length) && (
-              <details open>
-                <summary>Маршрут замены брака</summary>
-                <DefectHub taskId={id} onOpenTask={onGo} />
-              </details>
             )}
             <Space wrap size={[8, 4]}>
               <UiBadge color={t.is_active ? "blue" : "default"}>{t.is_active ? "в работе" : "в архиве"}</UiBadge>

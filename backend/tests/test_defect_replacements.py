@@ -190,6 +190,16 @@ def test_replacement_report_flow_moves_panels_and_updates_monitor(monkeypatch):
         assert (hub["order_id"], hub["quantity"], hub["launched"], hub["returned"]) == (order.id, 3, 3, 0)
         assert [step["task_id"] for step in hub["replacements"][0]["steps"]] == [first, final]
         assert [step["operation"] for step in hub["replacements"][0]["steps"]] == ["Подготовка", "Ламинация (прессы)"]
+        rework_id = hub["replacements"][0]["order_id"]
+        assert rework_id != order.id
+        rework = success(client.get(f"/api/production-orders/{rework_id}"))
+        assert rework["kind"] == "rework"
+        assert rework["rework_origin"] == {
+            "order_id": order.id, "report_id": rejected["id"], "task_id": lamination.task_id,
+        }
+        assert set(rework["task_ids"]) == {first, final}
+        for step in hub["replacements"][0]["steps"]:
+            assert monitor_row(db.get(ProductionTaskLine, step["line_id"]))["order_id"] == rework_id
         task_route = success(client.get("/api/production-defects", params={"task_id": final}))
         step_rows = task_route[0]["replacements"][0]["steps"]
         assert [step["task_id"] for step in step_rows] == [first, final]

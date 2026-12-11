@@ -230,6 +230,7 @@ class OrderOut(BaseModel):
     name: str
     # из каких заказов клиентов собран (28.10): связь в обе стороны
     customer_orders: list[dict] = []
+    rework_origin: dict | None = None
     ship_date: date | None
     note: str | None
     status: str
@@ -429,6 +430,7 @@ def _order_out(db: Session, order: ProductionOrder, comp_cache: dict | None = No
     tasks = db.query(ProductionTask).filter(ProductionTask.production_order_id == order.id).order_by(ProductionTask.id).all()
     linked_cos = _customer_orders_of(db, order)
     return OrderOut(
+        rework_origin=(order.release_settings or {}).get("rework_origin") if order.kind == "rework" else None,
         id=order.id, name=order.name, ship_date=order.ship_date, note=order.note, status=order.status, kind=order.kind,
         category_id=order.category_id,
         category_name=(db.get(OrderCategory, order.category_id).name if order.category_id else None),
@@ -742,7 +744,7 @@ def orders_readiness(
     успевает ли к отгрузке, сколько сделано по позициям — без заданий и
     участков."""
     # Заказы «на склад» — пополнение остатка, продажнику не нужны.
-    q = db.query(ProductionOrder).filter(ProductionOrder.status != ORDER_DRAFT, ProductionOrder.kind != ORDER_KIND_STOCK)
+    q = db.query(ProductionOrder).filter(ProductionOrder.status != ORDER_DRAFT, ProductionOrder.kind == ORDER_KIND_CUSTOMER)
     if not include_closed:
         q = q.filter(ProductionOrder.status != ORDER_CLOSED)
     out = []
@@ -798,7 +800,7 @@ def invoices_readiness(
 
     q = db.query(ProductionOrder).filter(
         _or(ProductionOrder.status != ORDER_DRAFT, ProductionOrder.request_status.in_(["accepted", "submitted"])),
-        ProductionOrder.kind != ORDER_KIND_STOCK,
+        ProductionOrder.kind == ORDER_KIND_CUSTOMER,
     )
     if not include_closed:
         q = q.filter(ProductionOrder.status != ORDER_CLOSED)

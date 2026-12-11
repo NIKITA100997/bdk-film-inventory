@@ -597,6 +597,11 @@ export function OrderView({
             </Typography.Text>
             {order.status !== "draft" && <PlanTag order={order} />}
           </Space>
+          {order.rework_origin && <Space wrap>
+            <Link to={`/production-orders/${order.rework_origin.order_id}`}>Исходный заказ №{order.rework_origin.order_id}</Link>
+            <Button type="link" onClick={() => setCardTask(order.rework_origin!.task_id)}>Задание №{order.rework_origin.task_id}</Button>
+            <span>Отчёт о браке №{order.rework_origin.report_id}</span>
+          </Space>}
           <OrderFlow order={order} canManage={canManage} onOpenTask={setCardTask} onSupply={onSupply} />
                 </Space>
               ),
