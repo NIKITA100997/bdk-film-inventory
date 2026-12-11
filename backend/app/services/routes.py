@@ -13,6 +13,8 @@
 
 from dataclasses import dataclass
 
+from sqlalchemy import cast
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
 
 from app.models.dictionaries import Part, PartStage
@@ -47,6 +49,9 @@ def _stage_in_use(db: Session, stage_id: int) -> bool:
         .first()
         is not None
         or db.query(ProductionTaskLine.id).filter(ProductionTaskLine.part_stage_id == stage_id).first() is not None
+        or db.query(ProductionTaskLine.id).filter(
+            cast(ProductionTaskLine.route_snapshot, JSONB).contains({"stages": [{"id": stage_id}]})
+        ).first() is not None
     )
 
 

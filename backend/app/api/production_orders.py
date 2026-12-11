@@ -29,6 +29,7 @@ from app.models.production_orders import (
     ProductionOrderLine,
 )
 from app.models.users import User
+from app.services.route_snapshot import stage_for_line, task_site
 from app.services.components import live_item_names, planned_components
 from app.services.planning import PfPick, order_pf_needs, order_plan_status, release_pf, schedule_order
 from app.services.production_orders import OrderError, close_order, complete_tasks, release_order
@@ -541,7 +542,6 @@ def _plan_fields(db: Session, order: ProductionOrder) -> dict:
 def _tasks_out(db: Session, tasks: list[ProductionTask], area_names: dict[str, str]) -> list[OrderTaskOut]:
     if not tasks:
         return []
-    from app.services.areas import resolve_task_site
     from app.models.sites import Site
     site_map = {s.id: s for s in db.query(Site).all()}
     area_map = {a.code: a for a in db.query(Area).all()}
@@ -565,7 +565,7 @@ def _tasks_out(db: Session, tasks: list[ProductionTask], area_names: dict[str, s
             slot_days[line_task[s.task_line_id]].append(s.date)
     res = []
     for t in tasks:
-        s_id, s_name = resolve_task_site(t.area, getattr(t, "lam_area", None), area_map, site_map)
+        s_id, s_name = task_site(t, area_map, site_map)
         res.append(
             OrderTaskOut(
                 plan_from=min(slot_days[t.id]) if slot_days.get(t.id) else None,
@@ -696,7 +696,7 @@ def _readiness_stages(db: Session, order: ProductionOrder, order_line_ids: set[i
     acc: dict[str, dict] = _dd(lambda: {"seq": 0.0, "plan": 0.0, "done": 0.0, "date": None, "overdue": False})
     today = _date.today()
     for ln, t in lines:
-        st = stage_of.get(ln.part_stage_id) if ln.part_stage_id else None
+        st = stage_for_line(ln, stage_of.get(ln.part_stage_id))
         if st is not None and st.part_id is not None:
             key, seq = PF_STAGE, -1.0  # п/ф — перед операциями изделия
         elif st is not None:

@@ -419,6 +419,9 @@ def _good_by_line(db: Session, line_ids: list[int]) -> dict[int, float]:
     }
 
 
+from app.services.route_snapshot import RouteStage, stage_for_line
+
+
 ChainKey = tuple[int | None, int | None]  # (строка заказа, деталь п/ф или None — сама позиция заказа)
 
 
@@ -429,7 +432,7 @@ class OrderChains:
 
     lines: list[ProductionTaskLine]
     task_of: dict[int, ProductionTask]
-    stage_of: dict[int, PartStage]
+    stage_of: dict[int, PartStage | RouteStage]  # строка задания → операция своей версии
     chains: dict[ChainKey, list[ProductionTaskLine]]
     consumers: dict[ChainKey, list[int]]
 
@@ -441,22 +444,23 @@ def order_chains(db: Session, order: ProductionOrder) -> OrderChains:
     tasks = db.query(ProductionTask).filter(ProductionTask.production_order_id == order.id).all()
     skipped = skipped_sanding_lines(order)
     lines = [ln for t in tasks for ln in t.lines if ln.id not in skipped]
-    stage_of = {
+    live_stages = {
         s.id: s for s in db.query(PartStage).filter(PartStage.id.in_({ln.part_stage_id for ln in lines if ln.part_stage_id}))
     } if lines else {}
+    stage_of = {ln.id: stage for ln in lines if (stage := stage_for_line(ln, live_stages.get(ln.part_stage_id)))}
     task_of = {ln.id: t for t in tasks for ln in t.lines}
     sources = source_allocations(db, lines)
     by_source: dict[int | None, list[ProductionTaskLine]] = defaultdict(list)
     chains: dict[ChainKey, list[ProductionTaskLine]] = defaultdict(list)
     for ln in lines:
-        stage = stage_of.get(ln.part_stage_id) if ln.part_stage_id else None
+        stage = stage_of.get(ln.id)
         owner = stage.part_id if stage is not None and stage.part_id else None
         # После объединения строк одна операция может обслуживать несколько дверей.
         for source_id in sources.get(ln.id) or [ln.order_line_id]:
             chains[(source_id, owner)].append(ln)
             by_source[source_id].append(ln)
     for chain in chains.values():
-        chain.sort(key=lambda ln: stage_of[ln.part_stage_id].sequence_order if ln.part_stage_id in stage_of else 0)
+        chain.sort(key=lambda ln: stage_of[ln.id].sequence_order if ln.id in stage_of else 0)
     parts = {p.id: p for p in db.query(Part).filter(Part.id.in_({o for _, o in chains if o}))} if chains else {}
     consumers: dict[ChainKey, list[int]] = {}
     for (ol, owner) in chains:
@@ -465,14 +469,22 @@ def order_chains(db: Session, order: ProductionOrder) -> OrderChains:
         part = parts.get(owner)
         comps = db.query(ItemComponent).filter(ItemComponent.component_item_id == part.item_id).all() if part and part.item_id else []
         found = []
-        for c in comps:
-            for ln in by_source[ol]:
-                st = stage_of.get(ln.part_stage_id)
-                if st is None or st.item_id != c.parent_item_id:
-                    continue
-                first = min(st.item.stages, key=lambda x: x.sequence_order).id if st.item and st.item.stages else st.id
-                input_stage = sanding_input_stage(order, ln, st)
-                if (c.stage_id or first) in {st.id, input_stage.id if input_stage else None}:
+        for ln in by_source[ol]:
+            st = stage_of.get(ln.id)
+            if st is None:
+                continue
+            input_stage = sanding_input_stage(order, ln, live_stages[st.id])
+            inputs = {st.id, input_stage.id if input_stage else None}
+            if ln.component_snapshot is not None:
+                if part and any(
+                    c["component_item_id"] == part.item_id and c["stage_id"] in inputs
+                    for c in ln.component_snapshot
+                ):
+                    found.append(ln.id)
+            else:
+                live = live_stages[st.id]
+                first = min(live.item.stages, key=lambda x: x.sequence_order).id if live.item and live.item.stages else live.id
+                if any(c.parent_item_id == st.item_id and (c.stage_id or first) in inputs for c in comps):
                     found.append(ln.id)
         consumers[(ol, owner)] = found
     return OrderChains(lines=lines, task_of=task_of, stage_of=stage_of, chains=dict(chains), consumers=consumers)
@@ -502,7 +514,7 @@ def previous_order_line_sources(
                 continue
             stages: dict[int, set[int]] = defaultdict(set)
             for row in chain:
-                stage = oc.stage_of.get(row.part_stage_id)
+                stage = oc.stage_of.get(row.id)
                 if stage is not None:
                     stages[stage.sequence_order].add(row.id)
             previous: set[int] = set()
@@ -701,7 +713,7 @@ def check_move(db: Session, changes: list[tuple[int, int | None, date]]) -> list
                 continue
             seen.add((other, rel))
             ln = names[other]
-            st = oc.stage_of.get(ln.part_stage_id)
+            st = oc.stage_of.get(ln.id)
             conflicts.append(
                 MoveConflict(
                     line_id=other, what=ln.part_name or "—", operation=st.name if st else None,

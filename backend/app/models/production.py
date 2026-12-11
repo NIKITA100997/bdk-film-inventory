@@ -107,6 +107,7 @@ class ProductionTask(Base):
     # Для какой ламинации (20.10): распил, фрезеровка, шлифовка панелей —
     # отдельными заданиями и ведомостями под ламинацию на Фабрике и на
     # Северном; код участка ламинации, пусто — не панель под ламинацию.
+    site_snapshot: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     lam_area: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -170,6 +171,7 @@ class ProductionTaskLine(Base):
     # строке без плёнки двигает партии этой детали по её маршруту.
     part_stage_id: Mapped[int | None] = mapped_column(ForeignKey("part_stages.id"), nullable=True)
     # Состав на момент запуска. NULL — строка без зафиксированной техкарты.
+    route_snapshot: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     film_policy_snapshot: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     component_snapshot: Mapped[list[dict] | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     # Строка заказа на производство, из которой родилась строка задания.
@@ -216,8 +218,18 @@ class ProductionTaskLine(Base):
     )
 
 
+@event.listens_for(ProductionTask, "before_insert")
+def snapshot_task_sites(_mapper, connection, task: ProductionTask) -> None:
+    from app.services.route_snapshot import capture_task_sites
+
+    capture_task_sites(connection, task)
+
+
 @event.listens_for(ProductionTaskLine, "before_insert")
 def snapshot_task_line_film_policy(_mapper, connection, line: ProductionTaskLine) -> None:
+    from app.services.route_snapshot import capture_line_route
+
+    capture_line_route(connection, line)
     if line.film_policy_snapshot is None:
         from app.services.film_report_policy import load_line_film_policy
 

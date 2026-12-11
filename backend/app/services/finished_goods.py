@@ -10,6 +10,7 @@ from app.models.dictionaries import PartStage
 from app.models.finished_goods import FG_RECEIPT, FgMove
 from app.models.production import ProductionTaskLine, ProductionTaskLineReport
 from app.models.production_orders import ProductionOrderLine
+from app.services.route_snapshot import frozen_stages
 
 
 def is_last_item_operation(db: Session, stage: PartStage) -> bool:
@@ -29,14 +30,16 @@ def receive_from_report(db: Session, *, line: ProductionTaskLine, stage: PartSta
     строке заказа (только годные, только засчитываемые в строку)."""
     if not report.counts_toward_line or float(report.good_pieces) <= 0 or line.order_line_id is None:
         return None
-    if not is_last_item_operation(db, stage):
+    route = frozen_stages(line)
+    last_operation = (route[-1].id == stage.id and route[-1].part_id is None) if route else is_last_item_operation(db, stage)
+    if not last_operation:
         return None
     ol = db.get(ProductionOrderLine, line.order_line_id)
     if ol is None:
         return None
     area = db.get(Area, line.task.area)
     move = FgMove(
-        item_id=ol.item_id, qty=float(report.good_pieces), kind=FG_RECEIPT, site_id=area.site_id if area else None,
+        item_id=ol.item_id, qty=float(report.good_pieces), kind=FG_RECEIPT, site_id=(line.task.site_snapshot["physical_id"] if line.task.site_snapshot is not None else area.site_id if area else None),
         order_line_id=ol.id, invoice_no=ol.invoice_no, report_id=report.id, user_id=user_id,
         note=f"Упаковано: {line.task.name or f'задание №{line.task_id}'}",
     )

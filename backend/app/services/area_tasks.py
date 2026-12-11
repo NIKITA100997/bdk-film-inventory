@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 
 from app.models.dictionaries import PartStage
 from app.models.part_units import PartUnit, PartUnitStatus
+from app.services.route_snapshot import RouteStage
 from app.services.part_units import (
     advance_part_unit,
     mint_part_unit,
@@ -51,11 +52,11 @@ def validate_line_stage(db: Session, *, task_area: str, part_stage_id: int) -> P
     return stage
 
 
-def _units_at_stage(db: Session, stage: PartStage, area: str) -> list[tuple[PartUnit, float]]:
+def _units_at_stage(db: Session, stage: PartStage, area: str, route_stage: RouteStage | None) -> list[tuple[PartUnit, float]]:
     # Операция на другой площадке, чем у этапа по маршруту (ламинация панелей
     # крупной партией — окутка на Фабрике вместо прессов): партии этапа
     # лежат на участке этапа — их и берём, физически их туда и везут.
-    areas = {area, stage.area} - {None}
+    areas = {area, route_stage.area if route_stage else stage.area} - {None}
     candidates = (
         db.query(PartUnit)
         .filter(
@@ -71,8 +72,8 @@ def _units_at_stage(db: Session, stage: PartStage, area: str) -> list[tuple[Part
     return [(c, float(c.quantity_pieces) - reported.get(c.id, 0.0)) for c in candidates]
 
 
-def _take_fifo(db: Session, stage: PartStage, area: str, quantity: float, what: str) -> list[tuple[PartUnit, float]]:
-    units = [(u, free) for u, free in _units_at_stage(db, stage, area) if free > 0]
+def _take_fifo(db: Session, stage: PartStage, area: str, quantity: float, what: str, route_stage: RouteStage | None) -> list[tuple[PartUnit, float]]:
+    units = [(u, free) for u, free in _units_at_stage(db, stage, area, route_stage) if free > 0]
     available = sum(free for _, free in units)
     if available + 1e-9 < quantity:
         raise ValueError(
@@ -103,11 +104,13 @@ def apply_report_to_part_units(
     occurred_at: datetime,
     starts_part_after_blank: bool = False,
     skip_stage_id: int | None = None,
+    route: list[RouteStage] | None = None,
 ) -> None:
     """Одна транзакция вызывающего кода; сессия с autoflush=False, поэтому
     flush после каждой фазы — иначе брак не увидел бы, что хорошие уже ушли."""
-    stages = _ordered_stages(stage)
+    stages = route if route is not None else _ordered_stages(stage)
     idx = next(i for i, s in enumerate(stages) if s.id == stage.id)
+    route_stage = stages[idx] if route is not None else None
     is_first = idx == 0 or starts_part_after_blank
     has_next = idx + 1 < len(stages)
 
@@ -115,18 +118,18 @@ def apply_report_to_part_units(
         if is_first:
             unit = mint_part_unit(
                 db, part=stage.part, quantity_pieces=good_pieces, user_id=user_id,
-                stage_id=stage.id, manufactured_at=occurred_at.date(), note=note,
+                stage_id=stage.id, manufactured_at=occurred_at.date(), note=note, route=route,
             )
             db.flush()
             if has_next:
-                advance_part_unit(db, unit=unit, quantity_pieces=good_pieces, user_id=user_id, occurred_at=occurred_at, skip_stage_id=skip_stage_id)
+                advance_part_unit(db, unit=unit, quantity_pieces=good_pieces, user_id=user_id, occurred_at=occurred_at, skip_stage_id=skip_stage_id, route=route)
         else:
-            for unit, take in _take_fifo(db, stage, area, good_pieces, "хороших"):
-                advance_part_unit(db, unit=unit, quantity_pieces=take, user_id=user_id, occurred_at=occurred_at, skip_stage_id=skip_stage_id)
+            for unit, take in _take_fifo(db, stage, area, good_pieces, "хороших", route_stage):
+                advance_part_unit(db, unit=unit, quantity_pieces=take, user_id=user_id, occurred_at=occurred_at, skip_stage_id=skip_stage_id, route=route)
         db.flush()
 
     if defect_pieces > 0 and not is_first:
-        for unit, take in _take_fifo(db, stage, area, defect_pieces, "брака"):
+        for unit, take in _take_fifo(db, stage, area, defect_pieces, "брака", route_stage):
             write_off_part_unit(
                 db, unit=unit, quantity_pieces=take, reason=defect_reason, user_id=user_id,
                 note=note, occurred_at=occurred_at,

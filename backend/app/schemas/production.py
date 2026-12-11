@@ -379,6 +379,7 @@ class BorrowableUnitOut(ProductionTaskLineIssuedUnitOut):
 
 
 class ProductionTaskLineOut(BaseModel):
+    route_version: str | None = None
     film_report_mode: str | None = None
     id: int
     line_id: int | None

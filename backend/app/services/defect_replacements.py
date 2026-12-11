@@ -133,17 +133,17 @@ def launch_replacement(
         raise HTTPException(422, "Количество замены превышает брак или план исходной позиции")
     order = db.get(ProductionOrder, line.task.production_order_id)
     chains = order_chains(db, order)
-    stage = chains.stage_of.get(line.part_stage_id)
+    stage = chains.stage_of.get(line.id)
     if stage is None:
         raise HTTPException(422, "Операция отсутствует в рабочем маршруте заказа")
 
     predecessors = previous_order_line_sources(chains, line.id, {source_id})
     route = [candidate for candidate in chains.lines if candidate.id in predecessors
-             and (candidate_stage := chains.stage_of.get(candidate.part_stage_id)) is not None
+             and (candidate_stage := chains.stage_of.get(candidate.id)) is not None
              and (candidate_stage.part_id, candidate_stage.item_id) == (stage.part_id, stage.item_id)]
     route.append(line)
-    route.sort(key=lambda row: chains.stage_of[row.part_stage_id].sequence_order)
-    if len({chains.stage_of[row.part_stage_id].sequence_order for row in route}) != len(route):
+    route.sort(key=lambda row: chains.stage_of[row.id].sequence_order)
+    if len({chains.stage_of[row.id].sequence_order for row in route}) != len(route):
         raise HTTPException(409, "Найдены параллельные операции. Уточните маршрут исходной позиции")
 
     allocations = source_allocations(db, chains.lines)
@@ -162,7 +162,7 @@ def launch_replacement(
     for original in route:
         task = ProductionTask(
             name=f"Замена брака · заказ №{order.id} · задание №{line.task_id} · отчёт №{report.id}",
-            area=original.task.area, lam_area=original.task.lam_area, created_by=user_id,
+            area=original.task.area, lam_area=original.task.lam_area, site_snapshot=original.task.site_snapshot, created_by=user_id,
         )
         replacement_line = ProductionTaskLine(
             task=task, quantity_pieces=quantity, part_name=original.part_name,
@@ -170,6 +170,7 @@ def launch_replacement(
             width_mm=original.width_mm, length_m=original.length_m, strip_width_mm=original.strip_width_mm,
             material_id=original.material_id, color_id=original.color_id, thickness_id=original.thickness_id,
             program=original.program, instruction=original.instruction, component_snapshot=original.component_snapshot,
+            route_snapshot=original.route_snapshot, film_policy_snapshot=original.film_policy_snapshot,
             use_illiquid=original.use_illiquid, starts_part_after_blank=original.starts_part_after_blank,
         )
         db.add(replacement_line)

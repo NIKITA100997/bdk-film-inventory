@@ -30,6 +30,7 @@ from app.services.width_analogs import effective_strip_width, equivalent_widths,
 from app.services.finished_goods import receive_from_report
 from app.services.part_units import close_exhausted
 from app.services.production_report_parts import build_part_reports
+from app.services.route_snapshot import frozen_stages, stage_for_line
 from app.services.production_report_stages import check_previous_stage_confirmation, close_previous_stages
 
 
@@ -176,7 +177,8 @@ def _build_operation_report(
     if line.id in skipped_sanding_lines(order):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Шлифовка в этом запуске выполняется без отдельного отчёта")
     sanding = untracked_sanding(order, line, stage)
-    input_stage = sanding if sanding and sanding.sequence_order < stage.sequence_order else None
+    current_stage = stage_for_line(line, stage)
+    input_stage = sanding if sanding and sanding.sequence_order < current_stage.sequence_order else None
     output_skip_id = sanding.id if sanding and input_stage is None else None
     if payload.counts_toward_line:
         try:
@@ -189,6 +191,7 @@ def _build_operation_report(
                     user_id=user.id, occurred_at=datetime.now(timezone.utc),
                     starts_part_after_blank=line.starts_part_after_blank or bool(input_stage and input_stage.sequence_order == 1),
                     skip_stage_id=output_skip_id,
+                    route=frozen_stages(line),
                 )
             # Комплектующие, которые по составу расходуются на этой операции
             # (единая модель, п.4): и на годные, и на брак.

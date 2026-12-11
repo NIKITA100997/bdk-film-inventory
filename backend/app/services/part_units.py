@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from datetime import date, datetime
 
 from sqlalchemy import func, or_
@@ -86,6 +88,7 @@ def mint_part_unit(
     stage_id: int | None = None,
     manufactured_at: date | None = None,
     film_restriction: str | None = None,
+    route: list[RouteStage] | None = None,
 ) -> PartUnit:
     """Регистрация факта нарезки партии (начальник цеха) — по умолчанию
     рождается на первом этапе детали (sequence_order=1). Деталь без
@@ -111,14 +114,15 @@ def mint_part_unit(
     целиком выводится из наличия участка у этапа; отдельного пути
     "зарегистрировать, но не выдавать" сознательно нет (см. issue_part_
     unit/эндпоинт /issue — удалены за ненадобностью)."""
-    if not part.stages:
+    stages = route if route is not None else part.stages
+    if not stages:
         raise ValueError(f"У детали «{part.name}» не настроены этапы — добавьте их в справочнике «Деталь»")
     if stage_id is not None:
-        start_stage = next((s for s in part.stages if s.id == stage_id), None)
+        start_stage = next((s for s in stages if s.id == stage_id), None)
         if start_stage is None:
             raise ValueError(f"Этап не найден среди этапов детали «{part.name}»")
     else:
-        start_stage = part.stages[0]
+        start_stage = stages[0]
     issued = bool(start_stage.area)
     unit = PartUnit(
         part_id=part.id,
@@ -226,6 +230,7 @@ def _split_or_reuse(db: Session, unit: PartUnit, quantity_pieces: float) -> Part
 def advance_part_unit(
     db: Session, *, unit: PartUnit, quantity_pieces: float, user_id: int, occurred_at: datetime | None = None,
     skip_stage_id: int | None = None,
+    route: list[RouteStage] | None = None,
 ) -> tuple[PartUnit, bool]:
     """Перевод N штук партии на следующий этап её детали (раздел про
     цифровой аналог "Ежедневки" — вызывается из create_task_line_report
@@ -252,17 +257,25 @@ def advance_part_unit(
     ProductionTaskLineReport.counts_toward_line."""
     if unit.status != PartUnitStatus.VYDAN_UCHASTKU:
         raise ValueError("Перевести на следующий этап можно только партию, выданную участку")
-    next_stage = (
-        db.query(PartStage)
-        .filter(PartStage.part_id == unit.part_id, PartStage.sequence_order == unit.stage.sequence_order + 1)
-        .first()
-    )
+    if route is not None:
+        stage = next((candidate for candidate in route if candidate.id == unit.stage_id), None)
+        next_stage = next((candidate for candidate in route
+                           if stage and candidate.sequence_order == stage.sequence_order + 1), None)
+    else:
+        next_stage = db.query(PartStage).filter(
+            PartStage.part_id == unit.part_id, PartStage.sequence_order == unit.stage.sequence_order + 1,
+        ).first()
     skipped_stage = None
     if skip_stage_id is not None and next_stage is not None and next_stage.id == skip_stage_id:
         skipped_stage = next_stage
-        next_stage = db.query(PartStage).filter_by(
-            part_id=unit.part_id, sequence_order=skipped_stage.sequence_order + 1,
-        ).one()
+        if route is not None:
+            next_stage = next((s for s in route if s.sequence_order == skipped_stage.sequence_order + 1), None)
+            if next_stage is None:
+                raise ValueError("Следующий этап отсутствует в версии маршрута")
+        else:
+            next_stage = db.query(PartStage).filter_by(
+                part_id=unit.part_id, sequence_order=skipped_stage.sequence_order + 1,
+            ).one()
     if next_stage is None:
         target = _split_or_reuse(db, unit, quantity_pieces)
         record_part_event(

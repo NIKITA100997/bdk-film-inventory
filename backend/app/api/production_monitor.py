@@ -21,6 +21,7 @@ from app.models.items import Item, ItemType
 from app.models.production import PlanSlot, ProductionTask, ProductionTaskLine, ProductionTaskLineReport
 from app.models.production_orders import ORDER_RELEASED, ProductionOrder, ProductionOrderLine
 from app.models.sites import Site
+from app.services.route_snapshot import stage_for_line, task_site
 from app.services.door_cols import door_cols
 from app.services.item_attrs import effective_direction
 from app.services.operation_sequence import area_operation_sequence
@@ -214,7 +215,6 @@ def production_monitor(include_done: bool = False, db: Session = Depends(get_db)
         return effective_direction(item, types.get(item.type_id)) if item else None
 
     from app.models.dictionaries import PartStage
-    from app.services.areas import resolve_task_site
     from app.models.sites import Site
 
     area_by_code = {a.code: a for a in db.query(Area)}
@@ -267,7 +267,7 @@ def production_monitor(include_done: bool = False, db: Session = Depends(get_db)
         g, d, last = agg.get(ln.id, (0.0, 0.0, None))
         days = sorted(slots.get(ln.id, []))
         dc = door_cols(item_chars_cached(db, ol.item_id), ol.source_text, items[ol.item_id].name if ol.item_id in items else None) if ol else {}
-        stage_obj = stages.get(ln.part_stage_id) if ln.part_stage_id in stages else None
+        stage_obj = stage_for_line(ln, stages.get(ln.part_stage_id))
         area_obj = area_by_code.get(t.area)
         if stage_obj:
             op_name = stage_obj.name
@@ -381,7 +381,7 @@ def production_monitor(include_done: bool = False, db: Session = Depends(get_db)
                 thickness_mm=ths.get(ln.thickness_id) if ln.thickness_id else None,
                 width_mm=float(ln.width_mm) if getattr(ln, "width_mm", None) else None,
                 height_mm=round(float(ln.length_m) * 1000.0, 1) if getattr(ln, "length_m", None) and float(ln.length_m) > 0 else None,
-                site=resolve_task_site(t.area, getattr(t, "lam_area", None), area_by_code, site_map)[1],
+                site=task_site(t, area_by_code, site_map)[1],
             )
         )
         area_codes.add(t.area)

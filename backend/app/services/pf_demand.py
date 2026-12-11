@@ -31,7 +31,7 @@ from app.models.part_units import PartReservation, PartUnit, PartUnitStatus
 from app.models.production import ProductionTask, ProductionTaskLine, ProductionTaskLineReport
 from app.models.sites import Site
 from app.services import normatives
-from app.services.areas import resolve_task_site
+from app.services.route_snapshot import task_site
 from app.services.film_check import is_pet_film, is_stoevaya_mk
 from app.services.part_units import reported_good_pieces_by_unit
 
@@ -185,7 +185,7 @@ def _task_demand_by_part(db: Session) -> dict[int, list[PfDemandSource]]:
         task = tasks[task_id]
         order = orders.get(task.production_order_id) if task.production_order_id else None
         due_date = (order.ship_date or order.promised_ready) if order else None
-        site_id, site_name = resolve_task_site(task.area, getattr(task, "lam_area", None), area_map, site_map)
+        site_id, site_name = task_site(task, area_map, site_map)
         demand[part_id].append(
             PfDemandSource(
                 task_id=task_id,
@@ -541,7 +541,7 @@ def _operation_demand_by_part(db: Session) -> dict[int, list[PfDemandSource]]:
         line_is_pet = is_pet_film(materials.get(line.material_id), colors.get(line.color_id))
         area_map = {a.code: a for a in db.query(Area).all()}
         site_map = {s.id: s for s in db.query(Site).all()}
-        site_id, site_name = resolve_task_site(task.area, getattr(task, "lam_area", None), area_map, site_map)
+        site_id, site_name = task_site(task, area_map, site_map)
         for comp in comps:
             part = parts_by_item.get(comp.component_item_id)
             if part is None:

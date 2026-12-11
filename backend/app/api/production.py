@@ -47,6 +47,7 @@ from app.schemas.production import (
     ProductModelUpdate,
 )
 from app.schemas.deletion_requests import DeleteResultOut
+from app.services.route_snapshot import route_version, stage_for_line, task_site
 from app.services.components import sync_bom_components
 from app.services.area_tasks import validate_line_stage
 from app.services.film_check import film_warnings
@@ -57,7 +58,7 @@ from app.services.deletion_requests import request_deletion
 from app.services.dictionaries import find_or_create_employees, find_or_create_material_color_thickness, task_lines_with_progress
 from app.services.blank_plan_import import enrich_blank_plan_blocks, parse_blank_plan_xlsx_bytes
 from app.services.naryad_import import enrich_naryad_lines, parse_naryad_xls_bytes
-from app.services.areas import cuts_film_on_site, resolve_task_site
+from app.services.areas import cuts_film_on_site
 from app.services.production import (
     BlankDemandInputLine,
     BlankSupplyInputLine,
@@ -341,7 +342,9 @@ def _task_line_out(
         if src_invs:
             inv_no = ", ".join(src_invs)
 
+    stage = stage_for_line(line, db.get(PartStage, line.part_stage_id) if line.part_stage_id else None)
     return ProductionTaskLineOut(
+        route_version=route_version(line),
         film_report_mode=(line.film_policy_snapshot or {}).get("mode"),
         group_key=group[0] if group else None,
         group_label=group[1] if group else None,
@@ -366,7 +369,7 @@ def _task_line_out(
         program=line.program,
         instruction=line.instruction,
         manual_changes=line.manual_changes or [],
-        operation_name=db.get(PartStage, line.part_stage_id).name if line.part_stage_id else None,
+        operation_name=stage.name if stage else None,
         is_closed=line.is_closed,
         production_closed=line.production_closed,
         use_illiquid=bool(line.use_illiquid),
@@ -868,7 +871,7 @@ def _task_out(db: Session, task: ProductionTask, pool_cache: dict | None = None)
                 area_strip_count=st_cnt,
             )
         )
-    site_id, site_name = resolve_task_site(task.area, getattr(task, "lam_area", None), db=db)
+    site_id, site_name = task_site(task, db=db)
     return ProductionTaskOut(
         id=task.id,
         product_model_id=task.product_model_id,
@@ -1673,7 +1676,7 @@ def get_task_card(task_id: int, db: Session = Depends(get_db), user: User = Depe
     lines = {ln.id: ln for ln in task.lines}
     stage_ids = {ln.part_stage_id for ln in task.lines if ln.part_stage_id}
     stage_names = {st.id: st.name for st in db.query(PartStage).filter(PartStage.id.in_(stage_ids))} if stage_ids else {}
-    ops = {ln.id: stage_names.get(ln.part_stage_id) for ln in task.lines}
+    ops = {ln.id: stage.name if (stage := stage_for_line(ln, None)) else stage_names.get(ln.part_stage_id) for ln in task.lines}
     reasons = {r.code: r.name for r in db.query(WriteOffReasonEntry)}
     reps = (
         db.query(ProductionTaskLineReport, User.full_name)

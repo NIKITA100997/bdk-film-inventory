@@ -37,6 +37,22 @@ def untracked_sanding(
     order: ProductionOrder | None, line: ProductionTaskLine, stage: PartStage
 ) -> PartStage | None:
     sanding_id = _settings(order).get("job_stages", {}).get(str(line.id))
+    from app.services.route_snapshot import frozen_stages
+
+    route = frozen_stages(line)
+    if route is not None:
+        current = next((operation for operation in route if operation.id == stage.id), None)
+        if current is None or not current.part_id or not line.route_snapshot["shield_panel"]:
+            return None
+        allow_implicit = order and (order.release_settings or {}).get(WITHOUT_SANDING_REPORT)
+        return next((
+            op for op in route
+            if (op.id == sanding_id or (sanding_id is None and allow_implicit))
+            and op.area == "shlifovka_paneley" and op.name == "Шлифовка"
+            and abs(op.sequence_order - current.sequence_order) == 1
+            and (sanding_id is not None or any(successor.sequence_order > op.sequence_order for successor in route))
+        ), None)
+
     part = stage.part
     if not part or not part.item or not part.item.type or part.item.type.name not in PANEL_TYPES:
         return None
@@ -54,7 +70,10 @@ def untracked_sanding(
 
 def sanding_input_stage(order: ProductionOrder | None, line: ProductionTaskLine, stage: PartStage) -> PartStage | None:
     sanding = untracked_sanding(order, line, stage)
-    return sanding if sanding and sanding.sequence_order < stage.sequence_order else None
+    from app.services.route_snapshot import stage_for_line
+
+    current = stage_for_line(line, stage)
+    return sanding if sanding and current and sanding.sequence_order < current.sequence_order else None
 
 
 def redirected_sanding_supply(order: ProductionOrder | None, line: ProductionTaskLine) -> int | None:

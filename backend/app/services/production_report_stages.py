@@ -14,12 +14,13 @@ from app.models.production import (
 )
 from app.models.users import User
 from app.schemas.production import ProductionTaskLineReportCreate
+from app.services.route_snapshot import stage_for_line
 from app.models.production_orders import ProductionOrder
 
 
 def _line_op_seq(db: Session, line: ProductionTaskLine, area: str | None) -> int:
     if line.part_stage_id:
-        stage = db.get(PartStage, line.part_stage_id)
+        stage = stage_for_line(line, db.get(PartStage, line.part_stage_id))
         if stage is not None:
             return int(stage.sequence_order or 0)
     from app.services.operation_sequence import area_operation_sequence
