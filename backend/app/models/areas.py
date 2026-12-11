@@ -42,12 +42,15 @@ class Area(Base):
     # против мощности там, где она есть. Расчёт сроков её пока не учитывает.
     capacity_per_shift: Mapped[float | None] = mapped_column(Numeric(10, 2), nullable=True)
     shifts_per_day: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
-    # Единая модель, пункт 5 — участок как рабочий центр: отчёт о
-    # производстве по строке с плёнкой обязан указать рулон, а рулон нельзя
-    # вернуть без отчёта (раньше — хардкод кода окутки царговых).
+    # Профиль расхода плёнки и источники остатка для новых заданий.
     film_report_mode: Mapped[str | None] = mapped_column(String(24))
     film_stage_mode: Mapped[str] = mapped_column(String(24), default="tech_stage", server_default="tech_stage")
     film_stock_source: Mapped[str] = mapped_column(String(24), default="area", server_default="area")
+    # Потребность корзины, допуск выдачи и условие возврата на склад.
+    # NULL допуска использует общее значение. NULL условия сохраняет связь с отчётом.
+    film_basket_accounting: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    film_issue_width_tolerance_mm: Mapped[float | None] = mapped_column(Numeric(10, 2))
+    film_return_requires_report: Mapped[bool | None] = mapped_column(Boolean)
     requires_roll_on_report: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     # Плёнку режут на самом участке (02.10, мембранно-вакуумные прессы):
     # склад выдаёт рулон целиком, без нарезки на штрипсы, — ширина рулона

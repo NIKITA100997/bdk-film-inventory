@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 FilmReportSetting = Literal["selected_unit", "fifo"]
@@ -8,7 +8,13 @@ FilmStageSetting = Literal["tech_stage", "separate_cut", "selected_unit", "fifo"
 FilmStockSource = Literal["area", "area_and_home"]
 
 
-class AreaOut(BaseModel):
+class AreaFilmHandling(BaseModel):
+    film_basket_accounting: bool = False
+    film_issue_width_tolerance_mm: float | None = Field(default=None, ge=0, le=99999999.99)
+    film_return_requires_report: bool | None = None
+
+
+class AreaOut(AreaFilmHandling):
     model_config = ConfigDict(from_attributes=True)
     code: str
     name: str
@@ -59,7 +65,7 @@ class AreaOut(BaseModel):
     has_pusk_pieces: bool = False
 
 
-class AreaCreate(BaseModel):
+class AreaCreate(AreaFilmHandling):
     name: str
     site_id: int | None = None
     film_report_mode: FilmReportSetting | None = None
@@ -75,7 +81,8 @@ class AreaCreate(BaseModel):
     has_pusk_pieces: bool = False
 
 
-class AreaUpdate(BaseModel):
+class AreaUpdate(AreaFilmHandling):
+    film_basket_accounting: bool | None = None
     film_report_mode: FilmReportSetting | None = None
     film_stage_mode: FilmStageSetting | None = None
     film_stock_source: FilmStockSource | None = None

@@ -221,12 +221,91 @@ def _basket(d):
     raise AssertionError("корзина со строкой теста не найдена")
 
 
-def test_basket_accounting_only_on_pilot_area():
+def test_basket_accounting_reads_area_profile(basket_data):
+    from app.models.areas import Area
     from app.services.film_baskets import basket_accounting_enabled
 
-    assert basket_accounting_enabled(AREA) is True
-    assert basket_accounting_enabled("fabrika") is False
-    assert basket_accounting_enabled(None) is False
+    db = basket_data["db"]
+    assert basket_accounting_enabled(db, AREA) is True
+    assert basket_accounting_enabled(db, "fabrika") is False
+    assert basket_accounting_enabled(db, None) is False
+    db.get(Area, AREA).film_basket_accounting = False
+    assert basket_accounting_enabled(db, AREA) is False
+
+
+def test_issue_width_uses_area_tolerance(basket_data, monkeypatch):
+    from fastapi import HTTPException
+
+    from app.api.units import issue_unit_direct
+    from app.models.areas import Area
+    from app.schemas.units import IssueDirectRequest
+    from app.services.unit_stock import validate_matches_task_line
+
+    db, sku, line = (basket_data[key] for key in ("db", "sku", "line"))
+    for width in (90, 110):
+        validate_matches_task_line(db, line.id, sku, width)
+    assert float(line.strip_width_mm) == 100
+    unit = MaterialUnit(
+        upd_number="UPD-PROFILE-TEST", pallet_number="PAL-PROFILE-TEST",
+        material_sku_id=sku.id, width_mm=110, length_m=100,
+        status=UnitStatus.NA_KHRANENII, is_strip=True,
+    )
+    db.add(unit)
+    db.flush()
+    monkeypatch.setattr(db, "commit", db.flush)
+    request = IssueDirectRequest(area=AREA, production_task_line_id=line.id)
+    profile = db.get(Area, AREA)
+    profile.film_issue_width_tolerance_mm = 0
+    validate_matches_task_line(db, line.id, sku, 100)
+    with pytest.raises(HTTPException, match="Ширина не соответствует"):
+        issue_unit_direct(unit.id, request, db, basket_data["user"])
+    assert unit.status == UnitStatus.NA_KHRANENII
+    profile.film_issue_width_tolerance_mm = 10
+    issued = issue_unit_direct(unit.id, request, db, basket_data["user"])
+    assert issued.status == UnitStatus.VYDAN_UCHASTKU
+    assert issued.production_task_line_id == line.id
+    assert float(line.strip_width_mm) == 100
+    assert db.query(MaterialEvent).filter_by(unit_id=unit.id, event_type=EventType.VYDACHA_UCHASTKU).count() == 1
+
+
+def test_return_requires_report_from_current_issue_for_bound_unit(basket_data, monkeypatch):
+    from fastapi import HTTPException
+
+    from app.api import units
+    from app.models.areas import Area
+    from app.schemas.units import ReturnRequest
+
+    db, user, line = (basket_data[key] for key in ("db", "user", "line"))
+    profile = db.get(Area, AREA)
+    assert profile.film_return_requires_report is True
+    monkeypatch.setattr(db, "commit", db.flush)
+    monkeypatch.setattr(units, "publish_event", lambda *args: None)
+    payload = ReturnRequest(actual_length_m=80)
+
+    bound = _issue(basket_data, line=line)
+    old = _report(basket_data, bound, line, good=3)
+    old.reported_at = NOW - timedelta(days=1)
+    db.flush()
+    with pytest.raises(HTTPException, match="без отчёта"):
+        units.return_unit(bound.id, payload, db, user)
+    assert bound.status == UnitStatus.VYDAN_UCHASTKU
+
+    loose = _issue(basket_data)
+    returned = units.return_unit(loose.id, payload, db, user)
+    assert returned.status == UnitStatus.NA_KHRANENII
+
+    _report(basket_data, bound, line, good=5)
+    returned = units.return_unit(bound.id, payload, db, user)
+    assert returned.status == UnitStatus.NA_KHRANENII
+    assert returned.production_task_line_id is None
+    assert float(returned.length_m) == 80
+    assert db.query(MaterialEvent).filter_by(unit_id=bound.id, event_type=EventType.VOZVRAT).count() == 1
+    assert db.query(ProductionTaskLineReport).filter_by(material_unit_id=bound.id, counts_toward_line=False).count() == 1
+
+    profile.film_return_requires_report = False
+    bound_without_report = _issue(basket_data, line=line)
+    returned = units.return_unit(bound_without_report.id, ReturnRequest(actual_length_m=100), db, user)
+    assert returned.status == UnitStatus.NA_KHRANENII
 
 
 def test_unit_on_area_counts_as_issued(basket_data):

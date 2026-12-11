@@ -22,6 +22,9 @@ export interface Area {
   film_report_mode: FilmReportMode | null;
   film_stage_mode: FilmStageMode;
   film_stock_source: FilmStockSource;
+  film_basket_accounting: boolean;
+  film_issue_width_tolerance_mm: number | null;
+  film_return_requires_report: boolean | null;
   code: string;
   name: string;
   is_active: boolean;
@@ -140,6 +143,9 @@ export async function updateArea(
     film_report_mode?: FilmReportMode | null;
     film_stage_mode?: FilmStageMode;
     film_stock_source?: FilmStockSource;
+    film_basket_accounting?: boolean;
+    film_issue_width_tolerance_mm?: number | null;
+    film_return_requires_report?: boolean | null;
     lead_days?: number;
     capacity_per_shift?: number | null;
     shifts_per_day?: number;

@@ -776,7 +776,7 @@ def _basket_lines_for_area(
     None — участок считается построчно, как раньше."""
     from app.services.film_baskets import area_basket_lines, basket_accounting_enabled
 
-    if not basket_accounting_enabled(area):
+    if not basket_accounting_enabled(db, area):
         return None
     key = ("basket_lines", area)
     if pool_cache is not None and key in pool_cache:

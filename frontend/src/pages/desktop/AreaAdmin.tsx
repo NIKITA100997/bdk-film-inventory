@@ -75,6 +75,9 @@ export default function AreaAdmin() {
     film_report_mode?: Area["film_report_mode"];
     film_stage_mode?: Area["film_stage_mode"];
     film_stock_source?: Area["film_stock_source"];
+    film_basket_accounting?: boolean;
+    film_issue_width_tolerance_mm?: number | null;
+    film_return_rule?: "inherit" | "report" | "free";
     film_no_return?: boolean;
     film_issue_point?: boolean;
     group_props?: string[];
@@ -169,6 +172,9 @@ export default function AreaAdmin() {
       film_report_mode?: Area["film_report_mode"];
       film_stage_mode?: Area["film_stage_mode"];
       film_stock_source?: Area["film_stock_source"];
+      film_basket_accounting?: boolean;
+      film_issue_width_tolerance_mm?: number | null;
+      film_return_rule?: "inherit" | "report" | "free";
       lead_days?: number;
       capacity_per_shift?: number | null;
       shifts_per_day?: number;
@@ -216,6 +222,9 @@ export default function AreaAdmin() {
         film_report_mode: v.film_report_mode ?? null,
         film_stage_mode: v.film_stage_mode,
         film_stock_source: v.film_stock_source,
+        film_basket_accounting: v.film_basket_accounting,
+        film_issue_width_tolerance_mm: v.film_issue_width_tolerance_mm ?? null,
+        film_return_requires_report: v.film_return_rule === "report" ? true : v.film_return_rule === "free" ? false : null,
         master_profile: v.master_profile,
         group_by_attribute: v.group_by_attribute,
         show_dimensions: v.show_dimensions,
@@ -225,6 +234,8 @@ export default function AreaAdmin() {
       }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["areas"] });
+      qc.invalidateQueries({ queryKey: ["film-issue-board"] });
+      qc.invalidateQueries({ queryKey: ["film-area-baskets"] });
       setEditing(null);
       message.success("Сохранено");
     },
@@ -446,6 +457,11 @@ export default function AreaAdmin() {
                         film_report_mode: a.film_report_mode,
                         film_stage_mode: a.film_stage_mode,
                         film_stock_source: a.film_stock_source,
+                        film_basket_accounting: a.film_basket_accounting,
+                        film_issue_width_tolerance_mm: a.film_issue_width_tolerance_mm,
+                        film_return_rule: a.film_return_requires_report == null
+                          ? "inherit"
+                          : a.film_return_requires_report ? "report" : "free",
                         lead_days: a.lead_days,
                         capacity_per_shift: a.capacity_per_shift,
                         shifts_per_day: a.shifts_per_day,
@@ -517,8 +533,7 @@ export default function AreaAdmin() {
             <Checkbox>Рулон обязателен в отчёте о производстве</Checkbox>
           </Form.Item>
           <Typography.Paragraph type="secondary" style={{ marginTop: -8, fontSize: 12.5 }}>
-            Отчёт по строке с плёнкой — только с указанием рулона, а рулон нельзя вернуть без отчёта (как на окутке
-            царговых). Строк без плёнки не касается.
+            Отчёт по строке с плёнкой требует указания рулона, если способ списания не задан отдельно.
           </Typography.Paragraph>
 
           <Card size="small" title="🖥️ Экран мастера (планшет у станка)" style={{ marginBottom: 16 }}>
@@ -581,8 +596,7 @@ export default function AreaAdmin() {
             <Checkbox>Рулон обязателен в отчёте о производстве</Checkbox>
           </Form.Item>
           <Typography.Paragraph type="secondary" style={{ marginTop: -8, fontSize: 12.5 }}>
-            Отчёт по строке с плёнкой — только с указанием рулона, а рулон нельзя вернуть без отчёта (как на окутке
-            царговых). Строк без плёнки не касается.
+            Отчёт по строке с плёнкой требует указания рулона, если способ списания не задан отдельно.
           </Typography.Paragraph>
           <Form.Item name="film_cut_on_site" valuePropName="checked">
             <Checkbox>Плёнку режут на участке (выдаётся рулон целиком)</Checkbox>
@@ -631,6 +645,22 @@ export default function AreaAdmin() {
           </Form.Item>
           <Form.Item name="film_stock_source" label="Источники остатка для FIFO">
             <Select options={FILM_SOURCE_OPTIONS} />
+          </Form.Item>
+          <Form.Item name="film_basket_accounting" valuePropName="checked"
+            extra="Фактическую выдачу можно привязать к строке. При расчёте потребности плёнка покрывает подходящие задания участка.">
+            <Checkbox>Считать потребность в плёнке по корзинам участка</Checkbox>
+          </Form.Item>
+          <Form.Item name="film_issue_width_tolerance_mm" label="Допуск ширины при выдаче, мм"
+            extra="Общий допуск 10 мм применяется, если поле пустое. Настроенные аналоги ширин также допускаются.">
+            <InputNumber min={0} precision={2} max={99999999.99} />
+          </Form.Item>
+          <Form.Item name="film_return_rule" label="Возврат плёнки, выданной на строку задания"
+            extra="При обязательном отчёте учитывается только текущая выдача.">
+            <Select options={[
+              { value: "inherit", label: "По настройке обязательного рулона" },
+              { value: "report", label: "После отчёта по этой выдаче" },
+              { value: "free", label: "Разрешён без отчёта" },
+            ]} />
           </Form.Item>
           <Form.Item name="close_without_reports" valuePropName="checked">
             <Checkbox>По строкам не отчитываются — задание закрывают целиком</Checkbox>

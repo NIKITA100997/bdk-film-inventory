@@ -3,13 +3,13 @@
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 from app.core.constants import WIDTH_TOLERANCE_MM
+from app.models.areas import Area
 from app.models.dictionaries import MaterialSku
 from app.models.production import ProductionTask, ProductionTaskLine
 from app.models.units import MaterialUnit
 from app.services.placement import rule_matches, rules_for_location
 from app.services.production import calc_default_strip_width
 from app.services.width_analogs import equivalent_widths
-from app.services.areas import cuts_film_on_site
 
 
 def validate_matches_task_line(
@@ -62,16 +62,19 @@ def validate_matches_task_line(
     # живой случай — привязку задним числом не давало сделать из-за пары
     # мм расхождения, для которой аналог никто не заводил.
     task = db.get(ProductionTask, line.task_id)
-    if cuts_film_on_site(db, task.area if task else None):
+    area = db.get(Area, task.area) if task and task.area else None
+    configured = area.film_issue_width_tolerance_mm if area else None
+    tolerance = float(configured) if configured is not None else WIDTH_TOLERANCE_MM
+    if area and area.film_cut_on_site:
         # плёнку режут на участке — выдаётся рулон любой ширины, но не уже детали
-        if width_mm + WIDTH_TOLERANCE_MM < float(line.width_mm or 0):
+        if width_mm + tolerance < float(line.width_mm or 0):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"Рулон уже детали: деталь {float(line.width_mm):g} мм, рулон {width_mm:g} мм",
             )
         return
     if (
-        abs(width_mm - expected_w) > WIDTH_TOLERANCE_MM
+        abs(width_mm - expected_w) > tolerance
         and width_mm not in equivalent_widths(db, expected_w)
     ):
         if not allow_strip_width_override:

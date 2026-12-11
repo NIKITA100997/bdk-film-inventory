@@ -28,8 +28,7 @@
 ``quantity_delta_m``: у части старых событий выдачи дельта нулевая, а у
 части возвратов не заполнены длины.
 
-Пилот — окутка царговых (BASKET_AREAS): на остальных участках расчёт
-остаётся построчным, цифры не меняются.
+Корзинный режим включается в профиле участка.
 """
 from __future__ import annotations
 
@@ -39,22 +38,20 @@ from datetime import datetime
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from app.models.areas import Area
 from app.models.dictionaries import MaterialSku
 from app.models.events import EventType, MaterialEvent
 from app.models.production import ProductionTask, ProductionTaskLine, ProductionTaskLineReport
 from app.models.units import MaterialUnit, UnitStatus
-
-BASKET_AREAS: frozenset[str] = frozenset({"okutka_tsargovykh"})
 
 # Единица физически на участке: выдана участку или принята хабом и ждёт
 # довыдачи (площадка у участка). Списанные единицы на участке не числятся.
 AT_AREA_STATUSES = (UnitStatus.VYDAN_UCHASTKU, UnitStatus.NA_KHRANENII)
 
 
-def basket_accounting_enabled(area: str | None) -> bool:
-    """Корзинный учёт включается по участку (решение владельца 09.12.2026):
-    пилот — окутка царговых, остальные участки считаются как раньше."""
-    return bool(area) and area in BASKET_AREAS
+def basket_accounting_enabled(db: Session, area: str | None) -> bool:
+    profile = db.get(Area, area) if area else None
+    return bool(profile and profile.film_basket_accounting)
 
 
 def _unit_at_area(unit: MaterialUnit, area: str) -> bool:

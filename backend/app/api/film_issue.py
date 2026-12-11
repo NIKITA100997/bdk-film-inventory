@@ -288,7 +288,7 @@ def film_line_states(
         if task.area not in pool_by_area:
             pool = area_roll_pool(db, task.area)
             pool_by_area[task.area] = pool
-            if basket_accounting_enabled(task.area):
+            if basket_accounting_enabled(db, task.area):
                 # Корзинный учёт (09.12.2026): спрос и предложение участка
                 # считаются корзинами, а не построчно.
                 baskets = area_baskets(db, task.area, pool=pool)
@@ -495,7 +495,6 @@ def film_issue_mobile_queue(
 @router.get("/board", response_model=FilmIssueBoardOut)
 def film_issue_board(db: Session = Depends(get_db), user: User = Depends(view)) -> FilmIssueBoardOut:
     from app.services.area_supply import serves_all_areas
-    from app.services.film_baskets import BASKET_AREAS
 
     all_areas = _can_see_all_areas(user) or serves_all_areas(db, user)
     areas = {a.code: a for a in db.query(Area)}
@@ -628,7 +627,7 @@ def film_issue_board(db: Session = Depends(get_db), user: User = Depends(view)) 
             ),
             key=lambda s: -s.to_transfer_m2,
         )
-    basket_areas = sorted(code for code in BASKET_AREAS if code in areas)
+    basket_areas = sorted(code for code, profile in areas.items() if profile.film_basket_accounting)
     return FilmIssueBoardOut(
         areas=area_rows,
         rolls_on_areas=rolls,
@@ -802,7 +801,7 @@ def film_issue_area_baskets(
     _require_area_access(user, area)
     area_row = db.get(Area, area)
     area_name = area_row.name if area_row is not None else None
-    if not basket_accounting_enabled(area):
+    if not basket_accounting_enabled(db, area):
         return FilmBasketsOut(area=area, area_name=area_name, enabled=False, baskets=[])
 
     baskets = area_baskets(db, area)
@@ -887,7 +886,7 @@ def film_issue_area_basket_journal(
     from app.services.film_baskets import area_baskets, basket_accounting_enabled, basket_journal
 
     _require_area_access(user, area)
-    if not basket_accounting_enabled(area):
+    if not basket_accounting_enabled(db, area):
         return []
     basket = next(
         (

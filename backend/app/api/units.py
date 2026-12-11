@@ -1381,21 +1381,9 @@ def return_unit(
     очищается; окончательное место на стеллаже задаётся позже через
     /units/{id}/place.
 
-    Раздел про сверку рулонов на окутке — для участка с Area.requires_roll_on_report
-    материал не должен "тихо" уйти с участка без единого отчёта о
-    производстве (так на живых данных накопились рулоны, которые вернули,
-    но выпуск по ним так и не завели): возврат требует хотя бы одной строки
-    в production_task_line_reports с этим material_unit_id. Проверяем ДО
-    очистки unit.area ниже — иначе сравнивать будет не с чем.
-
-    Раздел про рулон без задания (штрипс №2022, живая ошибка) — правило
-    касается только рулонов, привязанных к строке задания
-    (production_task_line_id не пусто): create_task_line_report
-    принимает material_unit_id только когда unit.production_task_line_id
-    == line_id, так что для рулона БЕЗ этой привязки (выдан вручную "без
-    задания", см. Issue.tsx "Без привязки к заданию") отчёт с его
-    material_unit_id физически невозможно завести — правило иначе
-    навсегда блокировало бы возврат такого рулона."""
+    Профиль участка может требовать отчёт за текущую выдачу. Условие
+    применяется к единицам, привязанным к строкам заданий.
+    """
     unit = get_storable_unit(db, unit_id)
     if unit.status != UnitStatus.VYDAN_UCHASTKU:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Вернуть можно только единицу, выданную участку")
@@ -1407,7 +1395,12 @@ def return_unit(
     def this_issue(q):
         return q.filter(ProductionTaskLineReport.reported_at >= since) if since is not None else q
 
-    if unit_area is not None and unit_area.requires_roll_on_report and unit.production_task_line_id is not None:
+    needs_report = unit_area and (
+        unit_area.film_return_requires_report
+        if unit_area.film_return_requires_report is not None
+        else unit_area.requires_roll_on_report
+    )
+    if needs_report and unit.production_task_line_id is not None:
         has_report = this_issue(
             db.query(ProductionTaskLineReport.id).filter(ProductionTaskLineReport.material_unit_id == unit_id)
         ).first()
