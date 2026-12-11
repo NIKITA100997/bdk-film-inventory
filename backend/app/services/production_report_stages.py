@@ -140,6 +140,9 @@ def previous_stage_gaps(
     if not order_line_ids:
         return []
 
+    from app.services.shield_sanding import skipped_sanding_lines
+
+    skipped = skipped_sanding_lines(db.get(ProductionOrder, task.production_order_id)) if task.production_order_id else set()
     routed_sources = None
     if task.production_order_id and line.part_stage_id:
         from app.services.planning import order_chains, previous_order_line_sources
@@ -185,6 +188,8 @@ def previous_stage_gaps(
         return []
 
     for prev_line in prev_lines:
+        if prev_line.id in skipped:
+            continue
         prev_task = db.get(ProductionTask, prev_line.task_id)
         prev_seq = _line_op_seq(db, prev_line, prev_task.area if prev_task else None)
         if routed_sources is not None:

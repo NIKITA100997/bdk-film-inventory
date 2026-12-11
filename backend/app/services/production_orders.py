@@ -544,12 +544,12 @@ def consume_components_at_operation(
                 if remaining <= 1e-9:
                     break
                 take = min(remaining, float(unit.quantity_pieces))
-                write_off_part_unit(
+                written_unit = write_off_part_unit(
                     db, unit=unit, quantity_pieces=take, reason=PART_UNIT_AUTO_WRITE_OFF_REASON_CODE, user_id=user_id,
                     note=note or (f"Из брака в производство: {stage.name}" if comp.from_defect else f"В производство: {stage.name}"),
                     task_line_id=task_line_id,
                 )
-                written.append((unit, take))
+                written.append((written_unit, take))
                 # себестоимость комплектующих — отчёту этой строки (lot_cost)
                 note_component_cost(db, task_line_id, take, unit.unit_cost_rub)
                 remaining -= take

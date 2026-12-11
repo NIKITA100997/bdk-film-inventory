@@ -79,6 +79,10 @@ def report_input_preview(db, lines):
                 pools.append(options)
             elif any(db.query(Part.id).filter(Part.item_id == comp.component_item_id).first() for comp in group):
                 untracked_components = True
+        from app.services.legacy_lamination import links_lamination_output
+
+        if links_lamination_output(order, line) and not pools:
+            pools.append([(1, None, [])])
         previous = [
             dict(operation=dep.operation, site=dep.site, good=predecessor_facts.get(dep.line_id, (0, 0))[0]
                  + sum(predecessor_credits.get(dep.line_id, {}).values()))

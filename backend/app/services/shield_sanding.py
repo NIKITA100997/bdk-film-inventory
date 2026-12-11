@@ -42,7 +42,7 @@ def untracked_sanding(
     route = frozen_stages(line)
     if route is not None:
         current = next((operation for operation in route if operation.id == stage.id), None)
-        if current is None or not current.part_id or not line.route_snapshot["shield_panel"]:
+        if current is None or not current.part_id or (sanding_id is None and not line.route_snapshot["shield_panel"]):
             return None
         allow_implicit = order and (order.release_settings or {}).get(WITHOUT_SANDING_REPORT)
         return next((

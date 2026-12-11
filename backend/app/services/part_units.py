@@ -100,6 +100,7 @@ def mint_part_unit(
     stage_id: int | None = None,
     manufactured_at: date | None = None,
     film_restriction: str | None = None,
+    source_unit: PartUnit | None = None,
     route: list[RouteStage] | None = None,
 ) -> PartUnit:
     """Регистрация факта нарезки партии (начальник цеха) — по умолчанию
@@ -138,6 +139,7 @@ def mint_part_unit(
     issued = bool(start_stage.area)
     unit = PartUnit(
         part_id=part.id,
+        parent_id=source_unit.id if source_unit else None,
         quantity_pieces=quantity_pieces,
         stage_id=start_stage.id,
         manufactured_at=manufactured_at if manufactured_at is not None else date.today(),
@@ -157,6 +159,9 @@ def mint_part_unit(
         user_id=user_id,
         quantity_delta=quantity_pieces,
         to_stage_id=start_stage.id,
+        source_unit_id=source_unit.id if source_unit else None,
+        from_area=source_unit.area if source_unit else None,
+        to_area=start_stage.area if source_unit else None,
         note=note,
     )
     if issued:

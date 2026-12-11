@@ -182,6 +182,39 @@ def _build_operation_report(
     output_skip_id = sanding.id if sanding and input_stage is None else None
     if payload.counts_toward_line:
         try:
+            def consume():
+                # Комплектующие, которые по составу расходуются на этой операции
+                # (единая модель, п.4): и на годные, и на брак.
+                return consume_components_at_operation(
+                    db, stage=stage, area=line.task.area, quantity=payload.good_pieces + payload.defect_pieces,
+                    user_id=user.id, task_id=line.task_id, task_line_id=line.id,
+                    input_stage_id=input_stage.id if input_stage else None,
+                    component_snapshot=line.component_snapshot,
+                )
+            from app.services.legacy_lamination import links_lamination_output
+            from app.services.production_orders import operation_component_groups
+
+            linked = links_lamination_output(order, line)
+            source_lots = None
+            if linked:
+                groups = operation_component_groups(db, stage, None, line.component_snapshot)
+                if len(groups) != 1 or len(groups[0]) != 1 or float(groups[0][0].qty_per_unit) != 1:
+                    raise ValueError("Для ламинации нужна одна исходная заготовка на панель")
+                # Lock before the legacy FIFO query so two lamination reports cannot use the same lots.
+                from app.models.dictionaries import Part
+                from app.models.part_units import PartUnit
+                input_part = db.query(Part).filter_by(item_id=groups[0][0].component_item_id).one()
+                db.query(PartUnit.id).filter_by(part_id=input_part.id).order_by(PartUnit.id).with_for_update().all()
+                consumed = consume()
+                if abs(sum(qty for _, qty in consumed) - float(payload.good_pieces + payload.defect_pieces)) > 1e-8:
+                    raise ValueError("Недостаточно партий заготовок для ламинации")
+                source_lots = []
+                remaining = float(payload.good_pieces)
+                for unit, quantity in consumed:
+                    good = min(quantity, remaining)
+                    if good > 0:
+                        source_lots.append((unit, good))
+                        remaining -= good
             # Партии самой позиции — если это деталь п/ф (у изделия своих
             # партий пока нет, только счёт штук).
             if stage.part is not None:
@@ -191,16 +224,10 @@ def _build_operation_report(
                     user_id=user.id, occurred_at=datetime.now(timezone.utc),
                     starts_part_after_blank=line.starts_part_after_blank or bool(input_stage and input_stage.sequence_order == 1),
                     skip_stage_id=output_skip_id,
-                    route=frozen_stages(line), task_line_id=line.id,
+                    route=frozen_stages(line), task_line_id=line.id, source_lots=source_lots,
                 )
-            # Комплектующие, которые по составу расходуются на этой операции
-            # (единая модель, п.4): и на годные, и на брак.
-            consume_components_at_operation(
-                db, stage=stage, area=line.task.area, quantity=payload.good_pieces + payload.defect_pieces,
-                user_id=user.id, task_id=line.task_id, task_line_id=line.id,
-                input_stage_id=input_stage.id if input_stage else None,
-                component_snapshot=line.component_snapshot,
-            )
+            if not linked:
+                consume()
         except ValueError as e:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e)) from e
     from app.services.film_pool import FilmStripAllocation, consume_film_strips_fifo
