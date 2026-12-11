@@ -174,6 +174,14 @@ def _require_task_view(db: Session, user: User, task: ProductionTask) -> None:
                 return
         if db.query(ProductionTask.id).filter(ProductionTask.for_task_id == task.id, ProductionTask.area == user.area).first():
             return
+        from app.services.defect_replacements import related_tasks
+
+        origin, replacements = related_tasks(db, {line.id for line in task.lines})
+        related = ([origin] if origin is not None else []) + replacements
+        if related and db.query(ProductionTask.id).filter(
+            ProductionTask.id.in_(related), ProductionTask.area == user.area,
+        ).first():
+            return
     raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Задание не найдено")
 
 
@@ -1114,7 +1122,12 @@ def _task_out(db: Session, task: ProductionTask, pool_cache: dict | None = None)
     model = db.get(ProductModel, task.product_model_id) if task.product_model_id else None
     order = db.get(ProductionOrder, task.production_order_id) if task.production_order_id else None
     line_ids = [l.id for l in task.lines]
+    from app.services.defect_replacements import replacement_credits
+
     report_aggregates = _line_report_aggregates(db, line_ids)
+    for line_id, by_source in replacement_credits(db, set(line_ids)).items():
+        good, defect = report_aggregates.get(line_id, (0.0, 0.0))
+        report_aggregates[line_id] = (good + sum(by_source.values()), defect)
     assignment_aggregates = _line_assignment_aggregates(db, line_ids)
     assignment_ids = [a.id for l in task.lines for a in l.assignments]
     assignment_report_aggs = _assignment_report_aggregates(db, assignment_ids)
@@ -1756,6 +1769,44 @@ def list_task_line_reports(
     )
 
 
+class DefectReplacementIn(BaseModel):
+    source_id: int = Field(gt=0)
+    quantity: int = Field(gt=0, strict=True)
+
+
+def _get_defect_report(db: Session, user: User, report_id: int) -> ProductionTaskLineReport:
+    report = db.get(ProductionTaskLineReport, report_id)
+    if report is None or not report.counts_toward_line or float(report.defect_pieces) <= 0:
+        raise HTTPException(404, "Производственный отчёт о браке не найден")
+    _require_task_view(db, user, report.task_line.task)
+    return report
+
+
+@router.get("/production-defects/{report_id}/replacement")
+def get_defect_replacement(
+    report_id: int, db: Session = Depends(get_db), user: User = Depends(view_tasks),
+) -> dict:
+    from app.services.defect_replacements import report_replacements
+
+    return report_replacements(db, _get_defect_report(db, user, report_id))
+
+
+@router.post("/production-defects/{report_id}/replacement")
+def create_defect_replacement(
+    report_id: int, payload: DefectReplacementIn,
+    db: Session = Depends(get_db), user: User = Depends(manage_production),
+) -> dict:
+    from app.services.defect_replacements import launch_replacement, report_replacements
+
+    report = _get_defect_report(db, user, report_id)
+    _require_task_access(user, report.task_line.task)
+    launch_replacement(db, report, payload.source_id, payload.quantity, user.id)
+    db.flush()
+    result = report_replacements(db, report)
+    db.commit()
+    return result
+
+
 def _build_operation_report(
     line: ProductionTaskLine,
     payload: ProductionTaskLineReportCreate,
@@ -1779,7 +1830,10 @@ def _build_operation_report(
     stage = db.get(PartStage, line.part_stage_id)
     if stage is None:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Операция строки не найдена")
-    order = db.get(ProductionOrder, line.task.production_order_id) if line.task.production_order_id else None
+    from app.services.defect_replacements import replacement_context
+
+    order_id = replacement_context(db, line)
+    order = db.get(ProductionOrder, order_id) if order_id else None
     if line.id in skipped_sanding_lines(order):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Шлифовка в этом запуске выполняется без отдельного отчёта")
     sanding = untracked_sanding(order, line, stage)
@@ -1850,6 +1904,11 @@ def _build_task_line_report(
     закоммитить (или откатить) их разом."""
     line = _get_task_line(db, task_id, line_id)
     _require_task_access(user, line.task)  # отчёт — только по своему участку (14.10)
+    if payload.counts_toward_line and payload.kind is None:
+        from app.services.defect_replacements import check_capacity
+
+        check_capacity(db, line, float(payload.good_pieces + payload.defect_pieces))
+
     area = db.get(Area, line.task.area)
     requires_daily_plan = area is None or area.requires_daily_plan
     from app.core.security import get_permission_codes
@@ -2490,7 +2549,11 @@ def _close_previous_stages(
     line = db.get(ProductionTaskLine, line_id)
     if not line or good_pieces <= 0:
         return
-    for prev_line, missing in _previous_stage_gaps(db, line, good_pieces):
+    from app.services.defect_replacements import check_capacity, replacement_credits
+
+    gaps = _previous_stage_gaps(db, line, good_pieces)
+    credits = replacement_credits(db, {previous.id for previous, _ in gaps})
+    for prev_line, missing in gaps:
         reported_good = float(
             db.query(func.coalesce(func.sum(ProductionTaskLineReport.good_pieces), 0.0))
             .filter(
@@ -2502,6 +2565,8 @@ def _close_previous_stages(
         )
         target_qty = float(prev_line.quantity_pieces or 0.0)
         if missing > 0:
+            check_capacity(db, prev_line, missing, synthetic=True)
+
             db.add(
                 ProductionTaskLineReport(
                     task_line_id=prev_line.id,
@@ -2512,7 +2577,7 @@ def _close_previous_stages(
                     note="Автозакрытие при отметке последующего этапа",
                 )
             )
-            if reported_good + missing >= target_qty:
+            if reported_good + missing + sum(credits.get(prev_line.id, {}).values()) >= target_qty:
                 prev_line.is_closed = True
 
 
@@ -2575,10 +2640,18 @@ def _previous_stage_gaps(
         )
         .all()
     )
+    from app.services.defect_replacements import pending_origins_for_line, replacement_credits
+
+    pending_origins = pending_origins_for_line(db, line.id)
+    credits = replacement_credits(db, {previous.id for previous in prev_lines})
     out: list[tuple[ProductionTaskLine, float]] = []
-    current_source_total = sum(current_sources.values())
-    if current_source_total <= 0:
+    from app.services.task_line_sources import allocate_source_quantities
+
+    # Источники объединённой строки хранятся с долями, а отчёт закрывает целые детали.
+    requested_by_source = allocate_source_quantities(good_pieces, current_sources, precision=0)
+    if not requested_by_source:
         return []
+
     for prev_line in prev_lines:
         prev_task = db.get(ProductionTask, prev_line.task_id)
         prev_seq = _line_op_seq(db, prev_line, prev_task.area if prev_task else None)
@@ -2601,6 +2674,9 @@ def _previous_stage_gaps(
         shared_sources = order_line_ids.intersection(prev_sources)
         if routed_sources is not None:
             shared_sources.intersection_update(routed_sources[prev_line.id])
+        # Это количество уже удерживается до выпуска замены. Для доступных
+        # деталей не нужно синтетически закрывать исходный отчёт.
+        shared_sources.difference_update(pending_origins.get(prev_line.id, ()))
         if not shared_sources:
             continue
         reported_good = float(
@@ -2612,15 +2688,12 @@ def _previous_stage_gaps(
             .scalar()
             or 0.0
         )
-        prev_source_total = sum(prev_sources.values())
-        if prev_source_total <= 0 or reported_good >= prev_source_total:
-            continue
-        # Отчёт объединённой строки не содержит отдельного order_line_id,
-        # поэтому известный факт распределяем по тем же долям, что и её план.
+        remaining = max(0.0, float(prev_line.quantity_pieces or 0) - reported_good)
+        missing_by_source = allocate_source_quantities(remaining, prev_sources, precision=0)
         missing = sum(
             min(
-                float(good_pieces) * current_sources[source_id] / current_source_total,
-                max(0.0, prev_sources[source_id] - reported_good * prev_sources[source_id] / prev_source_total),
+                requested_by_source.get(source_id, 0),
+                max(0, missing_by_source.get(source_id, 0) - credits.get(prev_line.id, {}).get(source_id, 0)),
             )
             for source_id in shared_sources
         )
@@ -2668,7 +2741,7 @@ def _raise_previous_stage_confirmation(gaps: dict[int, tuple[ProductionTaskLine,
         status.HTTP_409_CONFLICT,
         detail={
             "confirm": "close_previous_stages",
-            "message": f"Есть незакрытые предыдущие этапы ({preview}). Закрыть их автоматически на {total:g} шт вместе с закрытием?",
+            "message": f"Есть незакрытые предыдущие этапы ({preview}). Закрыть их автоматически на {total:g} шт вместе с закрытием? Подтвердите только если детали фактически изготовлены.",
         },
     )
 
@@ -2939,7 +3012,12 @@ def get_task_card(task_id: int, db: Session = Depends(get_db), user: User = Depe
         .limit(300)
         .all()
     )
+    from app.services.defect_replacements import related_tasks
+
+    origin_task, replacement_tasks = related_tasks(db, set(lines))
+
     return TaskCardOut(
+        replacement_origin_task_id=origin_task, replacement_task_ids=replacement_tasks,
         order=TaskCardOrderOut(id=order.id, name=order.name, status=order.status, ship_date=order.ship_date) if order else None,
         for_task=_task_out(db, for_task) if for_task else None,
         pf_tasks=[_task_out(db, t) for t in pf_tasks],
@@ -3057,6 +3135,10 @@ def delete_production_task_impl(db: Session, task: ProductionTask) -> None:
     оставляют как есть (задание либо ещё пустое, либо часть истории
     склада — архивировать такое тоже можно, см. is_active)."""
     line_ids = [l.id for l in task.lines]
+    from app.services.defect_replacements import has_replacement_history
+
+    if has_replacement_history(db, set(line_ids)):
+        raise HTTPException(409, "Задание связано с заменой брака и должно остаться в истории")
     has_units = (
         bool(line_ids) and db.query(MaterialUnit.id).filter(MaterialUnit.production_task_line_id.in_(line_ids)).first() is not None
     )
@@ -3099,6 +3181,11 @@ def archive_production_task(
     task = db.get(ProductionTask, task_id)
     if task is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Задание не найдено")
+    if not is_active:
+        from app.services.defect_replacements import check_capacity
+
+        for line in task.lines:
+            check_capacity(db, line, 0, close=True)
     task.is_active = is_active
     if not is_active:
         from app.services import film_reserve
@@ -3254,6 +3341,10 @@ def close_production_line(
     _require_task_access(user, db.get(ProductionTask, task_id))
     if not production_closed and not (user.is_superuser or "production_tasks.manage" in get_permission_codes(user)):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Вернуть строку в работу может начальник цеха")
+    if production_closed:
+        from app.services.defect_replacements import check_capacity
+
+        check_capacity(db, line, 0, close=True)
     line.production_closed = production_closed
     db.commit()
     task = db.get(ProductionTask, task_id)

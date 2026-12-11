@@ -1,0 +1,248 @@
+"""Linked replacement work and quantity holds for rejected production pieces."""
+
+from collections import defaultdict
+from math import ceil
+
+from fastapi import HTTPException
+from sqlalchemy import func
+from sqlalchemy.orm import Session
+
+from app.models.production import (
+    DefectReplacement, DefectReplacementHold, DefectReplacementStep,
+    ProductionTask, ProductionTaskLine, ProductionTaskLineReport,
+)
+from app.models.production_orders import ProductionOrder, ProductionOrderLine
+from app.services.planning import order_chains, previous_order_line_sources
+from app.services.task_line_sources import allocate_source_quantities, source_allocations
+
+
+def line_totals(db: Session, ids: set[int]) -> dict[int, tuple[float, float]]:
+    if not ids:
+        return {}
+    report = ProductionTaskLineReport
+    return {
+        line_id: (float(good), float(defect))
+        for line_id, good, defect in db.query(
+            report.task_line_id, func.sum(report.good_pieces), func.sum(report.defect_pieces),
+        ).filter(report.task_line_id.in_(ids), report.counts_toward_line.is_(True))
+        .group_by(report.task_line_id)
+    }
+
+
+def held_quantities(db: Session, ids: set[int]) -> dict[int, int]:
+    if not ids:
+        return {}
+    holds = db.query(DefectReplacementHold, DefectReplacement).join(
+        DefectReplacement, DefectReplacement.id == DefectReplacementHold.replacement_id,
+    ).filter(DefectReplacementHold.line_id.in_(ids)).all()
+    totals = line_totals(db, {case.final_line_id for _, case in holds})
+    held: dict[int, int] = defaultdict(int)
+    for hold, case in holds:
+        outstanding = max(0, case.quantity - totals.get(case.final_line_id, (0, 0))[0])
+        held[hold.line_id] += ceil(hold.quantity * outstanding / case.quantity - 1e-9)
+    return dict(held)
+
+
+def lock_lines(db: Session, ids: set[int]) -> None:
+    if ids:
+        db.query(ProductionTaskLine.id).filter(ProductionTaskLine.id.in_(ids)).order_by(
+            ProductionTaskLine.id,
+        ).with_for_update().all()
+
+
+def check_capacity(
+    db: Session, line: ProductionTaskLine, quantity: float, *, close: bool = False, synthetic: bool = False,
+) -> None:
+    lock_lines(db, {line.id})
+    step = db.get(DefectReplacementStep, line.id)
+    held = held_quantities(db, {line.id}).get(line.id, 0)
+    if step is None and not held:
+        return
+    ids = {line.id}
+    if step and step.previous_line_id:
+        ids.add(step.previous_line_id)
+    totals = line_totals(db, ids)
+    good, defect = totals.get(line.id, (0, 0))
+    if step:
+        if synthetic and quantity > 0:
+            raise HTTPException(409, "Сдайте фактический выпуск по заданию на замену брака")
+        if close and good < float(line.quantity_pieces):
+            raise HTTPException(409, "Задание на замену ещё не выполнено")
+        if step.previous_line_id:
+            available = totals.get(step.previous_line_id, (0, 0))[0] - good - defect
+            if quantity > available + 1e-9:
+                raise HTTPException(409, f"По предыдущей операции замены доступно {max(0, available):g} шт")
+    if held and (close or good + defect + quantity > float(line.quantity_pieces) - held + 1e-9):
+        available = max(0, float(line.quantity_pieces) - good - defect - held)
+        raise HTTPException(409, f"Ожидается замена брака: {held} шт. Сейчас доступно {available:g} шт")
+
+
+def replacement_context(db: Session, line: ProductionTaskLine) -> int | None:
+    step = db.get(DefectReplacementStep, line.id)
+    if step:
+        case = db.get(DefectReplacement, step.replacement_id)
+        return db.get(ProductionOrderLine, case.order_line_id).order_id
+    return line.task.production_order_id
+
+
+def report_replacements(db: Session, report: ProductionTaskLineReport) -> dict:
+    line = report.task_line
+    sources = source_allocations(db, [line]).get(line.id, {})
+    allocations = allocate_source_quantities(float(line.quantity_pieces), sources, precision=0)
+    candidates = (
+        db.query(ProductionOrderLine).filter(ProductionOrderLine.id.in_(allocations)).all()
+        if allocations else []
+    )
+    from app.models.items import Item
+
+    names = dict(db.query(Item.id, Item.name).filter(Item.id.in_({row.item_id for row in candidates})).all()) if candidates else {}
+    cases = db.query(DefectReplacement).filter_by(report_id=report.id).order_by(DefectReplacement.id).all()
+    return {
+        "remaining": max(0, int(report.defect_pieces) - sum(case.quantity for case in cases)),
+        "sources": [
+            {"id": row.id, "name": names.get(row.item_id, ""), "invoice": row.invoice_no, "quantity": allocations[row.id]}
+            for row in candidates if allocations[row.id] > 0 and row.order_id == line.task.production_order_id
+            and all(case.order_line_id != row.id for case in cases)
+        ],
+        "replacements": [
+            {
+                "id": case.id, "quantity": case.quantity,
+                "task_ids": [task_id for (task_id,) in db.query(ProductionTaskLine.task_id)
+                    .join(DefectReplacementStep, DefectReplacementStep.line_id == ProductionTaskLine.id)
+                    .filter(DefectReplacementStep.replacement_id == case.id).order_by(ProductionTaskLine.id)],
+            }
+            for case in cases
+        ],
+    }
+
+
+def launch_replacement(
+    db: Session, report: ProductionTaskLineReport, source_id: int, quantity: int, user_id: int,
+) -> None:
+    report = db.query(ProductionTaskLineReport).filter_by(id=report.id).with_for_update().one()
+    line = report.task_line
+    existing = db.query(DefectReplacement).filter_by(report_id=report.id, order_line_id=source_id).first()
+    if existing:
+        if existing.quantity == quantity:
+            return
+        raise HTTPException(409, "По этой исходной позиции уже запущена замена")
+
+    context = report_replacements(db, report)
+    source = next((item for item in context["sources"] if item["id"] == source_id), None)
+    if not line.part_stage_id or not source or quantity > min(source["quantity"], context["remaining"]):
+        raise HTTPException(422, "Количество замены превышает брак или план исходной позиции")
+    order = db.get(ProductionOrder, line.task.production_order_id)
+    chains = order_chains(db, order)
+    stage = chains.stage_of.get(line.part_stage_id)
+    if stage is None:
+        raise HTTPException(422, "Операция отсутствует в рабочем маршруте заказа")
+
+    predecessors = previous_order_line_sources(chains, line.id, {source_id})
+    route = [candidate for candidate in chains.lines if candidate.id in predecessors
+             and (candidate_stage := chains.stage_of.get(candidate.part_stage_id)) is not None
+             and (candidate_stage.part_id, candidate_stage.item_id) == (stage.part_id, stage.item_id)]
+    route.append(line)
+    route.sort(key=lambda row: chains.stage_of[row.part_stage_id].sequence_order)
+    if len({chains.stage_of[row.part_stage_id].sequence_order for row in route}) != len(route):
+        raise HTTPException(409, "Найдены параллельные операции. Уточните маршрут исходной позиции")
+
+    allocations = source_allocations(db, chains.lines)
+    downstream = {}
+    for candidate in chains.lines:
+        target = allocations.get(candidate.id, {}).get(source_id, 0)
+        if target > 0 and line.id in previous_order_line_sources(chains, candidate.id, {source_id}):
+            target_plan = allocate_source_quantities(
+                float(candidate.quantity_pieces), allocations[candidate.id], precision=0,
+            )[source_id]
+            if target_plan > 0:
+                downstream[candidate.id] = ceil(target_plan * quantity / source["quantity"])
+
+    lock_lines(db, {line.id, *downstream})
+    new_lines = []
+    for original in route:
+        task = ProductionTask(
+            name=f"Замена брака · заказ №{order.id} · задание №{line.task_id} · отчёт №{report.id}",
+            area=original.task.area, lam_area=original.task.lam_area, created_by=user_id,
+        )
+        replacement_line = ProductionTaskLine(
+            task=task, quantity_pieces=quantity, part_name=original.part_name,
+            part_id=original.part_id, part_stage_id=original.part_stage_id,
+            width_mm=original.width_mm, length_m=original.length_m, strip_width_mm=original.strip_width_mm,
+            material_id=original.material_id, color_id=original.color_id, thickness_id=original.thickness_id,
+            program=original.program, instruction=original.instruction, component_snapshot=original.component_snapshot,
+            use_illiquid=original.use_illiquid, starts_part_after_blank=original.starts_part_after_blank,
+        )
+        db.add(replacement_line)
+        new_lines.append(replacement_line)
+    db.flush()
+    case = DefectReplacement(
+        report_id=report.id, order_line_id=source_id, quantity=quantity, final_line_id=new_lines[-1].id,
+    )
+    db.add(case)
+    db.flush()
+    previous_line_id = None
+    for replacement_line in new_lines:
+        db.add(DefectReplacementStep(
+            line_id=replacement_line.id, replacement_id=case.id, previous_line_id=previous_line_id,
+        ))
+        previous_line_id = replacement_line.id
+    db.add_all(
+        DefectReplacementHold(replacement_id=case.id, line_id=line_id, quantity=qty)
+        for line_id, qty in downstream.items()
+    )
+
+
+def related_tasks(db: Session, line_ids: set[int]) -> tuple[int | None, list[int]]:
+    if not line_ids:
+        return None, []
+    step = db.query(DefectReplacementStep).filter(DefectReplacementStep.line_id.in_(line_ids)).first()
+    origin_task = None
+    if step:
+        case = db.get(DefectReplacement, step.replacement_id)
+        origin_task = db.get(ProductionTaskLineReport, case.report_id).task_line.task_id
+    report_ids = db.query(ProductionTaskLineReport.id).filter(ProductionTaskLineReport.task_line_id.in_(line_ids))
+    tasks = db.query(ProductionTaskLine.task_id).join(
+        DefectReplacementStep, DefectReplacementStep.line_id == ProductionTaskLine.id,
+    ).join(DefectReplacement, DefectReplacement.id == DefectReplacementStep.replacement_id).filter(
+        DefectReplacement.report_id.in_(report_ids),
+    ).distinct().order_by(ProductionTaskLine.task_id)
+    return origin_task, [task_id for (task_id,) in tasks]
+
+
+def has_replacement_history(db: Session, line_ids: set[int]) -> bool:
+    if not line_ids:
+        return False
+    origin_task, tasks = related_tasks(db, line_ids)
+    return bool(origin_task or tasks or db.query(DefectReplacementHold.line_id).filter(
+        DefectReplacementHold.line_id.in_(line_ids),
+    ).first())
+
+
+def replacement_credits(db: Session, ids: set[int]) -> dict[int, dict[int, float]]:
+    if not ids:
+        return {}
+    report = ProductionTaskLineReport
+    cases = db.query(report.task_line_id, DefectReplacement).join(
+        DefectReplacement, DefectReplacement.report_id == report.id,
+    ).filter(report.task_line_id.in_(ids)).all()
+    totals = line_totals(db, {case.final_line_id for _, case in cases})
+    credits: dict[int, dict[int, float]] = defaultdict(lambda: defaultdict(float))
+    for line_id, case in cases:
+        credits[line_id][case.order_line_id] += min(case.quantity, totals.get(case.final_line_id, (0, 0))[0])
+    return {line_id: dict(by_source) for line_id, by_source in credits.items()}
+
+
+def pending_origins_for_line(db: Session, line_id: int) -> dict[int, set[int]]:
+    """Active replacements already explain missing pieces on this downstream line."""
+    report = ProductionTaskLineReport
+    cases = db.query(report.task_line_id, DefectReplacement).join(
+        DefectReplacement, DefectReplacement.report_id == report.id,
+    ).join(DefectReplacementHold, DefectReplacementHold.replacement_id == DefectReplacement.id).filter(
+        DefectReplacementHold.line_id == line_id,
+    ).all()
+    totals = line_totals(db, {case.final_line_id for _, case in cases})
+    origins: dict[int, set[int]] = defaultdict(set)
+    for origin_id, case in cases:
+        if totals.get(case.final_line_id, (0, 0))[0] < case.quantity:
+            origins[origin_id].add(case.order_line_id)
+    return dict(origins)

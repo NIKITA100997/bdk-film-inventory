@@ -529,6 +529,8 @@ class TaskCardOut(BaseModel):
     # Задание, под которое делается это (для п/ф), и задания п/ф под это.
     for_task: ProductionTaskOut | None
     pf_tasks: list[ProductionTaskOut]
+    replacement_origin_task_id: int | None = None
+    replacement_task_ids: list[int] = Field(default_factory=list)
     reports: list[TaskCardReportOut]
 
 

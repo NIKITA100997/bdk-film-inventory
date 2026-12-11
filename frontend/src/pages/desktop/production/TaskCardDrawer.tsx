@@ -1,3 +1,4 @@
+import { ReplacementDialog } from "./monitor/DefectReports";
 import StripPoolAdjustModal from "../../../components/StripPoolAdjustModal";
 import { useState } from "react";
 import OverProductionTag, { overExcess } from "../../../components/OverProductionTag";
@@ -293,7 +294,7 @@ function TaskCardBody({
         ]
       : []),
     { key: "plan", label: "План", children: <PlanTab t={t} /> },
-    { key: "hist", label: "История", children: <HistoryTab reports={card?.reports ?? []} loading={cardQuery.isLoading} /> },
+    { key: "hist", label: "История", children: <HistoryTab reports={card?.reports ?? []} loading={cardQuery.isLoading} canSeeReplacement={!!card?.order} /> },
   ];
 
   return (
@@ -319,6 +320,19 @@ function TaskCardBody({
             <Typography.Title level={4} style={{ margin: 0 }}>
               №{t.id} «{t.name ?? t.product_model_name ?? "Задание"}»
             </Typography.Title>
+            {card?.replacement_origin_task_id && (
+              <Button type="link" onClick={() => onGo(card.replacement_origin_task_id!)}>
+                Исходное задание №{card.replacement_origin_task_id}
+              </Button>
+            )}
+            {!!card?.replacement_task_ids?.length && (
+              <Space wrap>
+                Замена брака
+                {card.replacement_task_ids.map((id) => (
+                  <Button key={id} type="link" onClick={() => onGo(id)}>Задание №{id}</Button>
+                ))}
+              </Space>
+            )}
             <Space wrap size={[8, 4]}>
               <UiBadge color={t.is_active ? "blue" : "default"}>{t.is_active ? "в работе" : "в архиве"}</UiBadge>
               <span>
@@ -532,7 +546,7 @@ function QuickLineReportModal({
                   <Select
                     size="large"
                     placeholder="Выберите причину"
-                    options={reasons.map((r) => ({ value: r.name, label: r.name }))}
+                    options={reasons.map((r) => ({ value: r.code, label: r.name }))}
                   />
                 </Form.Item>
                 <Form.Item name="defect_disposition" label="Что сделать с браком">
@@ -836,7 +850,7 @@ function TaskShiftReportModal({
                   value={entries[l.id]?.reason}
                   style={{ width: "100%" }}
                   onChange={(v) => updateEntry(l.id, "reason", v)}
-                  options={reasons.map((r) => ({ value: r.name, label: r.name }))}
+                  options={reasons.map((r) => ({ value: r.code, label: r.name }))}
                 />
               );
             },
@@ -1267,9 +1281,13 @@ function PlanTab({ t }: { t: ProductionTask }) {
   );
 }
 
-function HistoryTab({ reports, loading }: { reports: TaskCardReport[]; loading: boolean }) {
+function HistoryTab({ reports, loading, canSeeReplacement }: {
+  reports: TaskCardReport[]; loading: boolean; canSeeReplacement: boolean;
+}) {
+  const [replacementReport, setReplacementReport] = useState<number | null>(null);
   if (!loading && !reports.length) return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Отчётов по заданию ещё не было" />;
   return (
+    <>
     <ResponsiveTable
       exportTitle="Отчёты по заданию"
       size="small"
@@ -1292,6 +1310,9 @@ function HistoryTab({ reports, loading }: { reports: TaskCardReport[]; loading: 
                   {r.defect_reason_name ? ` · ${r.defect_reason_name}` : ""}
                 </UiBadge>
               )}
+              {canSeeReplacement && r.defect_pieces > 0 && (
+                <Button size="small" onClick={() => setReplacementReport(r.id)}>Замена брака</Button>
+              )}
               {r.material_unit_id && <UiBadge color="blue">рулон №{r.material_unit_id}</UiBadge>}
               {r.note && <Typography.Text type="secondary">{r.note}</Typography.Text>}
             </Space>
@@ -1299,5 +1320,10 @@ function HistoryTab({ reports, loading }: { reports: TaskCardReport[]; loading: 
         },
       ]}
     />
+    {replacementReport != null && (
+      <ReplacementDialog reportId={replacementReport}
+        onClose={() => setReplacementReport(null)} onGo={() => setReplacementReport(null)} />
+    )}
+    </>
   );
 }

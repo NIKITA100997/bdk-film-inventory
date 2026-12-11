@@ -74,6 +74,8 @@ class MonitorRow(BaseModel):
     program: str | None
     plan: float
     good: float
+    blocked_pieces: int = 0
+    replacement_good_by_source: dict[int, float] = Field(default_factory=dict)
     defect: float
     closed: bool  # мастер закрыл строку («всё сделано»)
     last_report: datetime | None
@@ -165,6 +167,9 @@ def production_monitor(include_done: bool = False, db: Session = Depends(get_db)
     if skipped:
         lines = [(line, task) for line, task in lines if line.id not in skipped]
     ids = [ln.id for ln, _ in lines]
+    from app.services.defect_replacements import held_quantities, replacement_credits
+    holds = held_quantities(db, set(ids))
+    credits = replacement_credits(db, set(ids))
     agg: dict[int, tuple[float, float, datetime | None]] = {}
     slots: dict[int, list[date]] = defaultdict(list)
     if ids:
@@ -348,8 +353,9 @@ def production_monitor(include_done: bool = False, db: Session = Depends(get_db)
                 task_line_id=ln.id, task_id=t.id, area=t.area, order_id=t.production_order_id,
                 invoice_no=ol.invoice_no if ol else ", ".join(sorted({src["invoice_no"] for src in source_orders if src["invoice_no"]})) or None, position=position,
                 direction=direction(ol.item_id if ol else (part.item_id if part else None)),
-                film=film, program=ln.program, plan=float(ln.quantity_pieces), good=g, defect=d,
-                closed=bool(ln.production_closed), last_report=last,
+                film=film, program=ln.program, plan=float(ln.quantity_pieces), good=g + sum(credits.get(ln.id, {}).values()), defect=d,
+                replacement_good_by_source=credits.get(ln.id, {}),
+                closed=bool(ln.production_closed), last_report=last, blocked_pieces=holds.get(ln.id, 0),
                 date_from=days[0] if days else None, date_to=days[-1] if days else None,
                 group=grp[1] if grp else None,
                 order_line_id=ol.id if ol else None, line_qty=float(ol.quantity) if ol else None,

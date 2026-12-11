@@ -42,3 +42,7 @@ def test_recovered_source_is_not_flagged():
         source_orders=[{"order_line_id": 9}],
         orders_with_lines={50},
     )
+
+def test_piece_allocations_keep_total_whole_and_ignore_numeric_residue():
+    assert allocate_source_quantities(24, {1: 10.96, 2: 13.04}, precision=0) == {1: 11, 2: 13}
+    assert allocate_source_quantities(3.55271e-15, {1: 10.96, 2: 13.04}, precision=0) == {1: 0, 2: 0}

@@ -1,0 +1,210 @@
+import pytest
+from fastapi import HTTPException
+
+from app.api.production import _build_task_line_report, _previous_stage_gaps
+from app.schemas.production import ProductionTaskLineReportCreate
+from app.services.production_orders import close_line_done
+from app.db.session import SessionLocal
+from app.models.dictionaries import PartStage
+from app.models.items import Item
+from app.models.production import ProductionTask, ProductionTaskLine, ProductionTaskLineReport
+from app.models.production_orders import ProductionOrder, ProductionOrderLine
+from app.models.users import User
+from app.services.defect_replacements import (
+    check_capacity,
+    held_quantities,
+    launch_replacement,
+    related_tasks,
+    replacement_credits,
+    report_replacements,
+)
+
+
+def test_replacement_is_linked_and_releases_held_quantity_as_good_parts_are_reported():
+    with SessionLocal() as db:
+        user = db.query(User).filter(User.is_superuser.is_(True)).first()
+        item = db.query(Item).first()
+        order = ProductionOrder(name="Проверка замены", created_by=user.id)
+        db.add(order)
+        db.flush()
+        source = ProductionOrderLine(order_id=order.id, item_id=item.id, quantity=10)
+        db.add(source)
+        db.flush()
+
+        originals = []
+        for sequence, area in enumerate(("fabrika", "fabrika", "fabrika"), start=1):
+            stage = PartStage(
+                item_id=item.id, sequence_order=sequence + 1000,
+                code=f"qa-replace-{order.id}-{sequence}", name="Операция", area=area,
+            )
+            db.add(stage)
+            db.flush()
+            task = ProductionTask(area=area, production_order_id=order.id, created_by=user.id)
+            line = ProductionTaskLine(
+                task=task, part_stage_id=stage.id, order_line_id=source.id,
+                part_name="Панель", width_mm=810, length_m=2.01, quantity_pieces=10,
+            )
+            db.add(line)
+            originals.append(line)
+        db.flush()
+        _, defective, downstream = originals
+        report = ProductionTaskLineReport(
+            task_line_id=defective.id, good_pieces=7, defect_pieces=3, reported_by=user.id,
+        )
+        db.add(report)
+        db.flush()
+
+        launch_replacement(db, report, source.id, 3, user.id)
+        db.flush()
+        launch_replacement(db, report, source.id, 3, user.id)
+        state = report_replacements(db, report)
+        assert state["remaining"] == 0
+        assert len(state["replacements"]) == 1
+        first_task, final_task = state["replacements"][0]["task_ids"]
+        assert related_tasks(db, {defective.id}) == (None, [first_task, final_task])
+        first = db.get(ProductionTask, first_task).lines[0]
+        final = db.get(ProductionTask, final_task).lines[0]
+        assert related_tasks(db, {final.id}) == (defective.task_id, [])
+        assert held_quantities(db, {downstream.id}) == {downstream.id: 3}
+        check_capacity(db, downstream, 7)
+        with pytest.raises(HTTPException, match="Ожидается замена"):
+            check_capacity(db, downstream, 8)
+        with pytest.raises(HTTPException, match="Ожидается замена"):
+            _build_task_line_report(
+                downstream.task_id, downstream.id,
+                ProductionTaskLineReportCreate(good_pieces=8, defect_pieces=0), db, user,
+            )
+        with pytest.raises(HTTPException, match="Ожидается замена"):
+            close_line_done(db, downstream, 10, user.id)
+        with pytest.raises(HTTPException, match="доступно 0"):
+            check_capacity(db, final, 1)
+        with pytest.raises(HTTPException, match="фактический выпуск"):
+            check_capacity(db, first, 3, synthetic=True)
+
+        db.add(ProductionTaskLineReport(task_line_id=first.id, good_pieces=3, defect_pieces=0, reported_by=user.id))
+        db.flush()
+        check_capacity(db, final, 2)
+        db.add(ProductionTaskLineReport(task_line_id=final.id, good_pieces=2, defect_pieces=0, reported_by=user.id))
+        db.flush()
+        assert held_quantities(db, {downstream.id}) == {downstream.id: 1}
+        with pytest.raises(HTTPException, match="Ожидается замена"):
+            check_capacity(db, downstream, 0, close=True)
+
+        db.add(ProductionTaskLineReport(task_line_id=final.id, good_pieces=1, defect_pieces=0, reported_by=user.id))
+        db.flush()
+        check_capacity(db, downstream, 10)
+        assert replacement_credits(db, {defective.id}) == {defective.id: {source.id: 3}}
+        assert defective.id not in {row.id for row, _ in _previous_stage_gaps(db, downstream, 10)}
+        assert downstream.quantity_pieces == 10
+        db.rollback()
+
+
+def test_replacement_report_flow_moves_panels_and_updates_monitor(monkeypatch):
+    from uuid import uuid4
+
+    from starlette.testclient import TestClient
+
+    from app.core.security import get_current_user
+    from app.db.session import get_db
+    from app.main import app
+    from app.models.dictionaries import Part
+    from app.models.part_units import PartUnit, PartUnitStatus
+    from app.models.production_orders import ORDER_RELEASED
+    from app.models.write_off_reasons import WriteOffReasonEntry
+
+    with SessionLocal() as db:
+        user = db.query(User).filter(User.is_superuser.is_(True)).first()
+        reason = db.query(WriteOffReasonEntry).filter(
+            WriteOffReasonEntry.is_active.is_(True),
+            WriteOffReasonEntry.category.in_(("production", "general", "parts")),
+        ).first()
+        token = uuid4().hex[:8]
+        part = Part(name=f"Тестовая панель 6х810х2010 {token}", width_mm=810, length_m=2.01)
+        db.add(part)
+        db.flush()
+        order = ProductionOrder(name=f"Тест замены {token}", status=ORDER_RELEASED, created_by=user.id)
+        db.add(order)
+        db.flush()
+        source = ProductionOrderLine(order_id=order.id, item_id=part.item_id, quantity=10)
+        db.add(source)
+        db.flush()
+
+        stages = []
+        original_lines = []
+        area = "uchastok_membranno_vakuumnykh_pressov"
+        for seq, label in enumerate(("Подготовка", "Ламинация (прессы)", "Следующая операция"), 1):
+            stage = PartStage(part_id=part.id, item_id=part.item_id, sequence_order=seq,
+                              code=f"qa-{token}-{seq}", name=label, area=area)
+            task = ProductionTask(area=area, production_order_id=order.id, created_by=user.id)
+            db.add_all([stage, task])
+            db.flush()
+            line = ProductionTaskLine(task_id=task.id, part_id=part.id, part_stage_id=stage.id,
+                                      order_line_id=source.id, part_name=part.name,
+                                      width_mm=810, length_m=2.01, quantity_pieces=10)
+            db.add(line)
+            stages.append(stage)
+            original_lines.append(line)
+        db.flush()
+        prep, lamination, downstream = original_lines
+
+        def session():
+            with db.begin_nested():
+                yield db
+
+        monkeypatch.setattr(db, "commit", db.flush)
+        monkeypatch.setitem(app.dependency_overrides, get_db, session)
+        monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: user)
+        client = TestClient(app)
+
+        def send(line, good, defect=0):
+            return client.post(
+                f"/api/production-tasks/{line.task_id}/lines/{line.id}/reports/batch",
+                json=[{"good_pieces": good, "defect_pieces": defect,
+                       "defect_reason": reason.code if defect else None}],
+            )
+
+        def monitor_row(line):
+            response = client.get("/api/production-monitor")
+            assert response.status_code == 200, response.text
+            return next(row for row in response.json()["rows"] if row["task_line_id"] == line.id)
+
+        def success(response):
+            assert response.status_code in (200, 201), response.text
+            return response.json()
+
+        success(send(prep, 10))
+        rejected = success(send(lamination, 7, 3))[0]
+        assert rejected["defect_pieces"] == 3
+        path = f"/api/production-defects/{rejected['id']}/replacement"
+        assert success(client.get(path))["remaining"] == 3
+        replacement = success(client.post(path, json={"source_id": source.id, "quantity": 3}))
+        assert replacement["remaining"] == 0
+        first, final = replacement["replacements"][0]["task_ids"]
+        first_line = db.get(ProductionTask, first).lines[0]
+        final_line = db.get(ProductionTask, final).lines[0]
+        assert success(client.get(f"/api/production-tasks/{lamination.task_id}/card"))["replacement_task_ids"] == [first, final]
+        assert success(client.get(f"/api/production-tasks/{final}/card"))["replacement_origin_task_id"] == lamination.task_id
+        assert monitor_row(downstream)["blocked_pieces"] == 3
+
+        denied = send(downstream, 8)
+        assert denied.status_code == 409, denied.text
+        assert "Ожидается замена брака: 3 шт" in denied.json()["detail"]
+        denied_close = client.post(f"/api/production-tasks/{downstream.task_id}/complete?close_previous_stages=true")
+        assert denied_close.status_code == 409, denied_close.text
+
+        success(send(first_line, 3))
+        success(send(final_line, 2))
+        assert monitor_row(downstream)["blocked_pieces"] == 1
+        assert monitor_row(lamination)["good"] == 9
+        available = sum(float(unit.quantity_pieces) for unit in db.query(PartUnit).filter_by(
+            part_id=part.id, stage_id=stages[-1].id, status=PartUnitStatus.VYDAN_UCHASTKU,
+        ))
+        assert available == 9
+        success(send(downstream, 9))
+        assert monitor_row(downstream)["blocked_pieces"] == 1
+        success(send(final_line, 1))
+        assert monitor_row(downstream)["blocked_pieces"] == 0
+        assert monitor_row(lamination)["good"] == 10
+        success(send(downstream, 1))
+        assert monitor_row(downstream)["good"] == 10
+        db.rollback()

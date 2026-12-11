@@ -197,6 +197,9 @@ def close_line_done(db: Session, line, done_total: float, user_id: int, close: b
     from app.models.production import ProductionTaskLineReport
 
     left = round(done_total - line_done_pieces(db, line.id), 2)
+    from app.services.defect_replacements import check_capacity
+
+    check_capacity(db, line, max(0, left), close=close, synthetic=True)
     added = 0
     if left > 0:
         report = ProductionTaskLineReport(

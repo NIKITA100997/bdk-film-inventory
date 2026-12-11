@@ -128,15 +128,24 @@ export default function BatchQuickReport({
     }));
   }, [rows]);
 
+  const availableForReport = (row: MonitorRow) => {
+    const blocked = row.blocked_pieces ?? 0;
+    return Math.max(0, row.plan - row.good - (blocked ? row.defect + blocked : 0));
+  };
+
   const sendBatch = async (targets: MonitorRow[], gQty: number, dQty: number, dReason?: string) => {
     let remGood = gQty;
     let remDefect = dQty;
-    const activeTargets = targets.filter((r) => !r.closed && r.plan - r.good > 0);
+    const hasHold = targets.some((row) => row.blocked_pieces);
+    const activeTargets = targets.filter((row) => !row.closed && availableForReport(row) > 0);
+    if (hasHold && gQty + dQty > activeTargets.reduce((sum, row) => sum + availableForReport(row), 0)) {
+      throw new Error("Часть деталей ожидает замену. Укажите количество в пределах доступного остатка");
+    }
     const pool = activeTargets.length > 0 ? activeTargets : targets;
 
     for (const r of pool) {
       if (remGood <= 0 && remDefect <= 0) break;
-      const lineLeft = Math.max(0, r.plan - r.good);
+      const lineLeft = availableForReport(r);
       const g = lineLeft > 0 ? Math.min(remGood, lineLeft) : remGood;
       const d = lineLeft > 0 ? Math.min(remDefect, lineLeft - g) : remDefect;
 
@@ -294,7 +303,7 @@ export default function BatchQuickReport({
       <div style={{ display: "grid", gap: 12, justifyItems: "start" }}>
         <Button type="link" onClick={() => setSelectedLineId(null)}>← К списку позиций</Button>
         <QuickReport key={selectedRow.task_line_id} row={selectedRow}
-          initialGood={r2(Math.max(0, selectedRow.plan - selectedRow.good))} onDone={onDone} />
+          initialGood={r2(availableForReport(selectedRow))} onDone={onDone} />
       </div>
     );
   }
@@ -388,7 +397,7 @@ export default function BatchQuickReport({
                     >
                       {isDone ? `✓ Сдано ${r2(r.good)}/${r2(r.plan)}` : `${r2(r.good)}/${r2(r.plan)} (ост. ${rem})`}
                     </Tag>
-                    {!isDone && !hasPanelSides && (
+                    {!isDone && !hasPanelSides && availableForReport(r) > 0 && (
                       <Button
                         size="small"
                         type="link"
@@ -396,7 +405,7 @@ export default function BatchQuickReport({
                         title={`Отчёт по позиции: ${r.position}`}
                         onClick={() => setSelectedLineId(r.task_line_id)}
                       >
-                        +{rem}
+                        +{r2(availableForReport(r))}
                       </Button>
                     )}
                   </div>

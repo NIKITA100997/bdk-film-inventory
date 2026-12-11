@@ -342,6 +342,8 @@ export interface TaskCardReport {
 export interface TaskCard {
   order: { id: number; name: string; status: string; ship_date: string | null } | null;
   for_task: ProductionTask | null;
+  replacement_origin_task_id?: number | null;
+  replacement_task_ids?: number[];
   pf_tasks: ProductionTask[];
   reports: TaskCardReport[];
 }

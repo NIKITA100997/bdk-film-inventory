@@ -21,7 +21,8 @@ export default function QuickReport({ row, compact = false, initialGood = null, 
 }) {
   const qc = useQueryClient();
   const details = reportRowDetails(row);
-  const left = r2(Math.max(0, row.plan - row.good));
+  const blocked = row.blocked_pieces ?? 0;
+  const left = r2(Math.max(0, row.plan - row.good - (blocked ? row.defect + blocked : 0)));
   const [good, setGood] = useState<number | null>(initialGood);
   const [defect, setDefect] = useState<number | null>(null);
   const [reason, setReason] = useState<string | undefined>();
@@ -52,7 +53,8 @@ export default function QuickReport({ row, compact = false, initialGood = null, 
       message.error(apiErrorMessage(e, "Отчёт не сохранён"));
     },
   });
-  const valid = ((good ?? 0) > 0 || (defect ?? 0) > 0) && (!(defect ?? 0) || !!reason);
+  const withinAvailable = !blocked || (good ?? 0) + (defect ?? 0) <= left;
+  const valid = withinAvailable && ((good ?? 0) > 0 || (defect ?? 0) > 0) && (!(defect ?? 0) || !!reason);
   const fields = (
     <>
       <InputNumber
@@ -97,7 +99,9 @@ export default function QuickReport({ row, compact = false, initialGood = null, 
       <div style={{ fontSize: 12 }}>
         <span style={{ color: "#595959" }}>{row.operation ?? "Операция"}:</span>{" "}
         <b>{r2(row.good)}</b> из {r2(row.plan)} шт.
-        {left <= 0 ? (
+        {blocked > 0 ? (
+          <Tag color="orange" style={{ marginLeft: 6 }}>Доступно {left} шт · в замене {blocked} шт</Tag>
+        ) : left <= 0 ? (
           <Tag color="green" style={{ marginLeft: 6 }}>✓ закрыто</Tag>
         ) : (
           <span style={{ color: "#cf1322", marginLeft: 6 }}>осталось {left} шт.</span>

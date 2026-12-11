@@ -36,6 +36,8 @@ export interface MonitorRow {
   plan: number;
   good: number;
   defect: number;
+  blocked_pieces?: number;
+  replacement_good_by_source?: Record<number, number>;
   closed: boolean;
   last_report: string | null;
   date_from: string | null;

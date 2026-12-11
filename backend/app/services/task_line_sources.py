@@ -28,33 +28,34 @@ def has_missing_order_source(
     return bool(part_id and production_order_id in orders_with_lines and not source_orders)
 
 
-def allocate_source_quantities(total_qty: float, weights: dict[int, float]) -> dict[int, float]:
-    """Distribute a line quantity across sources to hundredths without losing the total."""
+def allocate_source_quantities(total_qty: float, weights: dict[int, float], *, precision: int = 2) -> dict[int, float]:
+    """Distribute a line quantity across sources at the requested precision without losing the total."""
     positive_weights = {source_id: Decimal(str(qty)) for source_id, qty in weights.items() if qty > 0}
     weight_total = sum(positive_weights.values(), Decimal("0"))
     if not weight_total:
         return {}
 
-    target_cents = int(
-        (Decimal(str(total_qty)) * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+    scale = 10 ** precision
+    target_units = int(
+        (Decimal(str(total_qty)) * scale).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
     )
-    raw_cents = {
-        source_id: Decimal(target_cents) * qty / weight_total
+    raw_units = {
+        source_id: Decimal(target_units) * qty / weight_total
         for source_id, qty in positive_weights.items()
     }
-    allocated_cents = {
+    allocated_units = {
         source_id: int(value.to_integral_value(rounding=ROUND_FLOOR))
-        for source_id, value in raw_cents.items()
+        for source_id, value in raw_units.items()
     }
-    cents_left = target_cents - sum(allocated_cents.values())
+    units_left = target_units - sum(allocated_units.values())
     remainder_order = sorted(
-        raw_cents,
-        key=lambda source_id: (-(raw_cents[source_id] - allocated_cents[source_id]), source_id),
+        raw_units,
+        key=lambda source_id: (-(raw_units[source_id] - allocated_units[source_id]), source_id),
     )
-    for source_id in remainder_order[:cents_left]:
-        allocated_cents[source_id] += 1
+    for source_id in remainder_order[:units_left]:
+        allocated_units[source_id] += 1
 
-    return {source_id: cents / 100 for source_id, cents in allocated_cents.items()}
+    return {source_id: units / scale for source_id, units in allocated_units.items()}
 
 
 def infer_missing_sources(

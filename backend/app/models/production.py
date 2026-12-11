@@ -369,3 +369,29 @@ class PlanSlot(Base):
     auto: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
     created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+class DefectReplacement(Base):
+    __tablename__ = "defect_replacements"
+    __table_args__ = (UniqueConstraint("report_id", "order_line_id"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    report_id: Mapped[int] = mapped_column(ForeignKey("production_task_line_reports.id"))
+    order_line_id: Mapped[int] = mapped_column(ForeignKey("production_order_lines.id"))
+    quantity: Mapped[int] = mapped_column(Integer)
+    final_line_id: Mapped[int] = mapped_column(ForeignKey("production_task_lines.id"), unique=True)
+
+
+class DefectReplacementStep(Base):
+    __tablename__ = "defect_replacement_steps"
+
+    line_id: Mapped[int] = mapped_column(ForeignKey("production_task_lines.id"), primary_key=True)
+    replacement_id: Mapped[int] = mapped_column(ForeignKey("defect_replacements.id", ondelete="CASCADE"), index=True)
+    previous_line_id: Mapped[int | None] = mapped_column(ForeignKey("production_task_lines.id"))
+
+
+class DefectReplacementHold(Base):
+    __tablename__ = "defect_replacement_holds"
+
+    replacement_id: Mapped[int] = mapped_column(ForeignKey("defect_replacements.id", ondelete="CASCADE"), primary_key=True)
+    line_id: Mapped[int] = mapped_column(ForeignKey("production_task_lines.id"), primary_key=True, index=True)
+    quantity: Mapped[int] = mapped_column(Integer)

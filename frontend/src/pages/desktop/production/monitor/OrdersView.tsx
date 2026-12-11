@@ -5,6 +5,7 @@ import dayjs from "dayjs";
 import { Link } from "react-router-dom";
 import type { MonitorArea, MonitorOrder, MonitorRow } from "../../../../api/productionMonitor";
 import GroupedTable, { type GroupColumn } from "../../../../components/GroupedTable";
+import DefectReports from "./DefectReports";
 import BatchQuickReport from "./BatchQuickReport";
 import OrderFlowMap from "./OrderFlowMap";
 import { computeFlow, FlowStrip, opIncludes } from "./flow";
@@ -82,7 +83,9 @@ export function buildLines(rows: MonitorRow[], orders: MonitorOrder[], areas: Mo
       for (const source of sources) {
         const key = `${r.order_id}|${source.order_line_id}`;
         const share = r.plan > 0 ? source.qty / r.plan : 0;
-        const done = r.closed ? source.qty : Math.min(source.qty, r.good * share);
+        const credits = r.replacement_good_by_source ?? {};
+        const originalGood = r.good - Object.values(credits).reduce((total, qty) => total + qty, 0);
+        const done = r.closed ? source.qty : Math.min(source.qty, originalGood * share + (credits[source.order_line_id] ?? 0));
 
         const p = pfOf.get(key) ?? {
           plan: 0,
@@ -215,6 +218,7 @@ const sumOp = (rs: MonitorRow[] = []) => ({
   plan: rs.reduce((s, r) => s + r.plan, 0),
   done: rs.reduce((s, r) => s + (r.closed ? r.plan : Math.min(r.good, r.plan)), 0),
   defect: rs.reduce((s, r) => s + r.defect, 0),
+  blocked: [...new Map(rs.map((row) => [row.task_line_id, row.blocked_pieces ?? 0])).values()].reduce((total, qty) => total + qty, 0),
 });
 
 export function OpCell({ rs, ready, onOpenTask }: { rs: MonitorRow[] | undefined; ready?: number; onOpenTask: (id: number) => void }) {
@@ -229,7 +233,6 @@ export function OpCell({ rs, ready, onOpenTask }: { rs: MonitorRow[] | undefined
       <span style={{ color: "#8c8c8c", fontSize: 11 }}>
         /{r2(s.plan)}
       </span>
-      {s.defect > 0 && <span style={{ color: "#ff4d4f", fontSize: 11 }}> б{r2(s.defect)}</span>}
       {(ready ?? 0) > 0 && (
         <span style={{ display: "block", fontSize: 10, fontWeight: 400, color: "#389e0d", lineHeight: 1 }}>ждёт {r2(ready!)}</span>
       )}
@@ -256,11 +259,15 @@ export function OpCell({ rs, ready, onOpenTask }: { rs: MonitorRow[] | undefined
 
   if (!quick.length) {
     return (
-      <Tooltip title={tipContent} mouseEnterDelay={0.3}>
-        <Button type="text" size="small" style={{ padding: "0 4px" }} onClick={() => onOpenTask(rs[0].task_id)}>
-          {text}
-        </Button>
-      </Tooltip>
+      <>
+        <Tooltip title={tipContent} mouseEnterDelay={0.3}>
+          <Button type="text" size="small" style={{ padding: "0 4px" }} onClick={() => onOpenTask(rs[0].task_id)}>
+            {text}
+          </Button>
+        </Tooltip>
+        {s.defect > 0 && <DefectReports rows={rs} quantity={s.defect} />}
+      {s.blocked > 0 && <Typography.Text type="warning">Замена: {s.blocked} шт</Typography.Text>}
+      </>
     );
   }
 
@@ -271,6 +278,8 @@ export function OpCell({ rs, ready, onOpenTask }: { rs: MonitorRow[] | undefined
           {text}
         </Button>
       </Tooltip>
+      {s.defect > 0 && <DefectReports rows={rs} quantity={s.defect} />}
+      {s.blocked > 0 && <Typography.Text type="warning">Замена: {s.blocked} шт</Typography.Text>}
       <ReportModal rows={quick} open={open} onClose={() => setOpen(false)}>
         <Button type="link" onClick={() => { setOpen(false); onOpenTask(rs[0].task_id); }}>
           Открыть задание №{rs[0].task_id}
@@ -310,7 +319,6 @@ export function OpGroupCell({ ls, op, onOpenTask }: { ls: LineRec[]; op: string;
   const text = (
     <span style={{ fontVariantNumeric: "tabular-nums", color: full ? "#389e0d" : s.done > 0 ? "#C97A2B" : undefined, fontWeight: 600 }}>
       {r2(s.done)}/{r2(s.plan)}
-      {s.defect > 0 && <span style={{ color: "#ff4d4f", fontSize: 11 }}> б{r2(s.defect)}</span>}
     </span>
   );
 
@@ -359,6 +367,8 @@ export function OpGroupCell({ ls, op, onOpenTask }: { ls: LineRec[]; op: string;
         </Button>
       )}
     </Tooltip>
+    {s.defect > 0 && <DefectReports rows={rs} quantity={s.defect} />}
+      {s.blocked > 0 && <Typography.Text type="warning">Замена: {s.blocked} шт</Typography.Text>}
     </>
   );
 }
