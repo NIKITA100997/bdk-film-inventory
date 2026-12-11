@@ -14,6 +14,7 @@ import { fmtDateTime } from "../../../../utils/dates";
 
 interface ReplacementInfo {
   remaining: number;
+  pooled?: boolean;
   sources: { id: number; name: string; invoice: string | null; quantity: number }[];
   replacements: { id: number; quantity: number; task_ids: number[] }[];
 }
@@ -30,11 +31,11 @@ export function ReplacementDialog({ reportId, onClose, onGo }: { reportId: numbe
     queryFn: async () => (await apiClient.get<ReplacementInfo>(path)).data,
   });
   const save = useMutation({
-    mutationFn: async (payload: { source_id: number; quantity: number }) =>
+    mutationFn: async (payload: { source_id?: number; quantity: number }) =>
       (await apiClient.post<ReplacementInfo>(path, payload)).data,
     onSuccess: (info) => {
       cache.setQueryData(key, info);
-      for (const prefix of ["production-monitor", "production-tasks"]) {
+      for (const prefix of ["production-monitor", "production-tasks", "production-defects"]) {
         void cache.invalidateQueries({ queryKey: [prefix] });
       }
       setSource(undefined);
@@ -45,6 +46,9 @@ export function ReplacementDialog({ reportId, onClose, onGo }: { reportId: numbe
   const selected = info?.sources.find((item) => item.id === source) ??
     (info?.sources.length === 1 ? info.sources[0] : undefined);
   const max = Math.min(info?.remaining ?? 0, selected?.quantity ?? 0);
+  const pooledCapacity = info?.sources.reduce((sum, item) => sum + item.quantity, 0) ?? 0;
+  const launchQuantity = info?.pooled ? info.remaining : qty;
+  const ready = info?.pooled ? pooledCapacity >= info.remaining : !!selected && !!qty && qty <= max;
   const canLaunch = hasPerm(user, "production_tasks.manage") && !!info?.remaining && !!info.sources.length;
 
   return (
@@ -65,6 +69,7 @@ export function ReplacementDialog({ reportId, onClose, onGo }: { reportId: numbe
           ))}
           {canLaunch && (
             <>
+              {info.pooled ? <p>Панели и каркасы до склейки запускаются в замену общим количеством по отчёту.</p> : <>
               <Select aria-label="Исходная позиция заказа" placeholder="Исходная позиция заказа"
                 style={{ width: "100%" }} value={selected?.id}
                 onChange={(id) => { setSource(id); setQty(null); }}
@@ -73,13 +78,15 @@ export function ReplacementDialog({ reportId, onClose, onGo }: { reportId: numbe
                 }))} />
               <InputNumber aria-label="Количество на замену" placeholder="Количество, шт" min={1} max={max}
                 precision={0} value={qty} onChange={setQty} disabled={!selected || save.isPending} />
+              </>}
               <p>Задания на замену пройдут операции изготовления детали до этапа брака. Зависимые этапы дождутся годных деталей.</p>
-              <Button type="primary" loading={save.isPending} disabled={!selected || !qty || qty > max}
-                onClick={() => { if (selected && qty && !save.isPending) save.mutate({ source_id: selected.id, quantity: qty }); }}>
-                Запустить замену
+              <Button type="primary" loading={save.isPending} disabled={!ready}
+                onClick={() => { if (ready && launchQuantity && !save.isPending) save.mutate({ source_id: info.pooled ? undefined : selected?.id, quantity: launchQuantity }); }}>
+                {info.pooled ? `Запустить замену · ${info.remaining} шт` : "Запустить замену"}
               </Button>
             </>
           )}
+          {info.pooled && canLaunch && !ready && <Alert type="warning" message="Доступных позиций недостаточно для замены всего остатка брака" />}
           {!info.sources.length && info.remaining > 0 && <Alert type="info" message="Для отчёта не найдена исходная позиция производственного заказа" />}
           {save.isError && <Alert type="error" message={apiErrorMessage(save.error, "Не удалось запустить замену")} />}
         </Space>

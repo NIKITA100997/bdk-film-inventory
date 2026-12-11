@@ -181,6 +181,14 @@ def test_replacement_report_flow_moves_panels_and_updates_monitor(monkeypatch):
         replacement = success(client.post(path, json={"source_id": source.id, "quantity": 3}))
         assert replacement["remaining"] == 0
         first, final = replacement["replacements"][0]["task_ids"]
+        def hub_row():
+            defects = success(client.get("/api/production-defects", params={"order_id": order.id}))
+            return next(row for row in defects if row["report_id"] == rejected["id"])
+
+        hub = hub_row()
+        assert (hub["order_id"], hub["quantity"], hub["launched"], hub["returned"]) == (order.id, 3, 3, 0)
+        assert [step["task_id"] for step in hub["replacements"][0]["steps"]] == [first, final]
+        assert [step["operation"] for step in hub["replacements"][0]["steps"]] == ["Подготовка", "Ламинация (прессы)"]
         first_line = db.get(ProductionTask, first).lines[0]
         final_line = db.get(ProductionTask, final).lines[0]
         assert success(client.get(f"/api/production-tasks/{lamination.task_id}/card"))["replacement_task_ids"] == [first, final]
@@ -197,6 +205,7 @@ def test_replacement_report_flow_moves_panels_and_updates_monitor(monkeypatch):
         success(send(final_line, 2))
         assert monitor_row(downstream)["blocked_pieces"] == 1
         assert monitor_row(lamination)["good"] == 9
+        assert hub_row()["returned"] == 2
         available = sum(float(unit.quantity_pieces) for unit in db.query(PartUnit).filter_by(
             part_id=part.id, stage_id=stages[-1].id, status=PartUnitStatus.VYDAN_UCHASTKU,
         ))
@@ -206,6 +215,59 @@ def test_replacement_report_flow_moves_panels_and_updates_monitor(monkeypatch):
         success(send(final_line, 1))
         assert monitor_row(downstream)["blocked_pieces"] == 0
         assert monitor_row(lamination)["good"] == 10
+        assert hub_row()["returned"] == 3
         success(send(downstream, 1))
         assert monitor_row(downstream)["good"] == 10
+        db.rollback()
+
+
+def test_shield_panel_defect_launches_without_an_invoice_selection():
+    from app.models.dictionaries import Part
+    from app.models.production import ProductionTaskLineSource
+    from uuid import uuid4
+
+    with SessionLocal() as db:
+        user = db.query(User).filter(User.is_superuser.is_(True)).first()
+        token = uuid4().hex[:8]
+        part = Part(name=f"Panel {token}", width_mm=810, length_m=2.01)
+        db.add(part)
+        db.flush()
+        item = db.get(Item, part.item_id)
+        item.direction = "shield"
+        order = ProductionOrder(name=f"Shield {token}", created_by=user.id)
+        db.add(order)
+        db.flush()
+        sources = [ProductionOrderLine(order_id=order.id, item_id=item.id, quantity=2, invoice_no=str(i))
+                   for i in (1, 2)]
+        db.add_all(sources)
+        db.flush()
+
+        def original(area, sequence, part_id):
+            stage = PartStage(part_id=part_id, item_id=item.id, sequence_order=sequence,
+                              code=f"qa-pool-{token}-{sequence}", name="Operation", area=area)
+            task = ProductionTask(area=area, production_order_id=order.id, created_by=user.id)
+            db.add_all([stage, task])
+            db.flush()
+            line = ProductionTaskLine(task_id=task.id, part_stage_id=stage.id, part_id=part_id,
+                                      part_name=part.name, width_mm=810, length_m=2.01, quantity_pieces=4)
+            db.add(line)
+            db.flush()
+            db.add_all(ProductionTaskLineSource(task_line_id=line.id, order_line_id=source.id, quantity_pieces=2)
+                       for source in sources)
+            report = ProductionTaskLineReport(task_line_id=line.id, good_pieces=1, defect_pieces=3, reported_by=user.id)
+            db.add(report)
+            db.flush()
+            return report
+
+        pooled = original("fabrika", 1, part.id)
+        glued = original("skleyka_shchitov", 2, None)
+        assert report_replacements(db, pooled)["pooled"] is True
+        assert report_replacements(db, glued)["pooled"] is False
+        with pytest.raises(HTTPException, match="Выберите исходную"):
+            launch_replacement(db, glued, None, 3, user.id)
+        launch_replacement(db, pooled, None, 3, user.id)
+        db.flush()
+        state = report_replacements(db, pooled)
+        assert state["remaining"] == 0
+        assert [case["quantity"] for case in state["replacements"]] == [2, 1]
         db.rollback()

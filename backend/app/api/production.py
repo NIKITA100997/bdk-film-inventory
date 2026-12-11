@@ -1428,7 +1428,7 @@ def list_task_line_reports(
 
 
 class DefectReplacementIn(BaseModel):
-    source_id: int = Field(gt=0)
+    source_id: int | None = Field(default=None, gt=0)
     quantity: int = Field(gt=0, strict=True)
 
 
@@ -1438,6 +1438,30 @@ def _get_defect_report(db: Session, user: User, report_id: int) -> ProductionTas
         raise HTTPException(404, "Производственный отчёт о браке не найден")
     _require_task_view(db, user, report.task_line.task)
     return report
+
+
+@router.get("/production-defects")
+def list_production_defects(
+    order_id: int | None = Query(default=None, gt=0),
+    db: Session = Depends(get_db), user: User = Depends(view_tasks),
+) -> list[dict]:
+    from app.services.defect_replacements import defect_hub_rows
+
+    visible: dict[int, bool] = {}
+
+    def can_view_task(task: ProductionTask) -> bool:
+        if task.id not in visible:
+            try:
+                _require_task_view(db, user, task)
+            except HTTPException as exc:
+                if exc.status_code != 404:
+                    raise
+                visible[task.id] = False
+            else:
+                visible[task.id] = True
+        return visible[task.id]
+
+    return defect_hub_rows(db, order_id, can_view_task)
 
 
 @router.get("/production-defects/{report_id}/replacement")

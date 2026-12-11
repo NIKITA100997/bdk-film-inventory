@@ -16,6 +16,7 @@ import { hasPerm } from "../../../auth/permissions";
 import OrdersView, { buildLines } from "./monitor/OrdersView";
 import AreasView from "./monitor/AreasView";
 import PrepView from "./monitor/PrepView";
+import DefectHub from "./monitor/DefectHub";
 import MonitorFilterBar, { type StatusFilter } from "./monitor/MonitorFilterBar";
 import TaskCardDrawer from "./TaskCardDrawer";
 import OrderCardModal from "./OrderCardModal";
@@ -25,7 +26,7 @@ const PRODUCTS = ["shield", "tsarg", "trim", "panel", "other"] as const;
 const productOf = (r: MonitorRow) => (r.direction && (PRODUCTS as readonly string[]).includes(r.direction) ? r.direction : "other");
 const productLabel = (p: string) => (p === "other" ? "Прочее" : DIRECTIONS[p] ?? p);
 const norm = (s: string) => s.toLowerCase().replace(/ё/g, "е");
-type View = "orders" | "areas" | "prep";
+type View = "orders" | "areas" | "prep" | "defects";
 
 export default function ProductionMonitor() {
   useTabTitle("Монитор производства");
@@ -73,6 +74,7 @@ export default function ProductionMonitor() {
   const query = useQuery({
     queryKey: ["production-monitor", showDone, view === "prep" || view === "orders"],
     queryFn: ({ signal }) => getProductionMonitor(showDone, (view === "prep" || view === "orders"), signal),
+    enabled: view !== "defects",
     refetchInterval: 120_000,
   });
   const data = query.data;
@@ -302,10 +304,11 @@ export default function ProductionMonitor() {
                   { label: "Матрица заказов", value: "orders" },
                   { label: "Участки и заказы", value: "areas" },
                   { label: "Подготовка к склейке", value: "prep" },
+                  { label: "Брак и замена", value: "defects" },
                 ]}
               />
 
-              {products.length > 0 && view !== "prep" && (
+              {products.length > 0 && view !== "prep" && view !== "defects" && (
                 <Segmented
                   value={productOk ?? "all"}
                   onChange={(v) => {
@@ -374,6 +377,7 @@ export default function ProductionMonitor() {
             />
           );
 
+          if (view === "defects") return <DefectHub onOpenTask={openTask} />;
           if (!data) return <QueryBoundary query={query} title="Не удалось загрузить монитор производства">
             <Empty description="Нет заданий для отображения в мониторе" />
           </QueryBoundary>;

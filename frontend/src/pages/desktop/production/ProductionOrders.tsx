@@ -39,6 +39,7 @@ import FastReportPanel from "./fastReport/FastReportPanel";
 import TaskCardDrawer from "./TaskCardDrawer";
 import OrderFlow from "./OrderFlow";
 import { OrderHistory, OrderMaterials, OrderPlan } from "./OrderTabs";
+import DefectHub from "./monitor/DefectHub";
 import ItemLinesEditor, { emptyLine, type LineDraft } from "../../../components/ItemLinesEditor";
 import { useAuth } from "../../../auth/AuthContext";
 import { listAreas } from "../../../api/areas";
@@ -607,6 +608,7 @@ export function OrderView({
                   { key: "plan", label: "План", children: <OrderPlan order={order} /> },
                 ]
               : []),
+            ...(order.status !== "draft" ? [{ key: "defects", label: "Брак и замена", children: <DefectHub orderId={order.id} onOpenTask={setCardTask} /> }] : []),
             { key: "history", label: "История", children: <OrderHistory order={order} /> },
           ]}
         />
