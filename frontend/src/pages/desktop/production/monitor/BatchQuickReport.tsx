@@ -116,7 +116,8 @@ export default function BatchQuickReport({
   const availableForReport = (row: MonitorRow) => {
     if (row.closed || (lineIds.length && !inputPreview.isSuccess)) return 0;
     const blocked = row.blocked_pieces ?? 0;
-    const remaining = Math.max(0, row.plan - row.good - (blocked ? row.defect + blocked : 0));
+    const remaining = Math.max(0, row.plan - row.good -
+      Math.max(row.rework_pending_pieces ?? 0, blocked ? row.defect + blocked : 0));
     const preview = inputPreview.data?.[row.task_line_id];
     return Math.min(remaining, preview?.available ?? remaining);
   };
@@ -387,7 +388,8 @@ export default function BatchQuickReport({
                       <Tag color={availableForReport(r) < rem ? "warning" : "success"}>
                         ПФ доступно {availableForReport(r)} из {rem} шт
                       </Tag>
-                      {!!r.blocked_pieces && <Tag color="processing">В замене {r.blocked_pieces} шт</Tag>}
+                      {!!(r.rework_pending_pieces || r.blocked_pieces) &&
+                        <Tag color="processing">В замене {r.rework_pending_pieces || r.blocked_pieces} шт</Tag>}
                     </div>}
                   </div>
                   <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>

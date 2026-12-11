@@ -51,20 +51,46 @@ def lock_lines(db: Session, ids: set[int]) -> None:
         ).with_for_update().all()
 
 
+def origin_replacement_quantities(db: Session, ids: set[int]) -> dict[int, tuple[int, float]]:
+    """Committed and outstanding replacement pieces on the rejected operation itself."""
+    if not ids:
+        return {}
+    report = ProductionTaskLineReport
+    cases = db.query(report.task_line_id, DefectReplacement).join(
+        DefectReplacement, DefectReplacement.report_id == report.id,
+    ).filter(report.task_line_id.in_(ids)).all()
+    totals = line_totals(db, {case.final_line_id for _, case in cases})
+    result: dict[int, tuple[int, float]] = {}
+    for line_id, case in cases:
+        planned, outstanding = result.get(line_id, (0, 0))
+        returned = min(case.quantity, totals.get(case.final_line_id, (0, 0))[0])
+        result[line_id] = (planned + case.quantity, outstanding + case.quantity - returned)
+    return result
+
+
 def check_capacity(
     db: Session, line: ProductionTaskLine, quantity: float, *, close: bool = False, synthetic: bool = False,
 ) -> None:
     lock_lines(db, {line.id})
     step = db.get(DefectReplacementStep, line.id)
     held = held_quantities(db, {line.id}).get(line.id, 0)
-    if step is None and not held:
+    committed, outstanding = origin_replacement_quantities(db, {line.id}).get(line.id, (0, 0))
+    if step is None and not held and not committed:
         return
     ids = {line.id}
     if step and step.previous_line_id:
         ids.add(step.previous_line_id)
     totals = line_totals(db, ids)
     good, defect = totals.get(line.id, (0, 0))
+    if committed:
+        free = max(0, float(line.quantity_pieces) - good - committed)
+        if (close and outstanding > 1e-9) or quantity > free + 1e-9:
+            if outstanding > 1e-9:
+                raise HTTPException(409, f"Ожидается замена брака: {outstanding:g} шт. Для обычной сдачи доступно {free:g} шт")
+            raise HTTPException(409, f"Замена брака уже зачтена. Для обычной сдачи доступно {free:g} шт")
     if step:
+        if quantity > max(0, float(line.quantity_pieces) - good) + 1e-9:
+            raise HTTPException(409, "Количество превышает остаток по заданию на замену брака")
         if synthetic and quantity > 0:
             raise HTTPException(409, "Сдайте фактический выпуск по заданию на замену брака")
         if close and good < float(line.quantity_pieces):
@@ -207,6 +233,10 @@ def _launch_for_source(db: Session, report: ProductionTaskLineReport, source: di
                 downstream[candidate.id] = ceil(target_plan * quantity / source["quantity"])
 
     lock_lines(db, {line.id, *downstream})
+    good = line_totals(db, {line.id}).get(line.id, (0, 0))[0]
+    committed = origin_replacement_quantities(db, {line.id}).get(line.id, (0, 0))[0]
+    if good + committed + quantity > float(line.quantity_pieces) + 1e-9:
+        raise HTTPException(409, "Брак уже досдан обычным отчётом или количество превышает остаток по плану")
     replacement_order_id = db.query(ProductionTask.production_order_id).join(
         ProductionTaskLine, ProductionTaskLine.task_id == ProductionTask.id,
     ).join(DefectReplacement, DefectReplacement.final_line_id == ProductionTaskLine.id).filter(

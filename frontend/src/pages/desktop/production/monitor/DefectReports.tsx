@@ -35,7 +35,7 @@ export function ReplacementDialog({ reportId, onClose, onGo }: { reportId: numbe
       (await apiClient.post<ReplacementInfo>(path, payload)).data,
     onSuccess: (info) => {
       cache.setQueryData(key, info);
-      for (const prefix of ["production-monitor", "production-tasks", "production-defects", "production-orders"]) {
+      for (const prefix of ["production-monitor", "production-tasks", "production-defects", "production-orders", "production-report-input-preview"]) {
         void cache.invalidateQueries({ queryKey: [prefix] });
       }
       setSource(undefined);

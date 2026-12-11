@@ -158,11 +158,11 @@ def test_replacement_report_flow_moves_panels_and_updates_monitor(monkeypatch):
         monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: user)
         client = TestClient(app)
 
-        def send(line, good, defect=0):
+        def send(line, good, defect=0, *, confirmed=False):
             return client.post(
                 f"/api/production-tasks/{line.task_id}/lines/{line.id}/reports/batch",
                 json=[{"good_pieces": good, "defect_pieces": defect,
-                       "defect_reason": reason.code if defect else None}],
+                       "defect_reason": reason.code if defect else None, "confirmed": confirmed}],
             )
 
         def monitor_row(line):
@@ -179,6 +179,12 @@ def test_replacement_report_flow_moves_panels_and_updates_monitor(monkeypatch):
         assert rejected["defect_pieces"] == 3
         path = f"/api/production-defects/{rejected['id']}/replacement"
         assert success(client.get(path))["remaining"] == 3
+        with db.begin_nested() as alternative:
+            success(send(prep, 3, confirmed=True))
+            success(send(lamination, 3, confirmed=True))
+            already_filled = client.post(path, json={"source_id": source.id, "quantity": 3})
+            assert already_filled.status_code == 409, already_filled.text
+            alternative.rollback()
         replacement = success(client.post(path, json={"source_id": source.id, "quantity": 3}))
         assert replacement["remaining"] == 0
         first, final = replacement["replacements"][0]["task_ids"]
@@ -210,6 +216,12 @@ def test_replacement_report_flow_moves_panels_and_updates_monitor(monkeypatch):
         assert success(client.get(f"/api/production-tasks/{lamination.task_id}/card"))["replacement_task_ids"] == [first, final]
         assert success(client.get(f"/api/production-tasks/{final}/card"))["replacement_origin_task_id"] == lamination.task_id
         assert monitor_row(downstream)["blocked_pieces"] == 3
+        assert monitor_row(lamination)["rework_pending_pieces"] == 3
+        source_preview = success(client.post("/api/production-report-input-preview", json=[lamination.id]))
+        assert source_preview[str(lamination.id)]["available"] == 0
+        denied_ordinary = send(lamination, 3, confirmed=True)
+        assert denied_ordinary.status_code == 409, denied_ordinary.text
+        assert monitor_row(lamination)["good"] == 7
 
         denied = send(downstream, 8)
         assert denied.status_code == 409, denied.text
@@ -221,6 +233,8 @@ def test_replacement_report_flow_moves_panels_and_updates_monitor(monkeypatch):
         success(send(final_line, 2))
         assert monitor_row(downstream)["blocked_pieces"] == 1
         assert monitor_row(lamination)["good"] == 9
+        assert monitor_row(lamination)["rework_pending_pieces"] == 1
+        assert send(lamination, 1).status_code == 409
         assert monitor_row(lamination)["prepared_pieces"] == 0
         assert monitor_row(downstream)["prepared_pieces"] == 0
         rollback = client.post("/api/production-quick-reports", json=[
@@ -244,6 +258,7 @@ def test_replacement_report_flow_moves_panels_and_updates_monitor(monkeypatch):
         assert monitor_row(downstream)["blocked_pieces"] == 0
         assert monitor_row(lamination)["good"] == 10
         assert hub_row()["returned"] == 3
+        assert send(lamination, 1).status_code == 409
         success(send(downstream, 1))
         assert monitor_row(downstream)["good"] == 10
         assert monitor_row(downstream)["prepared_pieces"] == 10

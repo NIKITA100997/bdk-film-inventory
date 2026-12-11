@@ -5,7 +5,9 @@ from math import floor
 from app.models.dictionaries import Part, PartStage
 from app.models.production_orders import ProductionOrder
 from app.services.area_tasks import _units_at_stage
-from app.services.defect_replacements import held_quantities, line_totals, replacement_context, replacement_credits
+from app.services.defect_replacements import (
+    held_quantities, line_totals, origin_replacement_quantities, replacement_context, replacement_credits,
+)
 from app.services.pf_demand import check_foreign_reserve
 from app.services.production_orders import component_input_units, operation_component_groups
 from app.services.route_dependencies import route_links
@@ -18,6 +20,7 @@ def report_input_preview(db, lines):
     """Распределяет вход на выбранные строки в порядке сдачи. Не меняет партии."""
     ids = {line.id for line in lines}
     holds, totals, credits = held_quantities(db, ids), line_totals(db, ids), replacement_credits(db, ids)
+    origin_holds = origin_replacement_quantities(db, ids)
     spent = defaultdict(float)
     spent_by_part = defaultdict(float)
     result = {}
@@ -31,9 +34,15 @@ def report_input_preview(db, lines):
         good, defects = totals.get(line.id, (0, 0))
         good += sum(credits.get(line.id, {}).values())
         hold = holds.get(line.id, 0)
+        committed, outstanding = origin_holds.get(line.id, (0, 0))
         remaining = 0 if line.production_closed else max(
-            0, float(line.quantity_pieces) - good - (defects + hold if hold else 0),
+            0, float(line.quantity_pieces) - good - max(outstanding, defects + hold if hold else 0),
         )
+        if committed and remaining <= 0:
+            result[line.id] = dict(
+                remaining=0, available=0, previous=[], previous_warning=False, tracks_input=False,
+            )
+            continue
         stage = db.get(PartStage, line.part_stage_id) if line.part_stage_id else None
         if stage is None or remaining <= 0:
             continue
@@ -76,7 +85,7 @@ def report_input_preview(db, lines):
             for dep in links[line.id].previous
         ] if line.id in links else []
         gaps = previous_stage_gaps(db, line, remaining)
-        if not pools and not previous and not gaps:
+        if not pools and not previous and not gaps and not committed:
             continue
 
         def allocate(quantity):
