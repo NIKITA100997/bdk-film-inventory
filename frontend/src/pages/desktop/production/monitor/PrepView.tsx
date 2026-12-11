@@ -45,16 +45,18 @@ function FilmCell({ rs }: { rs: MonitorRow[] }) {
 }
 
 /** Этапы до склейки щитов по ходу работ (23.10). */
-function stageOf(r: MonitorRow, areaName: Map<string, string>): { label: string; seq: number } {
+function stageOf(r: MonitorRow, areaName: Map<string, string>, followsLamination: (row: MonitorRow) => boolean): { label: string; seq: number } {
   const label = (fallback: string) => r.route_dependencies != null && r.operation ? r.operation : fallback;
   const op = (r.operation ?? "").toLowerCase();
   if (op.includes("сборка каркас")) return { label: label("Сборка каркаса"), seq: 10 };
   if (op.includes("распил")) return { label: label("Распил заготовок"), seq: 20 };
   if (op.includes("шлифов")) return { label: label("Шлифовка"), seq: 40 };
   if (op.includes("фрезер")) {
-    return (r.area === "frezerovka_laminirovannykh_paneley" || /после\s+ламинац|ламинированн/.test(op))
-      ? { label: label("Фрезеровка ламинир."), seq: 60 }
-      : { label: label("Фрезеровка"), seq: 30 };
+    const after = /после\s+ламинац|ламинированн/.test(op)
+      || (!/до\s+ламинац/.test(op) && (followsLamination(r) || r.area === "frezerovka_laminirovannykh_paneley"));
+    return after
+      ? { label: "Фрезеровка после ламинации", seq: 60 }
+      : { label: "Фрезеровка до ламинации", seq: 30 };
   }
   if (op.includes("ламинац") || op.includes("окутк")) {
     return r.area === "fabrika" ? { label: label("Ламинация (Фабрика)"), seq: 51 } : { label: label("Ламинация (прессы)"), seq: 50 };
@@ -177,9 +179,24 @@ export default function PrepView({
     const seqOf = new Map<string, number>();
     const colors = new Map<string, Set<string>>();
 
+    const routeRows = new Map(orderRows.map((row) => [row.task_line_id, row]));
+    function followsLamination(row: MonitorRow): boolean {
+      const seen = new Set<number>([row.task_line_id]);
+      const pending = [...(row.route_dependencies ?? [])];
+      while (pending.length) {
+        const dep = pending.pop()!;
+        if (seen.has(dep.line_id)) continue;
+        seen.add(dep.line_id);
+        const previous = routeRows.get(dep.line_id);
+        if (previous?.operation_role === "film" || /^(ламинац|окутк)/i.test(dep.operation.trim())) return true;
+        pending.push(...(previous?.route_dependencies ?? []));
+      }
+      return false;
+    }
+
     for (const r of rows) {
       if (r.part_id == null || r.order_id == null || !shieldOrders.has(r.order_id)) continue;
-      const st = stageOf(r, areaName);
+      const st = stageOf(r, areaName, followsLamination);
       const pk = partKey(r.position);
       const key = `${r.order_id}|${pk.kind}|${pk.size}`;
       seqOf.set(st.label, Math.min(seqOf.get(st.label) ?? st.seq, st.seq));
