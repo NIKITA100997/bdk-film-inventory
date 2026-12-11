@@ -10,7 +10,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { areaRequiresRoll, listAreas } from "../../../api/areas";
 import { useNavigate } from "react-router-dom";
 import ResponsiveTable from "../../../components/ResponsiveTable";
-import {
+import { lineRequiresFilmUnit,
   lineFilmLabel,
   listActiveProductionTasks,
   createTaskLineReportsBatch,
@@ -91,9 +91,9 @@ export default function MasterQuickReportPanel({ area }: { area: string }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const areasForRollQuery = useQuery({ queryKey: ["areas"], queryFn: listAreas });
-  const requiresRoll = areaRequiresRoll(areasForRollQuery.data, area);
+  const areaNeedsRoll = areaRequiresRoll(areasForRollQuery.data, area);
   // Рулон — только у строки с плёнкой (строка-операция без плёнки его не требует).
-  const rowRequiresRoll = (r: ReportRow) => requiresRoll && r.line.material !== null;
+  const rowRequiresRoll = (r: ReportRow) => lineRequiresFilmUnit(r.line, areaNeedsRoll);
   // Раздел про связь этапов с участками — «Партия п/ф» показывается для
   // ЛЮБОГО участка, у которого есть хоть один этап детали (не только у
   // окутки царговых): «Рулон» — отдельная, чисто плёночная забота.
@@ -126,6 +126,7 @@ export default function MasterQuickReportPanel({ area }: { area: string }) {
     return availableByPartId.get(partId) ?? 0;
   };
   const [rows, setRows] = useState<ReportRow[]>([]);
+  const requiresRoll = areaNeedsRoll || rows.some(rowRequiresRoll);
   const rowCounter = useRef(0);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerSearch, setPickerSearch] = useState("");

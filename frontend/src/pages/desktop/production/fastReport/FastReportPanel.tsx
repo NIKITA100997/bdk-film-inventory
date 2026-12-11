@@ -765,7 +765,7 @@ export default function FastReportPanel({
           taskId={detailFor.task.id}
           line={detailFor.line}
           requiresDailyPlan={false}
-          requiresRoll={r.requiresRoll && detailFor.line.material !== null}
+          requiresRoll={r.requiresRollForLine(detailFor.line)}
           area={area}
           onClose={() => setDetailFor(null)}
         />
@@ -1729,7 +1729,7 @@ function LineSheet({
           {(fl.line.film_warnings ?? []).map((w) => (
             <Alert key={w} type="warning" showIcon message={w} />
           ))}
-          {!r.requiresRoll && isWrapping && fl.line.material !== null && (
+          {!r.requiresRollForLine(fl.line) && isWrapping && fl.line.material !== null && (
             <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap", margin: "4px 0" }}>
               <Typography.Text type="secondary">
                 Штрипс {fl.line.strip_width_mm || fl.line.width_mm} мм:
@@ -1746,7 +1746,7 @@ function LineSheet({
               )}
             </div>
           )}
-          {r.requiresRoll && fl.line.material !== null && (
+          {r.requiresRollForLine(fl.line) && (
             <Space orientation="vertical" size={6} style={{ width: "100%" }}>
               <Space wrap>
                 <Typography.Text>Рулон:</Typography.Text>

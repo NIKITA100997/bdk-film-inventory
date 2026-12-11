@@ -45,6 +45,9 @@ class Area(Base):
     # Единая модель, пункт 5 — участок как рабочий центр: отчёт о
     # производстве по строке с плёнкой обязан указать рулон, а рулон нельзя
     # вернуть без отчёта (раньше — хардкод кода окутки царговых).
+    film_report_mode: Mapped[str | None] = mapped_column(String(24))
+    film_stage_mode: Mapped[str] = mapped_column(String(24), default="tech_stage", server_default="tech_stage")
+    film_stock_source: Mapped[str] = mapped_column(String(24), default="area", server_default="area")
     requires_roll_on_report: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     # Плёнку режут на самом участке (02.10, мембранно-вакуумные прессы):
     # склад выдаёт рулон целиком, без нарезки на штрипсы, — ширина рулона

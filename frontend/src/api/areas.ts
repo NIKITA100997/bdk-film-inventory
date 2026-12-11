@@ -1,6 +1,27 @@
 import { apiClient } from "./client";
 
+export type FilmReportMode = "selected_unit" | "fifo";
+export type FilmStageMode = FilmReportMode | "tech_stage" | "separate_cut";
+export type FilmStockSource = "area" | "area_and_home";
+
+export const FILM_REPORT_OPTIONS = [
+  { value: "selected_unit", label: "По выбранному штрипсу" },
+  { value: "fifo", label: "FIFO" },
+];
+export const FILM_STAGE_OPTIONS = [
+  { value: "tech_stage", label: "Без автоматического списания" },
+  { value: "separate_cut", label: "Отдельный складской раскрой" },
+  ...FILM_REPORT_OPTIONS,
+];
+export const FILM_SOURCE_OPTIONS = [
+  { value: "area", label: "Выданные на участок" },
+  { value: "area_and_home", label: "Участок и домашний склад" },
+];
+
 export interface Area {
+  film_report_mode: FilmReportMode | null;
+  film_stage_mode: FilmStageMode;
+  film_stock_source: FilmStockSource;
   code: string;
   name: string;
   is_active: boolean;
@@ -74,7 +95,8 @@ export type GroupByAttribute =
 
 /** Нужен ли рулон в отчёте на этом участке (настройка участка, не код). */
 export function areaRequiresRoll(areas: Area[] | undefined, code: string | null | undefined): boolean {
-  return !!areas?.find((a) => a.code === code)?.requires_roll_on_report;
+  const area = areas?.find((a) => a.code === code);
+  return area?.film_report_mode ? area.film_report_mode === "selected_unit" : !!area?.requires_roll_on_report;
 }
 
 export async function listAreas(): Promise<Area[]> {
@@ -115,6 +137,9 @@ export async function updateArea(
     requires_daily_plan?: boolean;
     requires_roll_on_report?: boolean;
     film_cut_on_site?: boolean;
+    film_report_mode?: FilmReportMode | null;
+    film_stage_mode?: FilmStageMode;
+    film_stock_source?: FilmStockSource;
     lead_days?: number;
     capacity_per_shift?: number | null;
     shifts_per_day?: number;

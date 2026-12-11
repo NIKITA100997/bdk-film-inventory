@@ -11,7 +11,7 @@ import dayjs from "dayjs";
 import { useQuery } from "@tanstack/react-query";
 import ResponsiveTable from "../../../components/ResponsiveTable";
 import UiBadge from "../../../components/UiBadge";
-import { lineFilmLabel, listActiveProductionTasks, type ProductionTask, type ProductionTaskLine } from "../../../api/production";
+import { lineRequiresFilmUnit, lineFilmLabel, listActiveProductionTasks, type ProductionTask, type ProductionTaskLine } from "../../../api/production";
 import { areaRequiresRoll, listAreas } from "../../../api/areas";
 import { useAuth } from "../../../auth/AuthContext";
 import ReportModal from "./ReportModal";
@@ -299,7 +299,7 @@ export default function DailyPlanTab() {
           taskId={reportTarget.taskId}
           line={reportTarget.line}
           presetAssignmentId={reportTarget.assignmentId}
-          requiresRoll={areaRequiresRoll(areasQuery.data, reportTarget.area) && reportTarget.line.material !== null}
+          requiresRoll={lineRequiresFilmUnit(reportTarget.line, areaRequiresRoll(areasQuery.data, reportTarget.area))}
           area={reportTarget.area}
           onClose={() => setReportTarget(null)}
         />
@@ -388,7 +388,7 @@ function PlanForDay({ area, canReport }: { area: string; canReport: boolean }) {
           line={reportTarget.line}
           // Строка в плане на день — распределение по линиям не обязательно.
           requiresDailyPlan={false}
-          requiresRoll={areaRequiresRoll(areasQuery.data, area) && reportTarget.line.material !== null}
+          requiresRoll={lineRequiresFilmUnit(reportTarget.line, areaRequiresRoll(areasQuery.data, area))}
           area={area}
           onClose={() => setReportTarget(null)}
         />

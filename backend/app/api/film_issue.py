@@ -20,16 +20,8 @@ from sqlalchemy import func, or_
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.api.production import (
-    _area_roll_pool,
     _can_see_all_areas,
-    _line_effective_strip_width,
     _line_issued_units_map,
-    _line_report_aggregates,
-    _loose_unit_width_key,
-    _pool_unit_spec,
-    _preload_issued_unit_remaining,
-    _strip_over_mm,
-    begin_read_cache,
 )
 from app.core.security import require_permission
 from app.db.session import get_db
@@ -44,7 +36,10 @@ from app.models.units import MaterialUnit, UnitStatus
 from app.models.users import User
 from app.services.areas import cuts_film_on_site
 from app.services.production import GroupShortfallLine, compute_remaining_length_m, compute_remaining_pieces, distribute_group_shortfall
-from app.services.width_analogs import equivalent_widths
+from app.db.read_cache import begin_read_cache
+from app.services.film_pool import area_roll_pool, loose_unit_width_key, pool_unit_spec
+from app.services.plan_fact import cached_film_remaining_by_unit, issued_film_length_by_line, line_report_totals
+from app.services.width_analogs import effective_strip_width, equivalent_widths, report_strip_over_mm
 
 router = APIRouter(prefix="/film-issue", tags=["film-issue"])
 view = require_permission("units.issue", "production_tasks.manage", "production_tasks.view")
@@ -195,7 +190,7 @@ def _area_shortfalls(db: Session, area: str, pool: dict) -> dict[int, float]:
     width_keys: dict[float, float] = {}
 
     def width_key(line: ProductionTaskLine) -> float:
-        width = _line_effective_strip_width(line)
+        width = effective_strip_width(line)
         if any_width:
             return 0.0
         if width not in width_keys:
@@ -221,13 +216,13 @@ def _area_shortfalls(db: Session, area: str, pool: dict) -> dict[int, float]:
             # Штрипс, выданный без строки задания (09.12): остаток участка
             # засчитывается в потребность открытых строк той же плёнки и
             # ширины — ближайшей подходящей по допуску «шире на ≤N мм».
-            key = _loose_unit_width_key(
-                _unit, lines_by_id.values(), pool["skus"], _strip_over_mm(db),
+            key = loose_unit_width_key(
+                _unit, lines_by_id.values(), pool["skus"], report_strip_over_mm(db),
                 lambda w: equivalent_widths(db, w), any_width,
             )
             if key is None:
                 continue
-            group = by_spec.setdefault(_pool_unit_spec(_unit, pool["skus"]), {})
+            group = by_spec.setdefault(pool_unit_spec(_unit, pool["skus"]), {})
             pseudo_id = -_unit.id
             previous = group.get(pseudo_id)
             group[pseudo_id] = GroupShortfallLine(
@@ -277,13 +272,11 @@ def film_line_states(
         line for task in tasks for line in task.lines if line.material_id is not None
     ]
     line_ids = [line.id for line in task_lines]
-    reports = _line_report_aggregates(db, line_ids)
-    from app.api.production import _issued_length_by_task_line
-
-    issued = _issued_length_by_task_line(db, line_ids)
+    reports = line_report_totals(db, line_ids)
+    issued = issued_film_length_by_line(db, line_ids)
     units_by_line = _line_issued_units_map(db, line_ids)
     all_units = [unit for units in units_by_line.values() for unit in units]
-    remaining_by_unit = _preload_issued_unit_remaining(db, all_units)
+    remaining_by_unit = cached_film_remaining_by_unit(db, all_units)
 
     pool_by_area: dict[str, dict] = {}
     shortfalls_by_area: dict[str, dict[int, float]] = {}
@@ -292,7 +285,7 @@ def film_line_states(
 
     for task in tasks:
         if task.area not in pool_by_area:
-            pool = _area_roll_pool(db, task.area)
+            pool = area_roll_pool(db, task.area)
             pool_by_area[task.area] = pool
             if basket_accounting_enabled(task.area):
                 # Корзинный учёт (09.12.2026): спрос и предложение участка
@@ -346,7 +339,7 @@ def film_line_states(
             shortfall = round(float(shortfalls_by_area[task.area].get(line.id, 0.0)), 2)
             remaining_pieces = compute_remaining_pieces(float(line.quantity_pieces), good)
             remaining_length = compute_remaining_length_m(float(line.length_m), remaining_pieces)
-            strip_width = _line_effective_strip_width(line)
+            strip_width = effective_strip_width(line)
             need = round((float(line.quantity_pieces) + defect) * float(line.length_m), 2)
             covered = round(max(0.0, need - issued_length - shortfall), 2)
             to_issue = shortfall
@@ -568,7 +561,7 @@ def film_issue_board(db: Session = Depends(get_db), user: User = Depends(view)) 
     if not all_areas:
         area_units = area_units.filter(MaterialUnit.area == user.area)
     area_units = area_units.all()
-    remaining_by_unit = _preload_issued_unit_remaining(db, area_units)
+    remaining_by_unit = cached_film_remaining_by_unit(db, area_units)
     area_line_ids = list({u.production_task_line_id for u in area_units if u.production_task_line_id})
     area_lines = (
         db.query(ProductionTaskLine)

@@ -109,7 +109,12 @@ export function lineFilmLabel(l: { material: string | null; color: string | null
   return l.material === null ? "без плёнки" : `${l.material}, ${l.color}, ${l.thickness} мм`;
 }
 
+export function lineRequiresFilmUnit(line: ProductionTaskLine, areaDefault: boolean): boolean {
+  return line.material !== null && (line.film_report_mode ? line.film_report_mode === "selected_unit" : areaDefault);
+}
+
 export interface ProductionTaskLine {
+  film_report_mode?: "selected_unit" | "fifo" | "tech_stage" | "separate_cut" | null;
   id: number;
   line_id: number | null;
   line_name: string;

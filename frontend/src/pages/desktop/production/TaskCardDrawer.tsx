@@ -8,7 +8,7 @@ import { Alert, Button, Drawer, Dropdown, Empty, Modal, Progress, Space, Tabs, T
 import dayjs from "dayjs";
 import { useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
+import { lineRequiresFilmUnit,
   archiveProductionTask,
   closeProductionLine,
   closeTaskLine,
@@ -978,7 +978,7 @@ function LinesTab({
             ⚡ Быстрый отчёт за смену (все строки)
           </Button>
         )}
-        {(fabrika || !requiresRoll) && (
+        {t.lines.some((line) => line.film_report_mode === "fifo") && (
           <UiBadge color="blue" style={{ padding: "4px 8px", fontSize: 12 }}>
             ⚡ Упрощённый режим: сдача в штуках, списание плёнки по нормативу (FIFO)
           </UiBadge>
@@ -1033,7 +1033,9 @@ function LinesTab({
             title: "Рулон / Штрипс",
             render: (_, l) => {
               if (!l.material) return "—";
-              if (fabrika || !requiresRoll) {
+              if (l.film_report_mode === "separate_cut") return "Складской раскрой";
+              if (l.film_report_mode === "tech_stage") return "—";
+              if (!lineRequiresFilmUnit(l, requiresRoll)) {
                 return (
                   <Space size={4} wrap>
                     {l.area_strip_stock_m != null && l.area_strip_stock_m > 0 ? (
@@ -1159,7 +1161,7 @@ function LinesTab({
           taskId={t.id}
           line={target.line}
           requiresDailyPlan={dailyPlan}
-          requiresRoll={requiresRoll && target.line.material !== null}
+          requiresRoll={lineRequiresFilmUnit(target.line, requiresRoll)}
           area={t.area}
           onClose={() => setTarget(null)}
         />

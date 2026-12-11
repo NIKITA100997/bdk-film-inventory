@@ -1,4 +1,11 @@
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict
+
+
+FilmReportSetting = Literal["selected_unit", "fifo"]
+FilmStageSetting = Literal["tech_stage", "separate_cut", "selected_unit", "fifo"]
+FilmStockSource = Literal["area", "area_and_home"]
 
 
 class AreaOut(BaseModel):
@@ -10,6 +17,9 @@ class AreaOut(BaseModel):
     # ней привязан; сам домашний склад площадки фронт берёт из /sites, не
     # дублируем здесь.
     site_id: int | None = None
+    film_report_mode: FilmReportSetting | None = None
+    film_stage_mode: FilmStageSetting = "tech_stage"
+    film_stock_source: FilmStockSource = "area"
     # Раздел про отключение распределения по дням — False у участков,
     # которые планируются просто "на участок", без разбивки по дням.
     requires_daily_plan: bool = True
@@ -52,6 +62,9 @@ class AreaOut(BaseModel):
 class AreaCreate(BaseModel):
     name: str
     site_id: int | None = None
+    film_report_mode: FilmReportSetting | None = None
+    film_stage_mode: FilmStageSetting = "tech_stage"
+    film_stock_source: FilmStockSource = "area"
     requires_daily_plan: bool = True
     requires_roll_on_report: bool = False
     master_profile: str | None = "auto"
@@ -63,6 +76,9 @@ class AreaCreate(BaseModel):
 
 
 class AreaUpdate(BaseModel):
+    film_report_mode: FilmReportSetting | None = None
+    film_stage_mode: FilmStageSetting | None = None
+    film_stock_source: FilmStockSource | None = None
     name: str | None = None
     is_active: bool | None = None
     site_id: int | None = None

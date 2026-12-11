@@ -134,12 +134,12 @@ def _make_loose_strip(d, width_mm=221.0, length_m=100.0):
 
 def test_loose_unit_enters_area_pool(loose_data):
     """Штрипс без строки попадает в общий рулон участка."""
-    from app.api.production import _area_roll_pool
+    from app.services.film_pool import area_roll_pool
 
     d = loose_data
     strip = _make_loose_strip(d)
 
-    pool = _area_roll_pool(d["db"], AREA)
+    pool = area_roll_pool(d["db"], AREA)
     sources = {u.id: src for u, src, _a, _r in pool["units"]}
     assert strip.id in sources
     assert sources[strip.id] is None
@@ -148,7 +148,7 @@ def test_loose_unit_enters_area_pool(loose_data):
 def test_loose_unit_preview_matches_pool_after_reissue(loose_data):
     from datetime import datetime, timedelta, timezone
 
-    from app.api.production import _issued_unit_remaining_m
+    from app.services.plan_fact import film_remaining_m
     from app.api.units import return_preview
     from app.models.events import EventType
     from app.models.production import ProductionTaskLineReport
@@ -166,25 +166,25 @@ def test_loose_unit_preview_matches_pool_after_reissue(loose_data):
     ])
     db.flush()
     preview = return_preview(unit.id, db, d["user"])
-    assert preview.expected_return_length_m == _issued_unit_remaining_m(db, unit) == 42.75
+    assert preview.expected_return_length_m == film_remaining_m(db, unit) == 42.75
     assert preview.good_pieces == 2
 
 
 def test_loose_unit_covers_line_demand(loose_data):
     """Остаток штрипса без строки засчитывается в потребность открытой строки."""
     from app.api.film_issue import _area_shortfalls
-    from app.api.production import _area_roll_pool
+    from app.services.film_pool import area_roll_pool
 
     d = loose_data
     line = d["line"]
 
-    pool = _area_roll_pool(d["db"], AREA)
+    pool = area_roll_pool(d["db"], AREA)
     before = _area_shortfalls(d["db"], AREA, pool)
     assert before.get(line.id) == 20.0  # 10 шт × 2 м
 
     _make_loose_strip(d, length_m=100.0)
 
-    pool = _area_roll_pool(d["db"], AREA)
+    pool = area_roll_pool(d["db"], AREA)
     after = _area_shortfalls(d["db"], AREA, pool)
     assert after.get(line.id) == 0.0
 

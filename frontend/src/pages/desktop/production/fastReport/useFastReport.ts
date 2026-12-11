@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useOpKeys } from "../../../../utils/opKey";
 import dayjs from "dayjs";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
+import { lineRequiresFilmUnit,
   closeProductionLine,
   createTaskLineReportsBatch,
   listActiveProductionTasks,
@@ -355,7 +355,7 @@ export function useFastReport({ area, orderId, taskId }: { area: string; orderId
   const hasPusk =
     Boolean(areaObj?.has_pusk_pieces) ||
     (profile === "wrapping" && reasons.some((r) => r.code === PUSK_REASON));
-  const requiresRoll = areaRequiresRoll(areasQuery.data, area);
+  const areaNeedsRoll = areaRequiresRoll(areasQuery.data, area);
   // Плёнку режут на участке (прессы): мастер вводит штуки и сколько метров
   // ушло — средний расход на панель программа считает сама (06.10).
   const filmByMeters = !!areaObj?.film_cut_on_site;
@@ -441,7 +441,9 @@ export function useFastReport({ area, orderId, taskId }: { area: string; orderId
   };
   // линия есть, только если она этого участка (участок у планшета могли сменить)
   const lineForReport = myLine && areaLines.some((l) => l.id === myLine) ? myLine : null;
-  const needsRoll = (fl: FastLine) => requiresRoll && fl.line.material !== null && !entryOf(fl.line).rollId;
+  const requiresRollForLine = (line: ProductionTaskLine) => lineRequiresFilmUnit(line, areaNeedsRoll);
+  const requiresRoll = lines.some(({ line }) => requiresRollForLine(line));
+  const needsRoll = (fl: FastLine) => requiresRollForLine(fl.line) && !entryOf(fl.line).rollId;
 
   const opKeys = useOpKeys();
   const save = useMutation({
@@ -449,7 +451,8 @@ export function useFastReport({ area, orderId, taskId }: { area: string; orderId
       const settled = await Promise.allSettled(
         filled.map(async (fl) => {
           const e = entryOf(fl.line);
-          const roll = e.rollId;
+          const byOperation = fl.line.film_report_mode === "separate_cut" || fl.line.film_report_mode === "tech_stage";
+          const roll = byOperation ? null : e.rollId;
           const payloads: ProductionTaskLineReportCreate[] = [];
           if (+e.good > 0) payloads.push({ assignment_id: null, material_unit_id: roll, good_pieces: +e.good, defect_pieces: 0 });
           if (e.pusk > 0) {
@@ -466,12 +469,12 @@ export function useFastReport({ area, orderId, taskId }: { area: string; orderId
           }
           // Фактический расход основного рулона — на первую запись, на
           // остальные (брак) — 0, иначе брак посчитается ещё и по норме.
-          if (filmByMeters && e.meters != null && fl.line.material !== null) {
+          if (fl.line.film_report_mode !== "separate_cut" && filmByMeters && e.meters != null && fl.line.material !== null) {
             payloads.forEach((pl, i) => (pl.film_used_m = i === 0 ? e.meters : 0));
           }
           // Ещё рулоны (как в подробном отчёте): те же детали, расход — из
           // остатка, который ввёл мастер; counts_toward_line=false — не задваивать план.
-          for (const x of e.extra ?? []) {
+          for (const x of byOperation ? [] : e.extra ?? []) {
             const u = rollChoices(fl.line).find((c) => c.id === x.id);
             const consumed = Math.max(0, (u?.left ?? 0) - (x.left ?? u?.left ?? 0));
             payloads.push({
@@ -526,6 +529,7 @@ export function useFastReport({ area, orderId, taskId }: { area: string; orderId
     reasons,
     hasPusk,
     requiresRoll,
+    requiresRollForLine,
     filmByMeters,
   };
 }

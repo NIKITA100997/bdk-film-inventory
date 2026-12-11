@@ -6,6 +6,10 @@ from __future__ import annotations
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
+from app.db.read_cache import read_cache, read_cached_map
+from app.models.production import ProductionTaskLineReport
+from app.models.units import MaterialUnit
+
 
 def fetch_issued_length_by_task_line(db: Session, task_line_ids: list[int]) -> dict[int, float]:
     """Сколько метров плёнки реально выдано под каждую строку задания
@@ -151,3 +155,83 @@ def film_remaining_by_unit(db: Session, units, *, report_rows=None) -> dict[int,
         ), 2)
         for unit in units
     }
+
+
+def cached_film_remaining_by_unit(db: Session, units: list[MaterialUnit]) -> dict[int, float]:
+    """Остатки пачкой с кэшем на время читающего запроса."""
+    cache = read_cache(db, "unit_remaining")
+    if cache is None:
+        return film_remaining_by_unit(db, units)
+    missing = {unit.id: unit for unit in units if unit.id not in cache}
+    if missing:
+        cache.update(film_remaining_by_unit(db, list(missing.values())))
+    return {unit.id: cache[unit.id] for unit in units}
+
+
+def film_remaining_m(db: Session, unit: MaterialUnit) -> float:
+    return cached_film_remaining_by_unit(db, [unit])[unit.id]
+
+
+def line_report_totals(db: Session, line_ids: list[int]) -> dict[int, tuple[float, float]]:
+    """Σ good_pieces/defect_pieces по строке задания (раздел про брак в
+    производстве) — один запрос на все строки задания, не N+1.
+
+    Раздел про окутку в 2 захода — фильтр по counts_toward_line=True:
+    промежуточный переход партии п/ф (деталь физически ещё не готова,
+    см. create_task_line_report/advance_part_unit) не должен уменьшать
+    "нужно ещё" по заданию участка, хотя расход рулона по нему уже
+    учтён (compute_unit_consumed_length_m таких фильтров не знает —
+    расход плёнки фиксируется независимо от готовности детали)."""
+    if not line_ids:
+        return {}
+    def load(ids: list[int]) -> dict[int, tuple[float, float]]:
+        rows = (
+            db.query(
+                ProductionTaskLineReport.task_line_id,
+                func.coalesce(func.sum(ProductionTaskLineReport.good_pieces), 0),
+                func.coalesce(func.sum(ProductionTaskLineReport.defect_pieces), 0),
+            )
+            .filter(
+                ProductionTaskLineReport.task_line_id.in_(ids),
+                ProductionTaskLineReport.counts_toward_line.is_(True),
+            )
+            .group_by(ProductionTaskLineReport.task_line_id)
+            .all()
+        )
+        return {row[0]: (float(row[1]), float(row[2])) for row in rows}
+
+    return read_cached_map(db, "line_reports", line_ids, load, lambda: (0.0, 0.0))
+
+
+def line_film_deficit_pieces(db: Session, line_ids: list[int]) -> dict[int, float]:
+    """Σ штук с непокрытым дефицитом плёнки по строкам задания."""
+    if not line_ids:
+        return {}
+    def load(ids: list[int]) -> dict[int, float]:
+        rows = (
+            db.query(
+                ProductionTaskLineReport.task_line_id,
+                func.coalesce(func.sum(ProductionTaskLineReport.good_pieces + ProductionTaskLineReport.defect_pieces), 0),
+            )
+            .filter(
+                ProductionTaskLineReport.task_line_id.in_(ids),
+                ProductionTaskLineReport.counts_toward_line.is_(True),
+                ProductionTaskLineReport.material_unit_id.is_(None),
+                ProductionTaskLineReport.note.ilike("%Дефицит плёнки:%"),
+            )
+            .group_by(ProductionTaskLineReport.task_line_id)
+            .all()
+        )
+        return {row[0]: float(row[1]) for row in rows}
+
+    return read_cached_map(db, "line_deficits", line_ids, load, 0.0)
+
+
+def issued_film_length_by_line(db: Session, line_ids: list[int]) -> dict[int, float]:
+    return read_cached_map(
+        db,
+        "issued_length_by_line",
+        line_ids,
+        lambda ids: fetch_issued_length_by_task_line(db, ids),
+        0.0,
+    )

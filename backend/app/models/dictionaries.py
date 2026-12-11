@@ -148,6 +148,9 @@ class PartStage(Base):
     # из формулы операции типа или вручную; пусто — расценка участка.
     piece_rate: Mapped[float | None] = mapped_column(Numeric(12, 4), nullable=True)
 
+    film_report_mode: Mapped[str | None] = mapped_column(String(24))
+    film_stock_source: Mapped[str | None] = mapped_column(String(24))
+
     part: Mapped[Part | None] = relationship(back_populates="stages")
     item: Mapped["Item"] = relationship(back_populates="stages")
 

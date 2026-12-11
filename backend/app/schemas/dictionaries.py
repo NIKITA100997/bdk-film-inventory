@@ -1,3 +1,4 @@
+from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -74,6 +75,8 @@ class PartStageOut(BaseModel):
     area: str | None
     role: str | None = None
     piece_rate: float | None = None
+    film_report_mode: str | None = None
+    film_stock_source: str | None = None
 
 
 class PartStageCreate(BaseModel):
@@ -89,6 +92,8 @@ class PartStageCreate(BaseModel):
     area: str | None = None
     role: str | None = "keep"  # вид операции (services/operation_roles); keep — не менять
     piece_rate: float | str | None = "keep"  # сдельная расценка, ₽/шт; keep — не менять
+    film_report_mode: Literal["keep", "tech_stage", "separate_cut", "selected_unit", "fifo"] | None = "keep"
+    film_stock_source: Literal["keep", "area", "area_and_home"] | None = "keep"
 
 
 class PartOut(BaseModel):

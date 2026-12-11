@@ -256,24 +256,19 @@ def _unit_candidates(db: Session, area: str, pool_units: dict[int, tuple]) -> se
 def area_baskets(db: Session, area: str, pool: dict | None = None) -> list[Basket]:
     """Корзины участка: спрос, выдано, израсходовано, остаток на участке и
     «ещё выдать» — плюс распределение нехватки корзины по её строкам."""
-    from app.api.production import (
-        _area_roll_pool,
-        _line_deficit_aggregates,
-        _line_effective_strip_width,
-        _strip_over_mm,
-        strip_width_fits,
-    )
+    from app.services.film_pool import area_roll_pool
+    from app.services.plan_fact import line_film_deficit_pieces
     from app.services.areas import cuts_film_on_site
     from app.services.production import GroupShortfallLine, distribute_group_shortfall
-    from app.services.width_analogs import equivalent_widths
+    from app.services.width_analogs import effective_strip_width, equivalent_widths, report_strip_over_mm, strip_width_fits
 
     if pool is None:
-        pool = _area_roll_pool(db, area)
+        pool = area_roll_pool(db, area)
     active_lines = list(pool["active_lines"])
     open_lines = [line for line in active_lines if not line.is_closed]
     demand_line_ids = {line.id for line in open_lines}
     any_width = cuts_film_on_site(db, area)
-    over_mm = _strip_over_mm(db)
+    over_mm = report_strip_over_mm(db)
 
     equiv_cache: dict[float, list[float]] = {}
 
@@ -283,7 +278,7 @@ def area_baskets(db: Session, area: str, pool: dict | None = None) -> list[Baske
         return equiv_cache[width]
 
     def line_width_key(line: ProductionTaskLine) -> float:
-        width = _line_effective_strip_width(line)
+        width = effective_strip_width(line)
         if any_width or width is None:
             return 0.0
         return min(equiv(float(width)))
@@ -324,7 +319,7 @@ def area_baskets(db: Session, area: str, pool: dict | None = None) -> list[Baske
             return 0.0
         best: float | None = None
         for line in open_by_spec.get(spec, []):
-            width = _line_effective_strip_width(line)
+            width = effective_strip_width(line)
             if width is None:
                 continue
             width = float(width)
@@ -403,7 +398,7 @@ def area_baskets(db: Session, area: str, pool: dict | None = None) -> list[Baske
         supply_by_line[key_line] = round(supply_by_line.get(key_line, 0.0) + supply, 2)
 
     reports = pool["reports"]
-    deficit_pieces = _line_deficit_aggregates(db, list(demand_line_ids))
+    deficit_pieces = line_film_deficit_pieces(db, list(demand_line_ids))
     group_by_basket: dict[tuple, list[GroupShortfallLine]] = {}
     for line in open_lines:
         _good, defect = reports.get(line.id, (0.0, 0.0))

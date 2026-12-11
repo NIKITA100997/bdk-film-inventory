@@ -8,7 +8,8 @@ from app.services.line_groups import fallback_door_chars, line_group
 from app.services.door_cols import door_cols
 from app.services.job_card import build_job_card
 from app.services.task_print import print_sheets
-from app.api.production import _task_out, _line_effective_strip_width
+from app.api.production import _task_out
+from app.services.width_analogs import effective_strip_width
 
 
 @pytest.fixture
@@ -119,7 +120,7 @@ def test_carcass_dims_and_no_strip_width(db):
     db.flush()
 
     # strip_width must be None (no film!)
-    sw = _line_effective_strip_width(line)
+    sw = effective_strip_width(line)
     assert sw is None
 
     # Job card output

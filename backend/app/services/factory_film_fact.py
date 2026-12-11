@@ -112,7 +112,7 @@ def factory_film_fact(
         good, defect, length = float(report.good_pieces), float(report.defect_pieces), float(line.length_m)
         normative = (good + defect) * length if report.counts_toward_line else 0.0
         fifo = deficit = 0.0
-        if line.part_stage_id is None:
+        if line.part_stage_id is None or (line.film_policy_snapshot or {}).get("mode") in ("fifo", "selected_unit"):
             if "дефицит плёнки:" in (report.note or "").casefold():
                 if report.material_unit_id is None:
                     deficit = normative

@@ -1,3 +1,4 @@
+import type { FilmStageMode, FilmStockSource } from "./areas";
 import { apiClient } from "./client";
 
 export interface ItemKind {
@@ -178,6 +179,8 @@ export interface TechCard {
     area_name: string | null;
     role?: "film" | "program" | null;
     piece_rate?: number | null;
+    film_report_mode?: FilmStageMode | null;
+    film_stock_source?: FilmStockSource | null;
   }[];
   inputs: {
     name: string;
@@ -213,7 +216,7 @@ export const getTechCard = async (itemId: number): Promise<TechCard> =>
 /** Маршрут любой позиции (единая модель, пункт 3) — правка на месте. */
 export const setItemRoute = async (
   itemId: number,
-  steps: { code: string; name: string; area: string | null; role?: "film" | "program" | null; piece_rate?: number | null }[],
+  steps: { code: string; name: string; area: string | null; role?: "film" | "program" | null; piece_rate?: number | null; film_report_mode?: FilmStageMode | null; film_stock_source?: FilmStockSource | null }[],
 ): Promise<TechCard["operations"]> => (await apiClient.put<TechCard["operations"]>(`/items/${itemId}/route`, steps)).data;
 
 /** Ручной состав позиции (source=manual) целиком. */

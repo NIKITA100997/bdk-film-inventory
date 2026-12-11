@@ -126,8 +126,11 @@ def test_factory_warehouse_fifo_and_operator_cut_are_separate(setup_pogonazh_dat
     from datetime import datetime, timedelta
     from zoneinfo import ZoneInfo
 
+    from fastapi import HTTPException
+
     from app.api.film_issue import film_issue_factory_fact, film_issue_factory_fact_details
-    from app.api.production import _build_task_line_report, _line_deficit_aggregates
+    from app.api.production import _build_task_line_report
+    from app.services.plan_fact import line_film_deficit_pieces
     from app.api.units import cut_unit, execute_cutting_recipe, return_preview
     from app.models.areas import Area
     from app.models.dictionaries import PartStage
@@ -152,7 +155,24 @@ def test_factory_warehouse_fifo_and_operator_cut_are_separate(setup_pogonazh_dat
     site = Site(name="Проверка площадки FIFO", warehouse_id=warehouse.id)
     db.add(site)
     db.flush()
-    db.get(Area, "fabrika").site_id = site.id
+    factory = db.get(Area, "fabrika")
+    factory.site_id = site.id
+    db.flush()
+    original = line
+    line = ProductionTaskLine(
+        task_id=original.task_id, material_id=original.material_id, color_id=original.color_id,
+        thickness_id=original.thickness_id, quantity_pieces=original.quantity_pieces,
+        width_mm=original.width_mm, length_m=original.length_m, strip_width_mm=original.strip_width_mm,
+    )
+    db.add(line)
+    db.flush()
+    assert line.film_policy_snapshot["warehouse_id"] == warehouse.id
+    factory.site_id = None
+    factory.film_stock_source = "area"
+    factory.film_report_mode = "selected_unit"
+    db.flush()
+    assert line.film_policy_snapshot["stock_source"] == "area_and_home"
+    assert line.film_policy_snapshot["mode"] == "fifo"
     db.add(Rack(code="TEST-FIFO-HOME", warehouse_id=warehouse.id, type=RackType.STRIP, shelf_count=5))
     shelf = MaterialUnit(
         upd_number="FIFO-ADDR", pallet_number="FIFO", material_sku_id=sku.id, width_mm=221,
@@ -199,9 +219,31 @@ def test_factory_warehouse_fifo_and_operator_cut_are_separate(setup_pogonazh_dat
     )
     db.add(operation_line)
     db.flush()
+    with pytest.raises(HTTPException) as rejected:
+        _build_task_line_report(
+            line.task_id, operation_line.id, payload.model_copy(update={"film_used_m": 3}), db, user
+        )
+    assert rejected.value.status_code == 422
+    assert float(shelf.length_m) == 40
     reports = _build_task_line_report(line.task_id, operation_line.id, payload, db, user)
+    assert operation_line.film_policy_snapshot["mode"] == "separate_cut"
+    stage.film_report_mode = "fifo"
+    stage.film_stock_source = "area_and_home"
+    factory.site_id = site.id
+    db.flush()
+    assert operation_line.film_policy_snapshot["mode"] == "separate_cut"
+    new_operation_line = ProductionTaskLine(
+        task_id=line.task_id, part_stage_id=stage.id, material_id=line.material_id, color_id=line.color_id,
+        thickness_id=line.thickness_id, quantity_pieces=line.quantity_pieces, width_mm=line.width_mm,
+        length_m=line.length_m, strip_width_mm=line.strip_width_mm,
+    )
+    db.add(new_operation_line)
+    db.flush()
+    assert new_operation_line.film_policy_snapshot["mode"] == "fifo"
+    assert new_operation_line.film_policy_snapshot["stock_source"] == "area_and_home"
+    assert new_operation_line.film_policy_snapshot["warehouse_id"] == warehouse.id
     assert reports[0].material_unit_id is None
-    assert _line_deficit_aggregates(db, [operation_line.id]).get(operation_line.id, 0) == 0
+    assert line_film_deficit_pieces(db, [operation_line.id]).get(operation_line.id, 0) == 0
     assert float(shelf.length_m) == 40
     monkeypatch.setattr(db, "commit", db.flush)
     execute_cutting_recipe(
@@ -280,6 +322,13 @@ def test_factory_warehouse_fifo_and_operator_cut_are_separate(setup_pogonazh_dat
     direct_cut.from_cell = None
     db.flush()
     assert fact_delta() == (10, 20, 10, 0)
+
+    operation_report = _build_task_line_report(
+        line.task_id, new_operation_line.id, payload.model_copy(update={"good_pieces": 1}), db, user
+    )
+    assert operation_report[0].material_unit_id == shelf.id
+    assert float(shelf.length_m) == 28
+    assert fact_delta() == (11, 22, 12, 0)
 
 
 def test_film_strip_multi_rollover_fifo(setup_pogonazh_data):
@@ -450,7 +499,8 @@ def test_film_strip_exact_width_matching(setup_pogonazh_data):
 
 def test_report_endpoint_fifo_integration(setup_pogonazh_data):
     """Проверка полного сквозного отчёта через _build_task_line_report."""
-    from app.api.production import _build_task_line_report, _line_deficit_aggregates
+    from app.api.production import _build_task_line_report
+    from app.services.plan_fact import line_film_deficit_pieces
     from app.schemas.production import ProductionTaskLineReportCreate
 
     d = setup_pogonazh_data
@@ -511,7 +561,7 @@ def test_report_endpoint_fifo_integration(setup_pogonazh_data):
     assert "Дефицит плёнки: 10.0 м" in (reports[1].note or "")
 
     # Проверяем агрегат дефицита
-    deficits = _line_deficit_aggregates(db, [line.id])
+    deficits = line_film_deficit_pieces(db, [line.id])
     assert deficits.get(line.id) == 5.0
 
 def test_film_strip_analog_width_matching(setup_pogonazh_data):
@@ -811,7 +861,7 @@ def test_strip_pool_adjust_api_endpoint(setup_pogonazh_data):
 def test_strip_pool_adjust_clears_overdraft_deficit(setup_pogonazh_data):
     """Сверка остатка пула штрипсов автоматически покрывает и обнуляет дефицит (овердрафт)."""
     from app.models.production import ProductionTaskLineReport
-    from app.api.production import _line_deficit_aggregates
+    from app.services.plan_fact import line_film_deficit_pieces
 
     d = setup_pogonazh_data
     db = d["db"]
@@ -845,7 +895,7 @@ def test_strip_pool_adjust_clears_overdraft_deficit(setup_pogonazh_data):
     db.flush()
 
     # До сверки: дефицит 5 шт
-    def_before = _line_deficit_aggregates(db, [line.id]).get(line.id, 0.0)
+    def_before = line_film_deficit_pieces(db, [line.id]).get(line.id, 0.0)
     assert def_before == 5.0
 
     # 2. Мастер выполняет экспресс-инвентаризацию пула: фактически 50 метров
@@ -865,7 +915,7 @@ def test_strip_pool_adjust_clears_overdraft_deficit(setup_pogonazh_data):
     assert res["actual_meters"] == 40.0
 
     # 3. После сверки: дефицит обнулён (0 шт), отчёт привязан к оприходованному юниту
-    def_after = _line_deficit_aggregates(db, [line.id]).get(line.id, 0.0)
+    def_after = line_film_deficit_pieces(db, [line.id]).get(line.id, 0.0)
     assert def_after == 0.0
 
     db.refresh(rep)
@@ -944,7 +994,17 @@ def test_fifo_consumption_for_cut_on_site_area(setup_pogonazh_data):
     from app.models.areas import Area
     press_area = Area(code="press_manual", name="Пресс / Ручная резка", is_active=True, film_cut_on_site=True)
     db.merge(press_area)
+    task = ProductionTask(name="Тест резки на участке", area="press_manual", quantity=100, created_by=user.id)
+    db.add(task)
     db.flush()
+    line = ProductionTaskLine(
+        task_id=task.id, material_id=line.material_id, color_id=line.color_id,
+        thickness_id=line.thickness_id, quantity_pieces=line.quantity_pieces,
+        width_mm=line.width_mm, length_m=line.length_m, strip_width_mm=line.strip_width_mm,
+    )
+    db.add(line)
+    db.flush()
+    assert line.film_policy_snapshot["cut_on_site"] is True
 
     # Рулон полной ширины 1400 мм на этом участке
     wide_roll = MaterialUnit(

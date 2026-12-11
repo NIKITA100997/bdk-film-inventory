@@ -20,10 +20,17 @@ from sqlalchemy.orm import Session
 
 from app.models.dictionaries import MaterialSku
 from app.models.events import EventType
-from app.models.production import ProductionTaskLine
+from app.models.production import ProductionTask, ProductionTaskLine
 from app.models.units import MaterialUnit, UnitStatus
 from app.services.events import record_event
-from app.services.plan_fact import film_remaining_by_unit
+from app.services.film_report_policy import line_film_policy
+from app.services.plan_fact import (
+    cached_film_remaining_by_unit,
+    film_remaining_by_unit,
+    issued_film_length_by_line,
+    line_report_totals,
+)
+from app.services.width_analogs import effective_strip_width, strip_width_fits
 
 
 @dataclass
@@ -43,7 +50,9 @@ def get_area_matching_strips(
     color_id: int,
     thickness_id: int | None = None,
     target_width_mm: float,
-    home_warehouse: bool = False,
+    stock_source: str = "area",
+    warehouse_id: int | None = None,
+    cut_on_site: bool | None = None,
     lock: bool = False,
 ) -> list[MaterialUnit]:
     """Найти все активные штрипсы на участке, подходящие по плёнке и ширине (FIFO).
@@ -53,14 +62,12 @@ def get_area_matching_strips(
     from app.services.areas import cuts_film_on_site
     from app.services.width_analogs import equivalent_widths
 
-    is_cut_on_site = cuts_film_on_site(db, area) or target_width_mm <= 0
+    is_cut_on_site = (cuts_film_on_site(db, area) if cut_on_site is None else cut_on_site) or target_width_mm <= 0
     equiv_widths = set(equivalent_widths(db, target_width_mm)) if not is_cut_on_site else set()
     issued = and_(MaterialUnit.area == area, MaterialUnit.status == UnitStatus.VYDAN_UCHASTKU)
     sources = issued
-    if home_warehouse and area == "fabrika":
-        from app.services.warehouses import area_home_warehouse_id, rack_codes_for_warehouse
-
-        warehouse_id = area_home_warehouse_id(db, area)
+    if stock_source == "area_and_home":
+        from app.services.warehouses import rack_codes_for_warehouse
         racks = rack_codes_for_warehouse(db, warehouse_id) if warehouse_id is not None else []
         if racks:
             sources = or_(issued, and_(
@@ -93,7 +100,7 @@ def get_area_matching_strips(
         return (q.with_for_update(of=MaterialUnit) if lock else q).all()
 
     candidates = _build_query(filter_thickness=True)
-    if not candidates and thickness_id is not None and not (home_warehouse and area == "fabrika"):
+    if not candidates and thickness_id is not None and stock_source != "area_and_home":
         candidates = _build_query(filter_thickness=False)
     return candidates
 
@@ -138,9 +145,8 @@ def get_area_strip_stock(
     """Суммарный доступный метраж и количество штрипсов нужной ширины на участке."""
     if line.material_id is None or line.color_id is None:
         return 0.0, 0
-    from app.api.production import _line_effective_strip_width
-
-    target_width = _line_effective_strip_width(line)
+    target_width = effective_strip_width(line)
+    policy = line_film_policy(db, line)
     candidates = get_area_matching_strips(
         db,
         area=area,
@@ -148,7 +154,9 @@ def get_area_strip_stock(
         color_id=line.color_id,
         thickness_id=line.thickness_id,
         target_width_mm=target_width,
-        home_warehouse=line.part_stage_id is None,
+        stock_source=policy["stock_source"],
+        warehouse_id=policy["warehouse_id"],
+        cut_on_site=policy["cut_on_site"],
     )
     total_m = 0.0
     count = 0
@@ -192,10 +200,9 @@ def consume_film_strips_fifo(
             )
         ]
 
-    from app.api.production import _line_effective_strip_width
-
     length_per_piece = float(line.length_m)
-    target_width = _line_effective_strip_width(line)
+    target_width = effective_strip_width(line)
+    policy = line_film_policy(db, line)
     candidates = get_area_matching_strips(
         db,
         area=area,
@@ -203,7 +210,9 @@ def consume_film_strips_fifo(
         color_id=line.color_id,
         thickness_id=line.thickness_id,
         target_width_mm=target_width,
-        home_warehouse=line.part_stage_id is None,
+        stock_source=policy["stock_source"],
+        warehouse_id=policy["warehouse_id"],
+        cut_on_site=policy["cut_on_site"],
         lock=True,
     )
 
@@ -477,3 +486,114 @@ def adjust_strip_pool_stock(
         "active_units_count": len(active_now),
     }
 
+
+def pool_unit_spec(unit: MaterialUnit, skus: dict[int, MaterialSku]) -> tuple[int | None, int | None, int | None]:
+    """Спецификация плёнки штрипса: материал, цвет, толщина. Для штрипса,
+    выданного без строки задания, берём её из самого штрипса (SKU), а не из
+    строки — строки у него нет."""
+    sku = skus.get(unit.material_sku_id)
+    if sku is None:
+        return (None, None, None)
+    return (sku.material_id, sku.color_id, sku.thickness_id)
+
+
+def loose_unit_width_key(
+    unit: MaterialUnit,
+    open_lines,
+    skus: dict[int, MaterialSku],
+    over_mm: float,
+    equiv,
+    any_width: bool,
+) -> float | None:
+    """Канонический ключ группы ширины для остатка штрипса, выданного без
+    строки задания: ближайшая по размеру ширина строки открытого задания
+    участка, которой этот штрипс подходит (та же ширина, аналог или шире не
+    больше чем на допуск — лишнее обрезают). None — ни одна строка не
+    подходит, засчитывать остаток некуда."""
+    spec = pool_unit_spec(unit, skus)
+    best: float | None = None
+    for line in open_lines:
+        if (line.material_id, line.color_id, line.thickness_id) != spec:
+            continue
+        sw = effective_strip_width(line)
+        if sw is None:
+            continue
+        sw = float(sw)
+        if not strip_width_fits(float(unit.width_mm), sw, set(equiv(sw)), over_mm):
+            continue
+        if best is None or sw > best:
+            best = sw
+    if best is None:
+        return None
+    return 0.0 if any_width else min(equiv(best))
+
+
+def area_roll_pool(db: Session, area: str) -> dict:
+    """Общий рулон участка: рулон стоит у станка и режется под всё, что идёт
+    в этой плёнке, — не только под строку, на которую его выдали. Участок
+    рулоны друг другу не передаёт (только через возврат на склад), поэтому
+    пул — рулоны, физически находящиеся на участке, по строкам любых
+    заданий участка (в т.ч. закрытых: остаток после задания не возвращают,
+    если следующее задание в той же плёнке)."""
+    active_lines = (
+        db.query(ProductionTaskLine)
+        .join(ProductionTask, ProductionTaskLine.task_id == ProductionTask.id)
+        .filter(ProductionTask.area == area, ProductionTask.is_active.is_(True), ProductionTaskLine.material_id.isnot(None))
+        .all()
+    )
+    rows = (
+        db.query(MaterialUnit, ProductionTaskLine, ProductionTask.is_active)
+        .join(ProductionTaskLine, MaterialUnit.production_task_line_id == ProductionTaskLine.id)
+        .join(ProductionTask, ProductionTaskLine.task_id == ProductionTask.id)
+        .filter(
+            ProductionTask.area == area,
+            or_(
+                MaterialUnit.status == UnitStatus.VYDAN_UCHASTKU,
+                and_(MaterialUnit.status == UnitStatus.NA_KHRANENII, MaterialUnit.area.isnot(None)),
+            ),
+        )
+        .all()
+    )
+    # Раздел про выдачу без строки задания (09.12): штрипс, выданный на
+    # участок без привязки к строке, — такой же кусок общего рулона участка.
+    # Раньше он попадал в пул только через JOIN по production_task_line_id,
+    # поэтому 229 из 312 штрипсов на участках (73 %) не покрывали потребность
+    # и отвергались в отчёте («выдан без строки задания»). Для таких единиц
+    # источник строки — None.
+    loose_rows = (
+        db.query(MaterialUnit)
+        .filter(
+            MaterialUnit.production_task_line_id.is_(None),
+            MaterialUnit.area == area,
+            or_(
+                MaterialUnit.status == UnitStatus.VYDAN_UCHASTKU,
+                and_(MaterialUnit.status == UnitStatus.NA_KHRANENII, MaterialUnit.area.isnot(None)),
+            ),
+        )
+        .all()
+    )
+    all_units = [u for u, _src, _active in rows] + list(loose_rows)
+    remaining_by_unit = cached_film_remaining_by_unit(db, all_units)
+    units = []
+    for u, src, src_active in rows:
+        remaining = remaining_by_unit[u.id]
+        if remaining > 0:
+            units.append((u, src, bool(src_active), remaining))
+    for u in loose_rows:
+        remaining = remaining_by_unit[u.id]
+        if remaining > 0:
+            units.append((u, None, False, remaining))
+    sku_ids = {u.material_sku_id for u in all_units}
+    skus = (
+        {s.id: s for s in db.query(MaterialSku).filter(MaterialSku.id.in_(sku_ids)).all()}
+        if sku_ids
+        else {}
+    )
+    ids = [l.id for l in active_lines]
+    return {
+        "active_lines": active_lines,
+        "units": units,
+        "skus": skus,
+        "reports": line_report_totals(db, ids),
+        "issued": issued_film_length_by_line(db, ids),
+    }

@@ -80,7 +80,6 @@ from app.services.dictionaries import find_or_create_employees, find_or_create_m
 from app.services.blank_plan_import import enrich_blank_plan_blocks, parse_blank_plan_xlsx_bytes
 from app.services.naryad_import import enrich_naryad_lines, parse_naryad_xls_bytes
 from app.services.areas import cuts_film_on_site, resolve_task_site
-from app.services.plan_fact import fetch_issued_length_by_task_line
 from app.services.part_units import (
     advance_part_unit,
     consume_defect_fifo,
@@ -101,7 +100,17 @@ from app.services.production import (
     compute_shortfall_length_m,
     distribute_group_shortfall,
 )
-from app.services.width_analogs import equivalent_widths
+from app.services.film_report_policy import FilmReportMode, film_report_mode, line_film_policy
+from app.db.read_cache import begin_read_cache, read_cached_map
+from app.services.film_pool import area_roll_pool, loose_unit_width_key, pool_unit_spec
+from app.services.plan_fact import (
+    cached_film_remaining_by_unit,
+    film_remaining_m,
+    issued_film_length_by_line,
+    line_film_deficit_pieces,
+    line_report_totals,
+)
+from app.services.width_analogs import effective_strip_width, equivalent_widths, report_strip_over_mm, strip_width_fits
 from app.services.finished_goods import receive_from_report
 
 router = APIRouter(tags=["production"])
@@ -217,66 +226,6 @@ def _model_out(db: Session, model: ProductModel) -> ProductModelOut:
     )
 
 
-def _issued_unit_remaining_m(db: Session, u: MaterialUnit) -> float:
-    cache = read_cache(db, "unit_remaining")
-    if cache is not None and u.id in cache:
-        return cache[u.id]
-    v = _preload_issued_unit_remaining(db, [u])[u.id]
-    if cache is not None:
-        cache[u.id] = v
-    return v
-
-
-def _preload_issued_unit_remaining(db: Session, units: list[MaterialUnit]) -> dict[int, float]:
-    """Пакетно заполнить кэш текущего остатка для уже загруженных единиц."""
-    cache = read_cache(db, "unit_remaining")
-    unit_by_id = {u.id: u for u in units}
-    missing = [uid for uid in unit_by_id if cache is None or uid not in cache]
-    if missing:
-        from app.services.plan_fact import film_remaining_by_unit
-
-        values = film_remaining_by_unit(db, [unit_by_id[uid] for uid in missing])
-        if cache is not None:
-            cache.update(values)
-        else:
-            return values
-    return {uid: cache[uid] for uid in unit_by_id} if cache is not None else {}
-
-
-def read_cache(db: Session, name: str) -> dict | None:
-    """Кэш на время одного ЧИТАЮЩЕГО запроса (16.10: список заданий цеха
-    делал ~28 тыс. запросов к базе — остаток одного рулона, аналоги ширин и
-    «Ламис» считались заново для каждой строки). Включается только в
-    списках (begin_read_cache), в запросах, которые пишут, — None."""
-    store = db.info.get("read_cache")
-    return None if store is None else store.setdefault(name, {})
-
-
-def begin_read_cache(db: Session) -> None:
-    db.info["read_cache"] = {}
-
-
-def _read_cached_map(db: Session, name: str, ids: list[int], loader, default):
-    """Кэшировать пакетные агрегаты между сериализацией нескольких задач."""
-    cache = read_cache(db, name)
-    if cache is None:
-        return loader(ids)
-    missing = list(dict.fromkeys(value for value in ids if value not in cache))
-    if missing:
-        cache.update(loader(missing))
-        for value in missing:
-            cache.setdefault(value, default() if callable(default) else default)
-    return {value: cache[value] for value in ids}
-
-
-def _line_effective_strip_width(line: ProductionTaskLine) -> float | None:
-    if line.strip_width_mm is not None:
-        return float(line.strip_width_mm)
-    if not line.material_id:
-        return None
-    return calc_default_strip_width(line.part_name, float(line.width_mm))
-
-
 def _line_item_chars(db: Session, line: ProductionTaskLine) -> list[dict]:
     if line.part_id:
         from app.models.dictionaries import Part
@@ -360,7 +309,7 @@ def _task_line_out(
         shortfall_length_m = compute_shortfall_length_m(
             float(line.quantity_pieces), float(line.length_m), defect, issued_length_m
         )
-    sw = _line_effective_strip_width(line)
+    sw = effective_strip_width(line)
     chars = _line_item_chars(db, line)
     from app.services.line_groups import line_group
 
@@ -424,6 +373,7 @@ def _task_line_out(
             inv_no = ", ".join(src_invs)
 
     return ProductionTaskLineOut(
+        film_report_mode=(line.film_policy_snapshot or {}).get("mode"),
         group_key=group[0] if group else None,
         group_label=group[1] if group else None,
         invoice_no=inv_no,
@@ -472,7 +422,7 @@ def _task_line_out(
                 parent_id=u.parent_id,
                 is_strip=u.is_strip,
                 status=u.status.value if hasattr(u.status, "value") else str(u.status),
-                remaining_length_m=_issued_unit_remaining_m(db, u),
+                remaining_length_m=film_remaining_m(db, u),
                 area=u.area,
             )
             for u in (issued_units or [])
@@ -486,7 +436,7 @@ def _task_line_out(
                 parent_id=u.parent_id,
                 is_strip=u.is_strip,
                 status=u.status.value if hasattr(u.status, "value") else str(u.status),
-                remaining_length_m=_issued_unit_remaining_m(db, u),
+                remaining_length_m=film_remaining_m(db, u),
                 area=u.area,
                 # Раздел про выдачу без строки (09.12): у такого штрипса
                 # строки-источника нет — подпись «с какой детали» пустая.
@@ -500,61 +450,6 @@ def _task_line_out(
         area_strip_stock_m=area_strip_stock_m,
         area_strip_count=area_strip_count,
     )
-
-
-def _line_report_aggregates(db: Session, line_ids: list[int]) -> dict[int, tuple[float, float]]:
-    """Σ good_pieces/defect_pieces по строке задания (раздел про брак в
-    производстве) — один запрос на все строки задания, не N+1.
-
-    Раздел про окутку в 2 захода — фильтр по counts_toward_line=True:
-    промежуточный переход партии п/ф (деталь физически ещё не готова,
-    см. create_task_line_report/advance_part_unit) не должен уменьшать
-    "нужно ещё" по заданию участка, хотя расход рулона по нему уже
-    учтён (compute_unit_consumed_length_m таких фильтров не знает —
-    расход плёнки фиксируется независимо от готовности детали)."""
-    if not line_ids:
-        return {}
-    def load(ids: list[int]) -> dict[int, tuple[float, float]]:
-        rows = (
-            db.query(
-                ProductionTaskLineReport.task_line_id,
-                func.coalesce(func.sum(ProductionTaskLineReport.good_pieces), 0),
-                func.coalesce(func.sum(ProductionTaskLineReport.defect_pieces), 0),
-            )
-            .filter(
-                ProductionTaskLineReport.task_line_id.in_(ids),
-                ProductionTaskLineReport.counts_toward_line.is_(True),
-            )
-            .group_by(ProductionTaskLineReport.task_line_id)
-            .all()
-        )
-        return {row[0]: (float(row[1]), float(row[2])) for row in rows}
-
-    return _read_cached_map(db, "line_reports", line_ids, load, lambda: (0.0, 0.0))
-
-
-def _line_deficit_aggregates(db: Session, line_ids: list[int]) -> dict[int, float]:
-    """Σ штук с непокрытым дефицитом плёнки по строкам задания."""
-    if not line_ids:
-        return {}
-    def load(ids: list[int]) -> dict[int, float]:
-        rows = (
-            db.query(
-                ProductionTaskLineReport.task_line_id,
-                func.coalesce(func.sum(ProductionTaskLineReport.good_pieces + ProductionTaskLineReport.defect_pieces), 0),
-            )
-            .filter(
-                ProductionTaskLineReport.task_line_id.in_(ids),
-                ProductionTaskLineReport.counts_toward_line.is_(True),
-                ProductionTaskLineReport.material_unit_id.is_(None),
-                ProductionTaskLineReport.note.ilike("%Дефицит плёнки:%"),
-            )
-            .group_by(ProductionTaskLineReport.task_line_id)
-            .all()
-        )
-        return {row[0]: float(row[1]) for row in rows}
-
-    return _read_cached_map(db, "line_deficits", line_ids, load, 0.0)
 
 
 def _line_assignment_aggregates(db: Session, line_ids: list[int]) -> dict[int, float]:
@@ -575,7 +470,7 @@ def _line_assignment_aggregates(db: Session, line_ids: list[int]) -> dict[int, f
         )
         return {row[0]: float(row[1]) for row in rows}
 
-    return _read_cached_map(db, "line_assignments", line_ids, load, 0.0)
+    return read_cached_map(db, "line_assignments", line_ids, load, 0.0)
 
 
 def _assignment_report_aggregates(
@@ -583,7 +478,7 @@ def _assignment_report_aggregates(
 ) -> dict[int, tuple[float, float, int | None]]:
     """Σ good_pieces/defect_pieces по конкретной записи распределения
     (раздел про брак по дням) — тот же батч-приём, что
-    _line_report_aggregates, только группировка по assignment_id, не
+    line_report_totals, только группировка по assignment_id, не
     task_line_id, чтобы видеть факт/брак за конкретный день/линию.
     material_unit_id — раздел про цифровой аналог "Ежедневки": все отчёты
     одной подачи формы ссылаются на один и тот же рулон, поэтому
@@ -591,7 +486,7 @@ def _assignment_report_aggregates(
     агрегирует по смыслу.
 
     counts_toward_line=True — тот же фильтр, что и в
-    _line_report_aggregates (раздел про окутку в 2 захода): сегодня
+    line_report_totals (раздел про окутку в 2 захода): сегодня
     assignment_id и part_unit_id на практике не пересекаются (участки с
     распределением по дням и участки с этапами п/ф — разные), но фильтр
     здесь на будущее, чтобы промежуточный переход не задваивал факт и
@@ -615,17 +510,7 @@ def _assignment_report_aggregates(
         )
         return {row[0]: (float(row[1]), float(row[2]), row[3]) for row in rows}
 
-    return _read_cached_map(db, "assignment_reports", assignment_ids, load, lambda: (0.0, 0.0, None))
-
-
-def _issued_length_by_task_line(db: Session, line_ids: list[int]) -> dict[int, float]:
-    return _read_cached_map(
-        db,
-        "issued_length_by_line",
-        line_ids,
-        lambda ids: fetch_issued_length_by_task_line(db, ids),
-        0.0,
-    )
+    return read_cached_map(db, "assignment_reports", assignment_ids, load, lambda: (0.0, 0.0, None))
 
 
 def _unit_consumed_length_m(db: Session, unit_id: int) -> float:
@@ -669,119 +554,7 @@ def _line_issued_units_map(db: Session, line_ids: list[int]) -> dict[int, list[M
             result.setdefault(unit.production_task_line_id, []).append(unit)
         return result
 
-    return _read_cached_map(db, "issued_units_by_line", line_ids, load, list)
-
-
-def _pool_unit_spec(unit: MaterialUnit, skus: dict[int, MaterialSku]) -> tuple[int | None, int | None, int | None]:
-    """Спецификация плёнки штрипса: материал, цвет, толщина. Для штрипса,
-    выданного без строки задания, берём её из самого штрипса (SKU), а не из
-    строки — строки у него нет."""
-    sku = skus.get(unit.material_sku_id)
-    if sku is None:
-        return (None, None, None)
-    return (sku.material_id, sku.color_id, sku.thickness_id)
-
-
-def _loose_unit_width_key(
-    unit: MaterialUnit,
-    open_lines,
-    skus: dict[int, MaterialSku],
-    over_mm: float,
-    equiv,
-    any_width: bool,
-) -> float | None:
-    """Канонический ключ группы ширины для остатка штрипса, выданного без
-    строки задания: ближайшая по размеру ширина строки открытого задания
-    участка, которой этот штрипс подходит (та же ширина, аналог или шире не
-    больше чем на допуск — лишнее обрезают). None — ни одна строка не
-    подходит, засчитывать остаток некуда."""
-    spec = _pool_unit_spec(unit, skus)
-    best: float | None = None
-    for line in open_lines:
-        if (line.material_id, line.color_id, line.thickness_id) != spec:
-            continue
-        sw = _line_effective_strip_width(line)
-        if sw is None:
-            continue
-        sw = float(sw)
-        if not strip_width_fits(float(unit.width_mm), sw, set(equiv(sw)), over_mm):
-            continue
-        if best is None or sw > best:
-            best = sw
-    if best is None:
-        return None
-    return 0.0 if any_width else min(equiv(best))
-
-
-def _area_roll_pool(db: Session, area: str) -> dict:
-    """Общий рулон участка: рулон стоит у станка и режется под всё, что идёт
-    в этой плёнке, — не только под строку, на которую его выдали. Участок
-    рулоны друг другу не передаёт (только через возврат на склад), поэтому
-    пул — рулоны, физически находящиеся на участке, по строкам любых
-    заданий участка (в т.ч. закрытых: остаток после задания не возвращают,
-    если следующее задание в той же плёнке)."""
-    active_lines = (
-        db.query(ProductionTaskLine)
-        .join(ProductionTask, ProductionTaskLine.task_id == ProductionTask.id)
-        .filter(ProductionTask.area == area, ProductionTask.is_active.is_(True), ProductionTaskLine.material_id.isnot(None))
-        .all()
-    )
-    rows = (
-        db.query(MaterialUnit, ProductionTaskLine, ProductionTask.is_active)
-        .join(ProductionTaskLine, MaterialUnit.production_task_line_id == ProductionTaskLine.id)
-        .join(ProductionTask, ProductionTaskLine.task_id == ProductionTask.id)
-        .filter(
-            ProductionTask.area == area,
-            or_(
-                MaterialUnit.status == UnitStatus.VYDAN_UCHASTKU,
-                and_(MaterialUnit.status == UnitStatus.NA_KHRANENII, MaterialUnit.area.isnot(None)),
-            ),
-        )
-        .all()
-    )
-    # Раздел про выдачу без строки задания (09.12): штрипс, выданный на
-    # участок без привязки к строке, — такой же кусок общего рулона участка.
-    # Раньше он попадал в пул только через JOIN по production_task_line_id,
-    # поэтому 229 из 312 штрипсов на участках (73 %) не покрывали потребность
-    # и отвергались в отчёте («выдан без строки задания»). Для таких единиц
-    # источник строки — None.
-    loose_rows = (
-        db.query(MaterialUnit)
-        .filter(
-            MaterialUnit.production_task_line_id.is_(None),
-            MaterialUnit.area == area,
-            or_(
-                MaterialUnit.status == UnitStatus.VYDAN_UCHASTKU,
-                and_(MaterialUnit.status == UnitStatus.NA_KHRANENII, MaterialUnit.area.isnot(None)),
-            ),
-        )
-        .all()
-    )
-    all_units = [u for u, _src, _active in rows] + list(loose_rows)
-    remaining_by_unit = _preload_issued_unit_remaining(db, all_units)
-    units = []
-    for u, src, src_active in rows:
-        remaining = remaining_by_unit[u.id]
-        if remaining > 0:
-            units.append((u, src, bool(src_active), remaining))
-    for u in loose_rows:
-        remaining = remaining_by_unit[u.id]
-        if remaining > 0:
-            units.append((u, None, False, remaining))
-    sku_ids = {u.material_sku_id for u in all_units}
-    skus = (
-        {s.id: s for s in db.query(MaterialSku).filter(MaterialSku.id.in_(sku_ids)).all()}
-        if sku_ids
-        else {}
-    )
-    ids = [l.id for l in active_lines]
-    return {
-        "active_lines": active_lines,
-        "units": units,
-        "skus": skus,
-        "reports": _line_report_aggregates(db, ids),
-        "issued": _issued_length_by_task_line(db, ids),
-    }
+    return read_cached_map(db, "issued_units_by_line", line_ids, load, list)
 
 
 def _film_label(db: Session, material_id: int | None, color_id: int | None, thickness_id: int | None) -> str:
@@ -813,26 +586,11 @@ def _roll_mismatch_reason(db: Session, unit: MaterialUnit | None, line: Producti
         return f"Рулон {no} выдан другому участку"
     if (src_line.material_id, src_line.color_id, src_line.thickness_id) != (line.material_id, line.color_id, line.thickness_id):
         return f"Рулон {no} — {unit_film}, а строка «{line.part_name}» — {line_film}. Выберите строку этой плёнки или рулон {line_film}"
-    sw = _line_effective_strip_width(line)
+    sw = effective_strip_width(line)
     return (
         f"Рулон {no} шириной {float(unit.width_mm):g} мм не подходит к штрипсу строки {sw:g} мм "
-        f"(можно та же ширина, аналог или шире не больше чем на {_strip_over_mm(db):g} мм)"
+        f"(можно та же ширина, аналог или шире не больше чем на {report_strip_over_mm(db):g} мм)"
     )
-
-
-def _strip_over_mm(db: Session) -> float:
-    """Допуск «штрипс шире нужного» для отчёта (Параметры расчётов, 15.10)."""
-    from app.models.abc import CalcSettings
-
-    s = db.get(CalcSettings, 1)
-    return float(s.report_strip_over_mm) if s is not None and s.report_strip_over_mm is not None else 10.0
-
-
-def strip_width_fits(unit_w: float, strip_w: float, equiv: set[float], over_mm: float) -> bool:
-    """Рулон годится под строку: та же ширина или аналог, или шире нужного
-    не больше чем на over_mm (лишнее обрезают; 15.10 — Филадельфия Крем 140
-    под строку 135)."""
-    return unit_w in equiv or (strip_w < unit_w <= strip_w + over_mm + 1e-6)
 
 
 def _task_borrowable_and_shortfall(
@@ -843,7 +601,7 @@ def _task_borrowable_and_shortfall(
     issued_units_by_line: dict[int, list[MaterialUnit]],
     pool_cache: dict | None = None,
 ) -> tuple[dict[int, float], dict[int, list[tuple[MaterialUnit, ProductionTaskLine]]]]:
-    """Общий рулон участка (см. _area_roll_pool): (1) нехватка плёнки — по
+    """Общий рулон участка (см. area_roll_pool): (1) нехватка плёнки — по
     группе «плёнка + ширина штрипса» сразу по всем открытым заданиям
     участка, остаток рулонов закрытых заданий идёт в зачёт; (2) какие рулоны
     участка можно указать в отчёте по строке (та же плёнка, подходящая
@@ -851,7 +609,7 @@ def _task_borrowable_and_shortfall(
     if pool_cache is not None and task.area in pool_cache:
         pool = pool_cache[task.area]
     else:
-        pool = _area_roll_pool(db, task.area)
+        pool = area_roll_pool(db, task.area)
         if pool_cache is not None:
             pool_cache[task.area] = pool
     equiv_cache: dict[float, list[float]] = {}
@@ -865,11 +623,11 @@ def _task_borrowable_and_shortfall(
     # Плёнку режут на участке — рулон любой ширины, нехватка и общий рулон
     # считаются по плёнке без ширины штрипса.
     any_width = cuts_film_on_site(db, task.area)
-    width_key_of = lambda l: 0.0 if any_width else min(equiv(_line_effective_strip_width(l)))  # noqa: E731
+    width_key_of = lambda l: 0.0 if any_width else min(equiv(effective_strip_width(l)))  # noqa: E731
     # Допуск «штрипс шире нужного» — из Параметров расчётов (по умолчанию 10 мм).
     # Нужен и для подбора рулона к отчёту, и для остатка штрипса, выданного
     # без строки задания.
-    over_mm = _strip_over_mm(db)
+    over_mm = report_strip_over_mm(db)
     reports = {**pool["reports"], **report_aggregates}
     issued = {**pool["issued"], **issued_length_by_line}
 
@@ -899,12 +657,12 @@ def _task_borrowable_and_shortfall(
                 # же плёнки и ширины — так же, как остаток рулона закрытого
                 # задания. Ширина берётся по ближайшей подходящей строке
                 # (та же, аналог или шире не больше чем на допуск).
-                key = _loose_unit_width_key(
+                key = loose_unit_width_key(
                     unit, film_lines.values(), pool["skus"], over_mm, equiv, any_width
                 )
                 if key is None:
                     continue
-                group = by_spec.setdefault(_pool_unit_spec(unit, pool["skus"]), {})
+                group = by_spec.setdefault(pool_unit_spec(unit, pool["skus"]), {})
                 pseudo_id = -unit.id
                 previous = group.get(pseudo_id)
                 group[pseudo_id] = GroupShortfallLine(
@@ -965,12 +723,12 @@ def _task_borrowable_and_shortfall(
             )
         for unit, source_line, source_active, remaining in pool["units"]:
             if source_line is None:
-                key = _loose_unit_width_key(
+                key = loose_unit_width_key(
                     unit, lines_all.values(), pool["skus"], over_mm, equiv, any_width
                 )
                 if key is None:
                     continue
-                group = by_spec.setdefault(_pool_unit_spec(unit, pool["skus"]), {})
+                group = by_spec.setdefault(pool_unit_spec(unit, pool["skus"]), {})
                 pseudo_id = -unit.id
                 previous = group.get(pseudo_id)
                 group[pseudo_id] = GroupShortfallLine(
@@ -1000,7 +758,7 @@ def _task_borrowable_and_shortfall(
     for l in task.lines:
         if l.material_id is None:
             continue
-        sw = _line_effective_strip_width(l)
+        sw = effective_strip_width(l)
         want_widths = set(equiv(sw))
         found: list[tuple[MaterialUnit, ProductionTaskLine | None]] = []
         for u, src, _a, _r in pool["units"]:
@@ -1008,7 +766,7 @@ def _task_borrowable_and_shortfall(
             # строке — такой же кандидат для отчёта мастера, как штрипс чужой
             # строки участка; спецификация такого штрипса берётся из SKU.
             if src is None:
-                src_spec = _pool_unit_spec(u, pool["skus"])
+                src_spec = pool_unit_spec(u, pool["skus"])
             else:
                 if src.id == l.id:
                     continue
@@ -1100,14 +858,14 @@ def _task_out(db: Session, task: ProductionTask, pool_cache: dict | None = None)
     line_ids = [l.id for l in task.lines]
     from app.services.defect_replacements import replacement_credits
 
-    report_aggregates = _line_report_aggregates(db, line_ids)
+    report_aggregates = line_report_totals(db, line_ids)
     for line_id, by_source in replacement_credits(db, set(line_ids)).items():
         good, defect = report_aggregates.get(line_id, (0.0, 0.0))
         report_aggregates[line_id] = (good + sum(by_source.values()), defect)
     assignment_aggregates = _line_assignment_aggregates(db, line_ids)
     assignment_ids = [a.id for l in task.lines for a in l.assignments]
     assignment_report_aggs = _assignment_report_aggregates(db, assignment_ids)
-    issued_length_by_line = _issued_length_by_task_line(db, line_ids)
+    issued_length_by_line = issued_film_length_by_line(db, line_ids)
     issued_units_by_line = _line_issued_units_map(db, line_ids)
     # Корзинный учёт (09.12.2026): на участках из BASKET_AREAS «выдано» и
     # «ещё выдать» считаются корзинами (участок + плёнка + ширина).
@@ -1119,7 +877,7 @@ def _task_out(db: Session, task: ProductionTask, pool_cache: dict | None = None)
     )
     if basket_lines is not None:
         group_shortfall_by_line = {line_id: values[1] for line_id, values in basket_lines.items()}
-    deficit_aggregates = _line_deficit_aggregates(db, line_ids)
+    deficit_aggregates = line_film_deficit_pieces(db, line_ids)
     # Пул штрипсов на участке (погонаж/фабрика)
     area_stock_cache_key = ("area_stock", task.area)
     if pool_cache is not None and area_stock_cache_key in pool_cache:
@@ -1134,7 +892,7 @@ def _task_out(db: Session, task: ProductionTask, pool_cache: dict | None = None)
             )
             .all()
         )
-        remaining_by_unit = _preload_issued_unit_remaining(db, area_units)
+        remaining_by_unit = cached_film_remaining_by_unit(db, area_units)
         area_stock_map: dict[tuple, tuple[float, int]] = {}
         for u in area_units:
             rem = remaining_by_unit[u.id]
@@ -1146,11 +904,10 @@ def _task_out(db: Session, task: ProductionTask, pool_cache: dict | None = None)
         if pool_cache is not None:
             pool_cache[area_stock_cache_key] = area_stock_map
 
-    from app.services.width_analogs import equivalent_widths
 
     line_outs = []
     for l in task.lines:
-        sw = _line_effective_strip_width(l)
+        sw = effective_strip_width(l)
         st_m = 0.0
         st_cnt = 0
         if l.material_id and l.color_id:
@@ -1200,7 +957,7 @@ def _task_out(db: Session, task: ProductionTask, pool_cache: dict | None = None)
         # Раздел про сводку по заданию (штрипсы + % брака) — та же сумма
         # по строкам, что planned_length_m/issued_length_m выше, только
         # по факту произведённых/бракованных штук (per-line уже считает
-        # produced_good_pieces/defect_pieces через _line_report_aggregates).
+        # produced_good_pieces/defect_pieces через line_report_totals).
         produced_good_pieces=round(sum(l.produced_good_pieces for l in line_outs), 2),
         defect_pieces=round(sum(l.defect_pieces for l in line_outs), 2),
         lam_area=getattr(task, "lam_area", None),
@@ -1388,13 +1145,13 @@ def list_production_tasks(
     _keep_task_refs(db, tasks)
     all_line_ids = [line.id for line in all_lines]
     all_assignment_ids = [assignment.id for line in all_lines for assignment in line.assignments]
-    _line_report_aggregates(db, all_line_ids)
-    _line_deficit_aggregates(db, all_line_ids)
+    line_report_totals(db, all_line_ids)
+    line_film_deficit_pieces(db, all_line_ids)
     _line_assignment_aggregates(db, all_line_ids)
     _assignment_report_aggregates(db, all_assignment_ids)
-    _issued_length_by_task_line(db, all_line_ids)
+    issued_film_length_by_line(db, all_line_ids)
     all_issued_units = _line_issued_units_map(db, all_line_ids)
-    _preload_issued_unit_remaining(
+    cached_film_remaining_by_unit(
         db, [unit for units in all_issued_units.values() for unit in units]
     )
     pool_cache: dict = {}
@@ -1417,8 +1174,8 @@ def get_blanks_demand(
         .all()
     )
     line_ids = [l.id for l in lines]
-    report_aggregates = _line_report_aggregates(db, line_ids)
-    issued_length_by_line = _issued_length_by_task_line(db, line_ids)
+    report_aggregates = line_report_totals(db, line_ids)
+    issued_length_by_line = issued_film_length_by_line(db, line_ids)
 
     demand_lines = []
     for line in lines:
@@ -1788,13 +1545,15 @@ def _build_operation_report(
     payload: ProductionTaskLineReportCreate,
     db: Session,
     user: User,
+    *,
+    film_mode: FilmReportMode = FilmReportMode.TECH_STAGE,
 ) -> list[ProductionTaskLineReport]:
     """Отчёт по строке с операцией техкарты (этап 3 единой модели — задание
     на любой участок): партии детали двигаются по её маршруту так же, как в
     бывших «Заданиях участкам» — первая операция рождает партию, средняя
     переводит дальше по FIFO, брак списывается с партий этой операции. Рулон
     не нужен. Без commit — как и весь _build_task_line_report."""
-    if payload.material_unit_id is not None:
+    if payload.material_unit_id is not None and film_mode is not FilmReportMode.SELECTED_UNIT:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="У строки без плёнки рулон не указывается")
     if payload.defect_pieces > 0 and not payload.defect_reason:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Укажите причину брака")
@@ -1837,22 +1596,40 @@ def _build_operation_report(
             )
         except ValueError as e:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e)) from e
-    report = ProductionTaskLineReport(
-        task_line_id=line.id,
-        assignment_id=payload.assignment_id,
-        good_pieces=payload.good_pieces,
-        defect_pieces=payload.defect_pieces,
-        defect_reason=payload.defect_reason,
-        note=payload.note,
-        reported_by=user.id,
-        counts_toward_line=payload.counts_toward_line,
-        kind=payload.kind,
+    from app.services.film_pool import FilmStripAllocation, consume_film_strips_fifo
+
+    allocations = (
+        consume_film_strips_fifo(
+            db, line=line, area=line.task.area, good_pieces=payload.good_pieces,
+            defect_pieces=payload.defect_pieces, user_id=user.id, film_used_m=payload.film_used_m,
+        )
+        if film_mode is FilmReportMode.FIFO else [
+            FilmStripAllocation(payload.material_unit_id, payload.good_pieces, payload.defect_pieces, 0.0)
+        ]
     )
-    db.add(report)
+    reports = []
+    for allocation in allocations:
+        note = payload.note
+        if allocation.is_deficit:
+            deficit_note = f"Дефицит плёнки: {allocation.meters:.1f} м (нет штрипса на участке)"
+            note = f"{deficit_note}; {note}" if note else deficit_note
+        reports.append(ProductionTaskLineReport(
+            task_line_id=line.id,
+            assignment_id=payload.assignment_id,
+            material_unit_id=allocation.material_unit_id,
+            good_pieces=allocation.good_pieces,
+            defect_pieces=allocation.defect_pieces,
+            defect_reason=payload.defect_reason,
+            note=note,
+            reported_by=user.id,
+            counts_toward_line=payload.counts_toward_line,
+            kind=payload.kind,
+        ))
+    db.add_all(reports)
     db.flush()
-    # последняя операция изделия (упаковка) — на склад готовой продукции (06.10)
-    receive_from_report(db, line=line, stage=stage, report=report, user_id=user.id)
-    return [report]
+    for report in reports:
+        receive_from_report(db, line=line, stage=stage, report=report, user_id=user.id)
+    return reports
 
 
 def _build_task_line_report(
@@ -1887,6 +1664,8 @@ def _build_task_line_report(
 
     area = db.get(Area, line.task.area)
     requires_daily_plan = area is None or area.requires_daily_plan
+    film_policy = line_film_policy(db, line)
+    film_mode = film_report_mode(film_policy, line, payload)
     from app.core.security import get_permission_codes
     is_manager = user.is_superuser or ("production_tasks.manage" in get_permission_codes(user))
     if payload.assignment_id is not None:
@@ -1896,13 +1675,13 @@ def _build_task_line_report(
     elif (
         requires_daily_plan
         and not is_manager
-        and (area is not None and area.requires_roll_on_report)
+        and film_policy["mode"] == FilmReportMode.SELECTED_UNIT.value
         and db.query(PlanSlot.id).filter(PlanSlot.task_line_id == line.id).first() is None
     ):
         # Строка в планировщике уже разложена по дням — план и есть распределение.
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Для этого участка отчёт должен быть привязан к распределению по дням")
-    if line.part_stage_id is not None:
-        if line.task.area == "fabrika" and payload.film_used_m:
+    if film_mode in (FilmReportMode.TECH_STAGE, FilmReportMode.SEPARATE_CUT):
+        if film_mode is FilmReportMode.SEPARATE_CUT and payload.film_used_m:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "По этой операции расход плёнки оформляется раскроем на складе")
         return _build_operation_report(line, payload, db, user)
     if payload.material_unit_id is not None:
@@ -1937,10 +1716,10 @@ def _build_task_line_report(
                     and (sku.material_id, sku.color_id, sku.thickness_id)
                     == (line.material_id, line.color_id, line.thickness_id)
                     and (
-                        cuts_film_on_site(db, task_area)
+                        film_policy["cut_on_site"]
                         or strip_width_fits(
-                            float(unit.width_mm), _line_effective_strip_width(line),
-                            set(equivalent_widths(db, _line_effective_strip_width(line))), _strip_over_mm(db),
+                            float(unit.width_mm), effective_strip_width(line),
+                            set(equivalent_widths(db, effective_strip_width(line))), report_strip_over_mm(db),
                         )
                     )
                 )
@@ -1955,17 +1734,19 @@ def _build_task_line_report(
                     and (src_line.material_id, src_line.color_id, src_line.thickness_id)
                     == (line.material_id, line.color_id, line.thickness_id)
                     and (
-                        cuts_film_on_site(db, src_task.area)
+                        film_policy["cut_on_site"]
                         or strip_width_fits(
-                            float(unit.width_mm), _line_effective_strip_width(line),
-                            set(equivalent_widths(db, _line_effective_strip_width(line))), _strip_over_mm(db),
+                            float(unit.width_mm), effective_strip_width(line),
+                            set(equivalent_widths(db, effective_strip_width(line))), report_strip_over_mm(db),
                         )
                     )
                 )
         if not (status_ok and line_ok):
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=_roll_mismatch_reason(db, unit, line))
-    elif area is not None and area.requires_roll_on_report and line.material_id is not None:
+    elif film_mode is FilmReportMode.SELECTED_UNIT:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Для этого участка отчёт должен быть привязан к рулону")
+    if line.part_stage_id is not None:
+        return _build_operation_report(line, payload, db, user, film_mode=film_mode)
     # Раздел про физический учёт деталей (пилот: окутка царговых) —
     # необязательно (в отличие от рулона выше): не у каждой детали ещё
     # настроены этапы, участок продолжает работать без партии, пока цех не
@@ -2298,12 +2079,7 @@ def _build_task_line_report(
             )
     else:
         # Обычный путь (без п/ф-этапов, либо отчёт без good_pieces вовсе)
-        if (
-            payload.material_unit_id is None
-            and line.material_id is not None
-            and float(line.length_m) > 0
-            and (payload.good_pieces > 0 or payload.defect_pieces > 0)
-        ):
+        if film_mode is FilmReportMode.FIFO:
             from app.services.film_pool import consume_film_strips_fifo
 
             strip_allocs = consume_film_strips_fifo(
@@ -2482,7 +2258,7 @@ def create_task_line_report(
     """Отчёт о факте производства (раздел про брак в производстве) — не
     мутирует ProductionTaskLine.quantity_pieces (неизменная цель),
     накопительный журнал, остаток считается на лету при сборке
-    ProductionTaskOut (см. _line_report_aggregates) — так остаток
+    ProductionTaskOut (см. line_report_totals) — так остаток
     "видит" сумму по нескольким отчётам (например, за разные смены).
     Обычно привязан к конкретной записи распределения (раздел про брак по
     дням) — мастер отчитывается за конкретный день/линию, не за строку

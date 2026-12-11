@@ -89,12 +89,16 @@ def catalog(db: Session, kind: str | None, q: str | None, limit: int = 30) -> li
 
 def area_film_stock(db: Session) -> dict[tuple[str, tuple[int, int, int]], float]:
     """м² плёнки на участках по группе — остаток выданных рулонов/штрипсов."""
-    from app.api.production import _issued_unit_remaining_m
+    from app.services.plan_fact import cached_film_remaining_by_unit
 
     out: dict[tuple[str, tuple[int, int, int]], float] = defaultdict(float)
-    for u in db.query(MaterialUnit).filter(MaterialUnit.status == UnitStatus.VYDAN_UCHASTKU, MaterialUnit.area.isnot(None)):
+    units = db.query(MaterialUnit).filter(
+        MaterialUnit.status == UnitStatus.VYDAN_UCHASTKU, MaterialUnit.area.isnot(None)
+    ).all()
+    remaining = cached_film_remaining_by_unit(db, units)
+    for u in units:
         sku = u.material_sku
-        out[(u.area, (sku.material_id, sku.color_id, sku.thickness_id))] += _issued_unit_remaining_m(db, u) * float(u.width_mm) / 1000
+        out[(u.area, (sku.material_id, sku.color_id, sku.thickness_id))] += remaining[u.id] * float(u.width_mm) / 1000
     return out
 
 

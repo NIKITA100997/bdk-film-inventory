@@ -225,8 +225,8 @@ def production_monitor(include_done: bool = False, db: Session = Depends(get_db)
         o.id: (o.released_at.date() if o.released_at else None)
         for o in db.query(ProductionOrder).filter(ProductionOrder.id.in_({t.production_order_id for _, t in lines if t.production_order_id} or {-1}))
     }
-    from app.api.production import _line_deficit_aggregates
-    deficit_aggregates = _line_deficit_aggregates(db, [ln.id for ln, _ in lines])
+    from app.services.plan_fact import line_film_deficit_pieces
+    deficit_aggregates = line_film_deficit_pieces(db, [ln.id for ln, _ in lines])
 
     from app.services.type_rules import item_chars_cached
 

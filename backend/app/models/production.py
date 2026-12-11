@@ -8,7 +8,7 @@ ProductionTaskLine; распределение по конкретным лин�
 
 from datetime import date, datetime
 
-from sqlalchemy import JSON, Boolean, Date, DateTime, ForeignKey, Integer, Numeric, String, UniqueConstraint
+from sqlalchemy import event, JSON, Boolean, Date, DateTime, ForeignKey, Integer, Numeric, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.sql import func
 
@@ -170,6 +170,7 @@ class ProductionTaskLine(Base):
     # строке без плёнки двигает партии этой детали по её маршруту.
     part_stage_id: Mapped[int | None] = mapped_column(ForeignKey("part_stages.id"), nullable=True)
     # Состав на момент запуска. NULL — строка без зафиксированной техкарты.
+    film_policy_snapshot: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     component_snapshot: Mapped[list[dict] | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     # Строка заказа на производство, из которой родилась строка задания.
     order_line_id: Mapped[int | None] = mapped_column(ForeignKey("production_order_lines.id"), nullable=True, index=True)
@@ -213,6 +214,14 @@ class ProductionTaskLine(Base):
     sources: Mapped[list["ProductionTaskLineSource"]] = relationship(
         back_populates="task_line", cascade="all, delete-orphan"
     )
+
+
+@event.listens_for(ProductionTaskLine, "before_insert")
+def snapshot_task_line_film_policy(_mapper, connection, line: ProductionTaskLine) -> None:
+    if line.film_policy_snapshot is None:
+        from app.services.film_report_policy import load_line_film_policy
+
+        line.film_policy_snapshot = load_line_film_policy(connection, line)
 
 
 class ProductionTaskLineSource(Base):
@@ -298,7 +307,7 @@ class ProductionTaskLineReport(Base):
     # Раздел про окутку в 2 захода — засчитывается ли good_pieces/
     # defect_pieces этого отчёта в остаток СТРОКИ ЗАДАНИЯ участка
     # (produced_good_pieces/remaining_pieces, api/production.py::
-    # _line_report_aggregates). False проставляется только когда
+    # line_report_totals). False проставляется только когда
     # part_unit_id указан, good_pieces > 0 и advance_part_unit довёл
     # партию до ПРОМЕЖУТОЧНОГО этапа (деталь физически ещё не готова) —
     # во всех остальных случаях (нет part_unit_id, брак, либо партия

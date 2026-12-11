@@ -510,7 +510,7 @@ class UnassignedLotOut(BaseModel):
 
 
 def _open_lines_by_part(db: Session, part_ids: set[int]) -> dict[int, list[CreditLineOut]]:
-    from app.api.production import _line_report_aggregates
+    from app.services.plan_fact import line_report_totals
     from app.models.production import ProductionTask, ProductionTaskLine
 
     if not part_ids:
@@ -521,7 +521,7 @@ def _open_lines_by_part(db: Session, part_ids: set[int]) -> dict[int, list[Credi
         .filter(ProductionTask.is_active.is_(True), ProductionTaskLine.part_id.in_(part_ids))
         .all()
     )
-    agg = _line_report_aggregates(db, [ln.id for ln, _ in lines])
+    agg = line_report_totals(db, [ln.id for ln, _ in lines])
     out: dict[int, list[CreditLineOut]] = {}
     for ln, t in lines:
         done = agg.get(ln.id, (0.0, 0.0))[0]
@@ -565,7 +565,7 @@ class CreditIn(BaseModel):
 
 @lots_router.post("/{unit_id}/credit")
 def credit_to_line(unit_id: int, payload: CreditIn, db: Session = Depends(get_db), user: User = Depends(credit_perm)) -> dict:
-    from app.api.production import _line_report_aggregates
+    from app.services.plan_fact import line_report_totals
     from app.models.production import REPORT_CLOSE, ProductionTask, ProductionTaskLine, ProductionTaskLineReport
 
     unit = _get_part_unit(db, unit_id)
@@ -581,7 +581,7 @@ def credit_to_line(unit_id: int, payload: CreditIn, db: Session = Depends(get_db
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "В строке задания другая деталь")
     if payload.quantity_pieces > float(unit.quantity_pieces) + 0.001:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"В партии только {float(unit.quantity_pieces):g} шт")
-    done = _line_report_aggregates(db, [line.id]).get(line.id, (0.0, 0.0))[0]
+    done = line_report_totals(db, [line.id]).get(line.id, (0.0, 0.0))[0]
     left = float(line.quantity_pieces) - done
     if payload.quantity_pieces > left + 0.001:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"По строке осталось сделать {left:g} шт")

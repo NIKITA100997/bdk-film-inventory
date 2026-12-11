@@ -31,6 +31,10 @@ class RouteStep:
     piece_rate: float | str | None = KEEP  # сдельная расценка, ₽/шт; KEEP — как есть
 
 
+    film_report_mode: str | None = KEEP
+    film_stock_source: str | None = KEEP
+
+
 class RouteInUseError(ValueError):
     pass
 
@@ -54,7 +58,7 @@ def apply_route(
     стоит деталь п/ф, вызывайте с деталью: новые этапы получат и деталь, и
     позицию."""
     # Код этапа — String(50), а экран кладёт туда код участка (до 128).
-    steps = [RouteStep(code=s.code[:50], name=s.name[:255], area=s.area, role=s.role, piece_rate=s.piece_rate) for s in steps]
+    steps = [RouteStep(code=s.code[:50], name=s.name[:255], area=s.area, role=s.role, piece_rate=s.piece_rate, film_report_mode=s.film_report_mode, film_stock_source=s.film_stock_source) for s in steps]
     existing = sorted(part.stages, key=lambda s: s.sequence_order)
     pool = list(existing)
     matched: list[PartStage | None] = [None] * len(steps)
@@ -99,7 +103,9 @@ def apply_route(
             role = None if step.role == KEEP else step.role
             rate = None if step.piece_rate == KEEP else step.piece_rate
             part.stages.append(
-                PartStage(sequence_order=i, code=step.code, name=step.name, area=step.area, role=role, piece_rate=rate)
+                PartStage(sequence_order=i, code=step.code, name=step.name, area=step.area, role=role, piece_rate=rate,
+                          film_report_mode=None if step.film_report_mode == KEEP else step.film_report_mode,
+                          film_stock_source=None if step.film_stock_source == KEEP else step.film_stock_source)
             )
             # у позиции без детали item_id ставит сама коллекция Item.stages
         else:
@@ -111,6 +117,10 @@ def apply_route(
                 stage.role = step.role
             if step.piece_rate != KEEP:
                 stage.piece_rate = step.piece_rate
+            if step.film_report_mode != KEEP:
+                stage.film_report_mode = step.film_report_mode
+            if step.film_stock_source != KEEP:
+                stage.film_stock_source = step.film_stock_source
     for j, stage in enumerate(kept_in_use, start=len(steps) + 1):
         stage.sequence_order = j
     db.flush()

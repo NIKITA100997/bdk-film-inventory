@@ -1,12 +1,12 @@
 import { useState } from "react";
 import { Button, Input, InputNumber, Modal, Select, Space, Typography, message } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { listAreas } from "../../../api/areas";
+import { listAreas, FILM_SOURCE_OPTIONS, FILM_STAGE_OPTIONS, type FilmStageMode, type FilmStockSource } from "../../../api/areas";
 import { setItemRoute, type TechCard } from "../../../api/items";
 import { OPERATION_ROLE_HINT, OPERATION_ROLE_OPTIONS, type OperationRole } from "../../../utils/operationRoles";
 import { apiErrorMessage } from "../../../utils/apiError";
 
-type Row = { code: string; name: string; area: string | null; role: OperationRole; piece_rate: number | null };
+type Row = { code: string; name: string; area: string | null; role: OperationRole; piece_rate: number | null; film_report_mode: FilmStageMode | null; film_stock_source: FilmStockSource | null };
 
 /** Маршрут любой позиции (единая модель, пункт 3): операции по порядку —
  * название работы и участок, где её делают. Правка на месте: партии и
@@ -18,7 +18,7 @@ export default function RouteEditorModal({ card, onClose }: { card: TechCard; on
   // code — ключ сопоставления со старыми этапами: у существующих операций
   // сохраняем прежний, у новых — название.
   const [rows, setRows] = useState<Row[]>(
-    card.operations.map((o) => ({ code: o.code ?? o.name, name: o.name, area: o.area, role: o.role ?? null, piece_rate: o.piece_rate ?? null })),
+    card.operations.map((o) => ({ code: o.code ?? o.name, name: o.name, area: o.area, role: o.role ?? null, piece_rate: o.piece_rate ?? null, film_report_mode: o.film_report_mode ?? null, film_stock_source: o.film_stock_source ?? null })),
   );
   const patch = (i: number, p: Partial<Row>) => setRows((rs) => rs.map((r, j) => (j === i ? { ...r, ...p } : r)));
   const move = (i: number, d: number) =>
@@ -34,7 +34,7 @@ export default function RouteEditorModal({ card, onClose }: { card: TechCard; on
     mutationFn: () =>
       setItemRoute(
         card.item_id,
-        rows.map((r) => ({ code: r.code || r.name.trim(), name: r.name.trim(), area: r.area, role: r.role, piece_rate: r.piece_rate })),
+        rows.map((r) => ({ code: r.code || r.name.trim(), name: r.name.trim(), area: r.area, role: r.role, piece_rate: r.piece_rate, film_report_mode: r.film_report_mode, film_stock_source: r.film_stock_source })),
       ),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["techcard", card.item_id] });
@@ -103,6 +103,24 @@ export default function RouteEditorModal({ card, onClose }: { card: TechCard; on
               value={r.piece_rate}
               onChange={(v) => patch(i, { piece_rate: v ?? null })}
             />
+            <Select
+              allowClear
+              aria-label="Списание плёнки"
+              placeholder="Списание по участку"
+              style={{ width: 215 }}
+              value={r.film_report_mode ?? undefined}
+              options={FILM_STAGE_OPTIONS}
+              onChange={(value: FilmStageMode | undefined) => patch(i, { film_report_mode: value ?? null })}
+            />
+            <Select
+              allowClear
+              aria-label="Источники остатка"
+              placeholder="Остаток по участку"
+              style={{ width: 220 }}
+              value={r.film_stock_source ?? undefined}
+              options={FILM_SOURCE_OPTIONS}
+              onChange={(value: FilmStockSource | undefined) => patch(i, { film_stock_source: value ?? null })}
+            />
             <Button size="small" disabled={i === 0} onClick={() => move(i, -1)}>
               ↑
             </Button>
@@ -114,7 +132,7 @@ export default function RouteEditorModal({ card, onClose }: { card: TechCard; on
             </Button>
           </Space>
         ))}
-        <Button block onClick={() => setRows((rs) => [...rs, { code: "", name: "", area: null, role: null, piece_rate: null }])}>
+        <Button block onClick={() => setRows((rs) => [...rs, { code: "", name: "", area: null, role: null, piece_rate: null, film_report_mode: null, film_stock_source: null }])}>
           + операция
         </Button>
       </Space>

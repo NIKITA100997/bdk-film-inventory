@@ -24,7 +24,7 @@ def test_color_note_in_brackets_is_stripped():
 
 
 def test_wider_strip_within_tolerance_fits_report():
-    from app.api.production import strip_width_fits
+    from app.services.width_analogs import strip_width_fits
 
     assert strip_width_fits(140, 135, {135.0}, 10)  # Филадельфия Крем 140 под строку 135
     assert strip_width_fits(145, 135, {135.0}, 10)

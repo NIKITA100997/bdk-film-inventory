@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { InputNumber, Card, Button, Modal, Form, Input, Select, Space, Typography, Checkbox, message } from "antd";
 import { UiBadge } from "../../components/UiBadge";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { listAreas, createArea, updateArea, type Area, type MasterProfile, type GroupByAttribute } from "../../api/areas";
+import { listAreas, createArea, updateArea, FILM_REPORT_OPTIONS, FILM_STAGE_OPTIONS, FILM_SOURCE_OPTIONS, type Area, type MasterProfile, type GroupByAttribute } from "../../api/areas";
 import { listSites, createSite, updateSite, type Site } from "../../api/sites";
 import { listWarehouses } from "../../api/storage";
 import { listItemTypes } from "../../api/itemTypes";
@@ -72,6 +72,9 @@ export default function AreaAdmin() {
     big_batch_area?: string;
     big_batch_min_pieces?: number | null;
     close_without_reports?: boolean;
+    film_report_mode?: Area["film_report_mode"];
+    film_stage_mode?: Area["film_stage_mode"];
+    film_stock_source?: Area["film_stock_source"];
     film_no_return?: boolean;
     film_issue_point?: boolean;
     group_props?: string[];
@@ -163,6 +166,9 @@ export default function AreaAdmin() {
       requires_daily_plan?: boolean;
       requires_roll_on_report?: boolean;
       film_cut_on_site?: boolean;
+      film_report_mode?: Area["film_report_mode"];
+      film_stage_mode?: Area["film_stage_mode"];
+      film_stock_source?: Area["film_stock_source"];
       lead_days?: number;
       capacity_per_shift?: number | null;
       shifts_per_day?: number;
@@ -207,6 +213,9 @@ export default function AreaAdmin() {
         requires_daily_plan: v.requires_daily_plan,
         requires_roll_on_report: v.requires_roll_on_report,
         film_cut_on_site: v.film_cut_on_site,
+        film_report_mode: v.film_report_mode ?? null,
+        film_stage_mode: v.film_stage_mode,
+        film_stock_source: v.film_stock_source,
         master_profile: v.master_profile,
         group_by_attribute: v.group_by_attribute,
         show_dimensions: v.show_dimensions,
@@ -434,6 +443,9 @@ export default function AreaAdmin() {
                         requires_daily_plan: a.requires_daily_plan,
                         requires_roll_on_report: a.requires_roll_on_report,
                         film_cut_on_site: a.film_cut_on_site,
+                        film_report_mode: a.film_report_mode,
+                        film_stage_mode: a.film_stage_mode,
+                        film_stock_source: a.film_stock_source,
                         lead_days: a.lead_days,
                         capacity_per_shift: a.capacity_per_shift,
                         shifts_per_day: a.shifts_per_day,
@@ -610,6 +622,15 @@ export default function AreaAdmin() {
                 </Space>
               ) : null
             }
+          </Form.Item>
+          <Form.Item name="film_report_mode" label="Списание плёнки по обычным строкам" extra="Для новых заданий">
+            <Select allowClear placeholder="По действующей настройке обязательного рулона" options={FILM_REPORT_OPTIONS} />
+          </Form.Item>
+          <Form.Item name="film_stage_mode" label="Списание плёнки по техоперациям">
+            <Select options={FILM_STAGE_OPTIONS} />
+          </Form.Item>
+          <Form.Item name="film_stock_source" label="Источники остатка для FIFO">
+            <Select options={FILM_SOURCE_OPTIONS} />
           </Form.Item>
           <Form.Item name="close_without_reports" valuePropName="checked">
             <Checkbox>По строкам не отчитываются — задание закрывают целиком</Checkbox>

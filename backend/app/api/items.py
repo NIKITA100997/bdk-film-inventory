@@ -1,3 +1,4 @@
+from typing import Literal
 import re
 from collections import defaultdict
 from difflib import SequenceMatcher
@@ -763,7 +764,7 @@ def create_size_parts(payload: SizeCreateIn, db: Session = Depends(get_db), user
         template = db.get(Part, payload.route_part_id)
         if template is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Деталь-образец маршрута не найдена")
-        route = [RouteStep(code=s.code, name=s.name, area=s.area, role=s.role, piece_rate=s.piece_rate) for s in template.stages]
+        route = [RouteStep(code=s.code, name=s.name, area=s.area, role=s.role, piece_rate=s.piece_rate, film_report_mode=s.film_report_mode, film_stock_source=s.film_stock_source) for s in template.stages]
     groups = _unlinked_size_groups(db)
     names = _proposed_names(groups)
     existing = {normalize_name(p.name): p for p in db.query(Part)}
@@ -809,6 +810,8 @@ class TechOperation(BaseModel):
     area_name: str | None
     role: str | None = None
     piece_rate: float | None = None
+    film_report_mode: str | None = None
+    film_stock_source: str | None = None
 
 
 class TechInput(BaseModel):
@@ -934,7 +937,8 @@ def get_techcard(item_id: int, db: Session = Depends(get_db), user=Depends(view_
     )
     operations = [
         TechOperation(id=s.id, sequence_order=s.sequence_order, code=s.code, name=s.name, area=s.area, area_name=area_names.get(s.area), role=s.role,
-            piece_rate=float(s.piece_rate) if s.piece_rate is not None else None)
+            piece_rate=float(s.piece_rate) if s.piece_rate is not None else None,
+            film_report_mode=s.film_report_mode, film_stock_source=s.film_stock_source)
         for s in item.stages
     ]
     stage_names = {s.id: s.name for s in item.stages}
@@ -1094,6 +1098,8 @@ class RouteStepIO(BaseModel):
     area: str | None = None
     role: str | None = "keep"  # вид операции (services/operation_roles); keep — не менять
     piece_rate: float | str | None = "keep"  # сдельная расценка, ₽/шт; keep — не менять
+    film_report_mode: Literal["keep", "tech_stage", "separate_cut", "selected_unit", "fifo"] | None = "keep"
+    film_stock_source: Literal["keep", "area", "area_and_home"] | None = "keep"
 
 
 def _role(role: str | None) -> str | None:
@@ -1138,7 +1144,7 @@ def set_item_route(
         )
     owner = db.query(Part).filter(Part.item_id == item.id).first() or item
     try:
-        apply_route(db, owner, [RouteStep(code=s.code, name=s.name, area=s.area, role=_role(s.role), piece_rate=_rate(s.piece_rate)) for s in payload])
+        apply_route(db, owner, [RouteStep(code=s.code, name=s.name, area=s.area, role=_role(s.role), piece_rate=_rate(s.piece_rate), film_report_mode=s.film_report_mode, film_stock_source=s.film_stock_source) for s in payload])
     except RouteInUseError as e:
         db.rollback()
         raise HTTPException(status.HTTP_409_CONFLICT, str(e)) from e
@@ -1147,7 +1153,8 @@ def set_item_route(
     area_names = {a.code: a.name for a in db.query(Area)}
     return [
         TechOperation(id=s.id, sequence_order=s.sequence_order, code=s.code, name=s.name, area=s.area, area_name=area_names.get(s.area), role=s.role,
-            piece_rate=float(s.piece_rate) if s.piece_rate is not None else None)
+            piece_rate=float(s.piece_rate) if s.piece_rate is not None else None,
+            film_report_mode=s.film_report_mode, film_stock_source=s.film_stock_source)
         for s in item.stages
     ]
 

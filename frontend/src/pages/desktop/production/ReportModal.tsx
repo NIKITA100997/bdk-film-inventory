@@ -52,7 +52,7 @@ export default function ReportModal({
   const hasPartStages = !!area && (partsQuery.data ?? []).some((p) => p.stages.some((s) => s.area === area));
   const areasQuery = useQuery({ queryKey: ["areas"], queryFn: listAreas });
   // Плёнку режут на участке (прессы): мастер вводит и метры (06.10).
-  const filmByMeters = !!area && !!areasQuery.data?.find((a) => a.code === area)?.film_cut_on_site;
+  const filmByMeters = line.film_report_mode !== "separate_cut" && !!area && !!areasQuery.data?.find((a) => a.code === area)?.film_cut_on_site;
   const partUnitsQuery = useQuery({
     queryKey: ["part-units", "area", area],
     queryFn: () => listPartUnits({ area, status_: "Выдан_участку" }),
@@ -325,7 +325,7 @@ export default function ReportModal({
         form={reportForm}
         initialValues={{
           assignment_id: presetAssignmentId ?? null,
-          material_unit_id: line.issued_units.length === 1 ? line.issued_units[0].id : null,
+          material_unit_id: line.film_report_mode !== "separate_cut" && line.film_report_mode !== "tech_stage" && line.issued_units.length === 1 ? line.issued_units[0].id : null,
           good_pieces: 0,
         }}
       >
