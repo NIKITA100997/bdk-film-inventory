@@ -151,6 +151,7 @@ export default function PfDemand() {
   const [horizon, setHorizon] = useState<Horizon>("all");
   const [viewMode, setViewMode] = useState<"parts" | "tasks">("parts");
   const [tileView, setTileView] = useState(false);
+  const [partSort, setPartSort] = useState<"shortage" | "name">("shortage");
   const [qty, setQty] = useState<Record<number, number | null>>({});
   const [dueDate, setDueDate] = useState<Dayjs | null>(null);
   const [lamArea, setLamArea] = useState<Record<number, string>>({});
@@ -237,7 +238,12 @@ export default function PfDemand() {
     [demandQuery.data, showAllCatalog, filterStatus, onlyMine, myParts, user?.area, horizon, pf, pfAttrs, itemGroups],
   );
 
-  const sections = sectionsPf(rows, (r) => r.part_id, pf, pfAttrs, itemGroups);
+  const sections = useMemo(() => {
+    if (partSort === "shortage") return sectionsPf(rows, (r) => r.part_id, pf, pfAttrs, itemGroups);
+    const byName = new Intl.Collator("ru", { numeric: true, sensitivity: "base" });
+    const sortedRows = [...rows].sort((a, b) => byName.compare(a.part_name, b.part_name) || a.part_id - b.part_id);
+    return sectionsPf(sortedRows, (r) => r.part_id, pf, pfAttrs, itemGroups);
+  }, [rows, pf, pfAttrs, itemGroups, partSort]);
 
   const taskStats = useMemo(() => {
     const base = filterPf(
@@ -466,14 +472,25 @@ export default function PfDemand() {
               ]}
             />
             {viewMode === "parts" && (
-              <Segmented<"list" | "tiles">
-                value={tileView ? "tiles" : "list"}
-                onChange={(value) => setTileView(value === "tiles")}
-                options={[
-                  { label: "Список", value: "list" },
-                  { label: "Плитка", value: "tiles" },
-                ]}
-              />
+              <>
+                <Segmented<"list" | "tiles">
+                  value={tileView ? "tiles" : "list"}
+                  onChange={(value) => setTileView(value === "tiles")}
+                  options={[
+                    { label: "Список", value: "list" },
+                    { label: "Плитка", value: "tiles" },
+                  ]}
+                />
+                <Segmented<"shortage" | "name">
+                  aria-label="Сортировка деталей"
+                  value={partSort}
+                  onChange={setPartSort}
+                  options={[
+                    { label: "По дефициту", value: "shortage" },
+                    { label: "По названию", value: "name" },
+                  ]}
+                />
+              </>
             )}
           </Space>
           {viewMode === "tasks" && (
@@ -884,18 +901,29 @@ export default function PfDemand() {
                   <Card
                     key={r.part_id}
                     size="small"
+                    styles={{
+                      title: {
+                        display: "grid", gridTemplateColumns: "auto minmax(0, 1fr)", alignItems: "start",
+                        minWidth: 0, whiteSpace: "normal", overflow: "visible", textOverflow: "clip",
+                      },
+                      extra: { flexShrink: 0, alignSelf: "flex-start" },
+                    }}
                     title={
-                      <Space wrap align="center">
-                        <Typography.Text strong>{r.part_name}</Typography.Text>
-                        {(r.task_demand_pet ?? 0) > 0 && <Tag color="purple">ПЭТ</Tag>}
-                        {r.sites && r.sites.map((st) => (
-                          <Tag key={st} color={st === "Фабрика" ? "volcano" : "blue"}>{st}</Tag>
-                        ))}
-                        {status}
-                        {(r.shortage_pet ?? 0) > 0 && (
-                          <UiBadge color="magenta">Нехватка ПЭТ: {fmt(r.shortage_pet ?? 0)} шт</UiBadge>
-                        )}
-                      </Space>
+                      <div style={{ display: "grid", minWidth: 0, gap: 4 }}>
+                        <span style={{ display: "block", fontWeight: 600, whiteSpace: "normal", overflowWrap: "anywhere" }}>
+                          {r.part_name}
+                        </span>
+                        <Space wrap size={[4, 4]}>
+                          {(r.task_demand_pet ?? 0) > 0 && <Tag color="purple">ПЭТ</Tag>}
+                          {r.sites && r.sites.map((st) => (
+                            <Tag key={st} color={st === "Фабрика" ? "volcano" : "blue"}>{st}</Tag>
+                          ))}
+                          {status}
+                          {(r.shortage_pet ?? 0) > 0 && (
+                            <UiBadge color="magenta">Нехватка ПЭТ: {fmt(r.shortage_pet ?? 0)} шт</UiBadge>
+                          )}
+                        </Space>
+                      </div>
                     }
                     extra={canManage ? (
                       <Checkbox
