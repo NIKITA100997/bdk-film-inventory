@@ -10,6 +10,7 @@
 Обойти запрет может только тот, у кого право units.transfer_override, или
 администратор — с обязательным комментарием; кладовщик — нет."""
 
+from fastapi import HTTPException, status
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -95,3 +96,15 @@ def home_stock_block_reason(db: Session, *, sku_id: int, width_mm: float, to_war
         f"{sku.material.name} {sku.color.name} {float(width_mm):g} мм, там лежит {stock:.1f} м — {sample}. "
         f"Выдайте оттуда; перемещать не нужно."
     )
+
+
+def guard_home_stock(db, *, sku_id: int, width_mm: float, to_warehouse_id, user, override_reason: str | None) -> str | None:
+    """Запрет лишнего перемещения (home_stock_guard). Возвращает текст
+    обхода для журнала, если руководитель обошёл запрет с комментарием."""
+    reason = home_stock_block_reason(db, sku_id=sku_id, width_mm=width_mm, to_warehouse_id=to_warehouse_id)
+    if reason is None:
+        return None
+    if override_reason and override_reason.strip() and can_override_home_stock(user):
+        return f"Перемещено при наличии на складе назначения — {user.full_name}: {override_reason.strip()}"[:255]
+    tail = " Обойти может только сотрудник с правом «Перемещение на площадку, где плёнки уже хватает», с комментарием." if not can_override_home_stock(user) else " Чтобы всё же переместить, укажите причину."
+    raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=reason + tail)

@@ -313,7 +313,7 @@ class TestAggregateBlankDemand:
 class TestAdjustPrimaryFilmForExtraRolls:
     def test_deducts_extra_roll_meters_from_primary_roll(self):
         from unittest.mock import MagicMock
-        from app.api.production import _adjust_primary_film_for_extra_rolls
+        from app.services.production_reports import _adjust_primary_film_for_extra_rolls
         from app.schemas.production import ProductionTaskLineReportCreate
 
         db = MagicMock()

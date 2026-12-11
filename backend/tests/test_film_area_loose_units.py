@@ -208,7 +208,7 @@ def test_loose_unit_is_borrowable_for_line(loose_data):
 @pytest.mark.parametrize("area", [AREA, "okutka_tsargovykh"])
 def test_loose_unit_accepted_in_report(loose_data, area):
     """Отчёт мастера может сослаться на штрипс, выданный без строки."""
-    from app.api.production import _build_task_line_report
+    from app.services.production_reports import build_task_line_report
     from app.schemas.production import ProductionTaskLineReportCreate
 
     d = loose_data
@@ -222,7 +222,7 @@ def test_loose_unit_accepted_in_report(loose_data, area):
         defect_pieces=0.0,
         counts_toward_line=True,
     )
-    reports = _build_task_line_report(d["task"].id, d["line"].id, payload, d["db"], d["user"])
+    reports = build_task_line_report(d["task"].id, d["line"].id, payload, d["db"], d["user"])
     assert reports
     assert reports[0].material_unit_id == strip.id
     assert reports[0].good_pieces == 5.0
@@ -230,7 +230,7 @@ def test_loose_unit_accepted_in_report(loose_data, area):
 
 def test_report_rejects_loose_unit_of_another_area(loose_data):
     """Штрипс без строки с другого участка в отчёт не подходит."""
-    from app.api.production import _build_task_line_report
+    from app.services.production_reports import build_task_line_report
     from app.schemas.production import ProductionTaskLineReportCreate
     from fastapi import HTTPException
 
@@ -246,13 +246,13 @@ def test_report_rejects_loose_unit_of_another_area(loose_data):
         counts_toward_line=True,
     )
     with pytest.raises(HTTPException) as err:
-        _build_task_line_report(d["task"].id, d["line"].id, payload, d["db"], d["user"])
+        build_task_line_report(d["task"].id, d["line"].id, payload, d["db"], d["user"])
     assert err.value.status_code == 422
 
 
 def test_report_rejects_loose_unit_of_another_film(loose_data):
     """Штрипс без строки другой плёнки в отчёт не подходит."""
-    from app.api.production import _build_task_line_report
+    from app.services.production_reports import build_task_line_report
     from app.schemas.production import ProductionTaskLineReportCreate
     from fastapi import HTTPException
     from app.models.dictionaries import Material, MaterialSku
@@ -303,5 +303,5 @@ def test_report_rejects_loose_unit_of_another_film(loose_data):
         counts_toward_line=True,
     )
     with pytest.raises(HTTPException) as err:
-        _build_task_line_report(d["task"].id, d["line"].id, payload, d["db"], d["user"])
+        build_task_line_report(d["task"].id, d["line"].id, payload, d["db"], d["user"])
     assert err.value.status_code == 422

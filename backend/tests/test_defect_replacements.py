@@ -1,7 +1,8 @@
 import pytest
 from fastapi import HTTPException
 
-from app.api.production import _build_task_line_report, _previous_stage_gaps
+from app.services.production_reports import build_task_line_report
+from app.services.production_report_stages import previous_stage_gaps
 from app.schemas.production import ProductionTaskLineReportCreate
 from app.services.production_orders import close_line_done
 from app.db.session import SessionLocal
@@ -70,7 +71,7 @@ def test_replacement_is_linked_and_releases_held_quantity_as_good_parts_are_repo
         with pytest.raises(HTTPException, match="Ожидается замена"):
             check_capacity(db, downstream, 8)
         with pytest.raises(HTTPException, match="Ожидается замена"):
-            _build_task_line_report(
+            build_task_line_report(
                 downstream.task_id, downstream.id,
                 ProductionTaskLineReportCreate(good_pieces=8, defect_pieces=0), db, user,
             )
@@ -94,7 +95,7 @@ def test_replacement_is_linked_and_releases_held_quantity_as_good_parts_are_repo
         db.flush()
         check_capacity(db, downstream, 10)
         assert replacement_credits(db, {defective.id}) == {defective.id: {source.id: 3}}
-        assert defective.id not in {row.id for row, _ in _previous_stage_gaps(db, downstream, 10)}
+        assert defective.id not in {row.id for row, _ in previous_stage_gaps(db, downstream, 10)}
         assert downstream.quantity_pieces == 10
         db.rollback()
 

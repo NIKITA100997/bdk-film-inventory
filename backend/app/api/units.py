@@ -4,81 +4,39 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi import Query as FastAPIQuery
 from pydantic import BaseModel
-from sqlalchemy import and_, false, func, or_
+from sqlalchemy import false, func, or_
 from sqlalchemy.orm import Query, Session, joinedload
 
 from app.api.production import view_tasks
-from app.core.constants import MIN_ROLL_WIDTH_MM, WIDTH_TOLERANCE_MM
+from app.core.constants import MIN_ROLL_WIDTH_MM
 from app.core.security import get_current_user, get_permission_codes, require_permission
 from app.db.session import get_db
 from app.models.areas import Area
 from app.models.abc import CalcSettings, WidthAbcClass, WidthClass
 from app.models.cutting_operations import CuttingOperation
-from app.models.dictionaries import Color, Material, MaterialSku, Thickness
+from app.models.dictionaries import MaterialSku
 from app.models.events import EventType, MaterialEvent
-from app.models.production import ProductionTask, ProductionTaskLine, ProductionTaskLineReport, REPORT_RECON
+from app.models.production import ProductionTaskLine, ProductionTaskLineReport, REPORT_RECON
 from app.models.units import MaterialUnit, UnitStatus
 from app.models.users import User
 from app.models.write_off_reasons import WriteOffReasonEntry
 from app.schemas.deletion_requests import DeleteResultOut
-from app.schemas.units import (
-    BatchCuttingPlanItem,
-    BatchCuttingPlanRequest,
-    BatchCuttingPlanResponse,
-    BatchIssueToAreaRequest,
-    BatchIssueToAreaResult,
-    CutRequest,
-    CuttingOperationOut,
-    CuttingOperationPieceOut,
-    CuttingPlanDonorOut,
-    CuttingPlanOut,
-    CuttingPlanRequest,
-    CuttingPlanStockMatch,
-    CuttingRecipeRequest,
-    CuttingRecipeResponse,
-    CuttingRecipeResultPiece,
-    DonorSuggestion,
-    IssueDirectRequest,
-    IssueRequest,
-    IssueResult,
-    LegacyTaskNoteRequest,
-    LinkTaskLineRequest,
-    MaterialUnitOut,
-    PlaceRequest,
-    ReassignSkuRequest,
-    ReceiptSessionOut,
-    ReceiptUnitOut,
-    ReceiveRequest,
-    ReconciliationRowOut,
-    ReturnPreviewOut,
-    ReturnRequest,
-    UnitAdjustRequest,
-    UnitBulkEditOut,
-    UnitBulkEditRequest,
-    UnitEventOut,
-    WriteOffRequest,
-    RestoreWriteOffRequest,
-)
+from app.schemas.units import BatchCuttingPlanRequest, BatchCuttingPlanResponse, BatchIssueToAreaRequest, BatchIssueToAreaResult, CutRequest, CuttingOperationOut, CuttingOperationPieceOut, CuttingPlanDonorOut, CuttingPlanOut, CuttingPlanRequest, CuttingPlanStockMatch, CuttingRecipeRequest, CuttingRecipeResponse, CuttingRecipeResultPiece, DonorSuggestion, IssueDirectRequest, IssueRequest, IssueResult, LegacyTaskNoteRequest, LinkTaskLineRequest, MaterialUnitOut, PlaceRequest, ReassignSkuRequest, ReceiptSessionOut, ReceiptUnitOut, ReceiveRequest, ReconciliationRowOut, ReturnPreviewOut, ReturnRequest, UnitAdjustRequest, UnitBulkEditOut, UnitBulkEditRequest, UnitEventOut, WriteOffRequest, RestoreWriteOffRequest
 from app.services.cutting_plan import DonorCandidate, build_cutting_plan
 from app.services.cutting_undo import check_undo_eligibility, has_undo_permission, undo_cutting_operation
 from app.services.deletion_requests import request_deletion
 from app.services.dictionaries import find_or_create_sku, find_sku
 from app.services.events import record_event, unit_issued_since
 from app.services.realtime import publish_event
-from app.services.placement import rule_matches, rules_for_location
-from app.services.production import calc_default_strip_width
 from app.services.purchasing import auto_close_on_receipt
 from app.services.units_matching import find_exact_stock_match
 from app.services.width_analogs import equivalent_widths
-from app.services.splitting import (
-    cut_to_length,
-    donor_remainder_write_off_m,
-    split_by_length,
-    split_lengthwise_multi,
-)
-from app.services.warehouse_transfers import add_unit_to_transfer, auto_transfer_if_wrong_warehouse
+from app.services.splitting import cut_to_length
+from app.services.warehouse_transfers import auto_transfer_if_wrong_warehouse
 from app.services.areas import cuts_film_on_site
-from app.services.home_stock_guard import can_override_home_stock, home_stock_block_reason
+from app.services.home_stock_guard import guard_home_stock
+from app.services.unit_stock import get_storable_unit, validate_matches_task_line, validate_zone_rule
+from app.services.warehouse_cutting import run_cutting_recipe, run_length_cut
 from app.services.warehouses import (
     area_home_warehouse_id,
     filter_by_warehouse,
@@ -89,93 +47,6 @@ from app.services.warehouses import (
 )
 
 router = APIRouter(prefix="/units", tags=["units"])
-
-
-def _validate_matches_task_line(
-    db: Session,
-    task_line_id: int,
-    sku: MaterialSku,
-    width_mm: float,
-    *,
-    allow_strip_width_override: bool = False,
-    allow_material_override: bool = False,
-) -> None:
-    """Строгое соответствие плёнки строке задания (раздел про строгую
-    выдачу) — склад не может выдать не ту номенклатуру/ширину, что
-    требует конкретная строка задания, даже если оператор вручную поменял
-    поля после автоподстановки на фронте. И ширина, и материал — пока идёт
-    тестирование размеров и не хватает нужной номенклатуры на складе,
-    разрешаем поправить прямо здесь (allow_strip_width_override/
-    allow_material_override, из override_strip_width/override_material на
-    запросе + права production_tasks.manage у вызывающего) вместо отказа:
-    запоминаем исправление в самой строке задания, чтобы следующая
-    выдача/резка по этой же строке не упёрлась в то же расхождение снова —
-    см. sync_part_to_task_lines для похожего сценария со стороны
-    справочника деталей."""
-    line = db.get(ProductionTaskLine, task_line_id)
-    if line is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Строка задания не найдена")
-    if line.material_id is None:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Строка задания без плёнки — рулон на неё не выдаётся")
-    if (sku.material_id, sku.color_id, sku.thickness_id) != (line.material_id, line.color_id, line.thickness_id):
-        if not allow_material_override:
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Плёнка не соответствует материалу строки задания")
-        line.material_id = sku.material_id
-        line.color_id = sku.color_id
-        line.thickness_id = sku.thickness_id
-    expected_w = (
-        float(line.strip_width_mm)
-        if line.strip_width_mm is not None
-        else calc_default_strip_width(line.part_name, float(line.width_mm))
-    )
-    # Раздел про аналоги ширин при выдаче — ширина из той же вручную
-    # заведённой группы аналогов (290/285/287мм и т.п.) принимается как
-    # соответствие БЕЗ allow_strip_width_override и БЕЗ мутации
-    # line.strip_width_mm: в отличие от настоящего override (админ говорит
-    # "теперь у этой строки другая ширина навсегда"), аналог — разовая
-    # взаимозаменяемая замена, официальная ширина строки не меняется.
-    #
-    # Раздел про допуск по ширине штрипса — тем же способом (без override
-    # и без мутации line.strip_width_mm) принимается любое расхождение в
-    # пределах ±WIDTH_TOLERANCE_MM, не только явно заведённый аналог:
-    # живой случай — привязку задним числом не давало сделать из-за пары
-    # мм расхождения, для которой аналог никто не заводил.
-    task = db.get(ProductionTask, line.task_id)
-    if cuts_film_on_site(db, task.area if task else None):
-        # плёнку режут на участке — выдаётся рулон любой ширины, но не уже детали
-        if width_mm + WIDTH_TOLERANCE_MM < float(line.width_mm or 0):
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=f"Рулон уже детали: деталь {float(line.width_mm):g} мм, рулон {width_mm:g} мм",
-            )
-        return
-    if (
-        abs(width_mm - expected_w) > WIDTH_TOLERANCE_MM
-        and width_mm not in equivalent_widths(db, expected_w)
-    ):
-        if not allow_strip_width_override:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=f"Ширина не соответствует строке задания: нужно {expected_w} мм, запрошено {width_mm} мм",
-            )
-        line.strip_width_mm = width_mm
-
-
-def _validate_zone_rule(db: Session, location_code: str | None, sku: MaterialSku) -> None:
-    """Правило зонирования на конкретном адресе — не только подсказка для
-    автоподбора, но и ограничение при явном вводе адреса руками (раздел
-    про начальные остатки — до этой проверки можно было поставить любую
-    плёнку на полку, закреплённую правилом за другой). Полки без единого
-    правила остаются открытой зоной — ограничение только там, где правило
-    реально задано и ни одно не подходит."""
-    if not location_code:
-        return
-    rules = rules_for_location(db, location_code)
-    if rules and not any(rule_matches(r, sku) for r in rules):
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"Полка {location_code} закреплена правилом зонирования за другой плёнкой",
-        )
 
 
 def _with_sku(query: Query) -> Query:
@@ -202,7 +73,7 @@ def receive(
     sku = find_or_create_sku(
         db, material=payload.material, color=payload.color, thickness=payload.thickness, manufacturer=mfg
     )
-    _validate_zone_rule(db, payload.location_code, sku)
+    validate_zone_rule(db, payload.location_code, sku)
     from app.services.warehouses import default_cell
 
     # ячейку не выбрали — на место по умолчанию склада (19.10), не «без места»
@@ -673,7 +544,7 @@ def write_off_unit(
     действие из карточки единицы для остатка На_хранении, который решили
     не хранить дальше (порча, брак и т.п.). Причина обязательна — данные
     для будущих претензий поставщику (10 раздел обратной связи)."""
-    unit = _get_storable_unit(db, unit_id)
+    unit = get_storable_unit(db, unit_id)
     if unit.status != UnitStatus.NA_KHRANENII:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Списать можно только единицу на хранении")
     _apply_write_off(db, unit, reason_code=payload.reason, note=payload.note, user_id=user.id, occurred_at=payload.occurred_at)
@@ -691,7 +562,7 @@ def restore_write_off_unit(
     """Отмена ошибочного списания (восстановление единицы на хранение).
     Переводит рулон/штрипс обратно в статус На_хранении, восстанавливает фактическую длину,
     при необходимости меняет/задаёт ячейку склада, и фиксирует событие KORREKTIROVKA."""
-    unit = _get_storable_unit(db, unit_id)
+    unit = get_storable_unit(db, unit_id)
     if unit.status != UnitStatus.SPISAN:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -756,16 +627,6 @@ def delete_unit(
     return DeleteResultOut(deleted=True, requested=False)
 
 
-def _get_storable_unit(db: Session, unit_id: int, *, for_update: bool = True) -> MaterialUnit:
-    q = db.query(MaterialUnit).filter(MaterialUnit.id == unit_id)
-    if for_update:
-        q = q.with_for_update()
-    unit = q.first()
-    if unit is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Единица не найдена")
-    return unit
-
-
 @router.patch("/{unit_id}/place", response_model=MaterialUnitOut)
 def place_unit(
     unit_id: int,
@@ -775,10 +636,10 @@ def place_unit(
 ) -> MaterialUnit:
     """Размещение в ячейку (4/5.3 ТЗ) — переводит только что принятую
     единицу в статус "На хранении" с адресом на складе."""
-    unit = _get_storable_unit(db, unit_id)
+    unit = get_storable_unit(db, unit_id)
     if unit.status not in (UnitStatus.PRINYAT, UnitStatus.NA_KHRANENII):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Единицу нельзя разместить в её текущем статусе")
-    _validate_zone_rule(db, payload.location_code, unit.material_sku)
+    validate_zone_rule(db, payload.location_code, unit.material_sku)
     from_cell = unit.location_code
     unit.status = UnitStatus.NA_KHRANENII
     unit.location_code = payload.location_code
@@ -804,7 +665,7 @@ def reassign_unit_sku(
 ) -> MaterialUnit:
     """Исправление ошибки ввода (раздел про карточку материала) — сменить
     номенклатуру уже существующей единицы без создания новой записи."""
-    unit = _get_storable_unit(db, unit_id)
+    unit = get_storable_unit(db, unit_id)
     old = unit.material_sku.display_name if unit.material_sku else ""
     sku = find_or_create_sku(
         db, material=payload.material, color=payload.color, thickness=payload.thickness, manufacturer=payload.manufacturer
@@ -878,7 +739,7 @@ def bulk_edit_units(
     )
     if location is not None:
         for u in units:
-            _validate_zone_rule(db, location, sku or u.material_sku)
+            validate_zone_rule(db, location, sku or u.material_sku)
 
     updated = 0
     for u in units:
@@ -918,17 +779,6 @@ def bulk_edit_units(
     db.commit()
     return UnitBulkEditOut(updated=updated)
 
-
-def _guard_home_stock(db, *, sku_id: int, width_mm: float, to_warehouse_id, user, override_reason: str | None) -> str | None:
-    """Запрет лишнего перемещения (home_stock_guard). Возвращает текст
-    обхода для журнала, если руководитель обошёл запрет с комментарием."""
-    reason = home_stock_block_reason(db, sku_id=sku_id, width_mm=width_mm, to_warehouse_id=to_warehouse_id)
-    if reason is None:
-        return None
-    if override_reason and override_reason.strip() and can_override_home_stock(user):
-        return f"Перемещено при наличии на складе назначения — {user.full_name}: {override_reason.strip()}"[:255]
-    tail = " Обойти может только сотрудник с правом «Перемещение на площадку, где плёнки уже хватает», с комментарием." if not can_override_home_stock(user) else " Чтобы всё же переместить, укажите причину."
-    raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=reason + tail)
 
 def _note_transfer_of(db, unit_id: int, note: str) -> None:
     from app.models.warehouse_transfers import WarehouseTransfer, WarehouseTransferLine
@@ -1007,12 +857,12 @@ def issue_unit_direct(
     """Выдача конкретной единицы напрямую (3 раздел обратной связи) —
     оператор выбирает готовый рулон/штрипс из списка "в наличии" в карточке
     позиции материала, вместо поиска по атрибутам+ширине через /units/issue."""
-    unit = _get_storable_unit(db, unit_id)
+    unit = get_storable_unit(db, unit_id)
     if unit.status != UnitStatus.NA_KHRANENII:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Выдать можно только единицу на хранении")
     if payload.production_task_line_id is not None:
         can_override_task_line_spec = user.is_superuser or "production_tasks.manage" in get_permission_codes(user)
-        _validate_matches_task_line(
+        validate_matches_task_line(
             db,
             payload.production_task_line_id,
             unit.material_sku,
@@ -1031,7 +881,7 @@ def issue_unit_direct(
     home_id = area_home_warehouse_id(db, payload.area)
     override_note = None
     if home_id is not None and unit_warehouse_id is not None and unit_warehouse_id != home_id:
-        override_note = _guard_home_stock(
+        override_note = guard_home_stock(
             db, sku_id=unit.material_sku_id, width_mm=float(unit.width_mm), to_warehouse_id=home_id, user=user,
             override_reason=payload.override_reason,
         )
@@ -1077,7 +927,7 @@ def issue_to_area(
     if sku is None:
         return IssueResult(outcome="not_found")
     if payload.production_task_line_id is not None:
-        _validate_matches_task_line(db, payload.production_task_line_id, sku, payload.width_mm)
+        validate_matches_task_line(db, payload.production_task_line_id, sku, payload.width_mm)
 
     # Раздел про выдачу мимо хаба — площадка с домашним складом (Северный/
     # Фабрика) ищет остаток только на своём складе, иначе очередь находила
@@ -1426,441 +1276,27 @@ def get_batch_cutting_plans(
     return BatchCuttingPlanResponse(plans=plans)
 
 
-def _is_factory_warehouse_cut(db: Session, unit: MaterialUnit) -> bool:
-    if unit.area is not None or not unit.location_code:
-        return False
-    warehouse_id = area_home_warehouse_id(db, "fabrika")
-    return warehouse_id is not None and resolve_warehouse_id(db, unit.location_code) == warehouse_id
-
-
-def _cutting_recipe_required_permissions(payload: CuttingRecipeRequest) -> set[str]:
-    """Права под конкретно запрошенные шаги резки (раздел про единую форму
-    резки) — не Depends(require_permission(...)) с его OR-семантикой
-    (require_permission ниже в core/security.py — "любое из перечисленных"),
-    здесь нужно AND: пользователь должен иметь ВСЕ права под факт
-    запрошенных назначений, не любое одно. Подтверждено разбором реальных
-    ролей в БД — есть роль только с units.cut+units.return, без
-    split/issue, для персонала на площадке."""
-    permission_for_kind = {
-        "discard": "units.cut",
-        "keep": "units.split",
-        "issue": "units.issue",
-        "transfer": "warehouse_transfers.manage",
-    }
-    required: set[str] = set()
-    if payload.length_destination is not None:
-        required.add(permission_for_kind[payload.length_destination.kind])
-    for w in payload.width_cuts:
-        required.add(permission_for_kind[w.destination.kind])
-    return required
-
-
 @router.post("/cutting-recipe", response_model=CuttingRecipeResponse)
 def execute_cutting_recipe(
     payload: CuttingRecipeRequest,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> CuttingRecipeResponse:
-    """Единая резка донора (раздел про объединение резки в одну форму) —
-    заменяет /split, /split-length, /issue-donor-atomic,
-    /cutting-plan/execute одним атомарным запросом: опциональный отрез по
-    длине на всю ширину донора (оставить на складе/выдать участку/списать
-    сразу), затем ноль и более кусков по ширине из остатка (оставить на
-    складе/выдать участку). Автосписание остатка донора тоньше порога
-    полезной ширины в конце — donor_remainder_write_off_m, раньше
-    применявшаяся только в execute_cutting_plan, теперь единственное
-    место резки вообще, что и чинит баг "штрипсы-огрызки не списывались
-    сами" (реальные данные — 30 ручных списаний причиной 'other', ни
-    одного автоматического 'cutting_waste')."""
-    if payload.length_precut_m is None and not payload.width_cuts:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Нужен хотя бы один отрез")
-    if payload.length_precut_m is not None and payload.length_destination is None:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Не указано назначение отреза по длине"
-        )
-    for w in payload.width_cuts:
-        if w.destination.kind == "discard":
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="Кусок по ширине нельзя сразу списать — просто не режьте эту ширину",
-            )
-    if payload.length_destination is not None and payload.length_destination.kind == "issue" and not payload.length_destination.area:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Не указан участок для отреза по длине")
-    for w in payload.width_cuts:
-        if w.destination.kind == "issue" and not w.destination.area:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Не указан участок для одного из кусков")
-    if payload.length_destination is not None and payload.length_destination.kind == "transfer" and not payload.length_destination.to_warehouse_id:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Не указан склад назначения для отреза по длине")
-    for w in payload.width_cuts:
-        if w.destination.kind == "transfer" and not w.destination.to_warehouse_id:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Не указан склад назначения для одного из кусков")
-
-    required = _cutting_recipe_required_permissions(payload)
-    if not user.is_superuser and not required <= get_permission_codes(user):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN, detail="Недостаточно прав для одного из запрошенных действий резки"
-        )
-
-    donor = _get_storable_unit(db, payload.donor_unit_id)
-    if donor.status == UnitStatus.NA_KHRANENII:
-        # резерв плёнки (15.10): чужой резерв на доноре не режем; свой — использован
-        from app.services import film_reserve
-
-        dests = [w.destination for w in payload.width_cuts] + ([payload.length_destination] if payload.length_destination else [])
-        target_lines = {d.production_task_line_id for d in dests if d.production_task_line_id}
-        take = float(donor.length_m) if payload.width_cuts else float(payload.length_precut_m or 0)
-        film_reserve.guard_take(db, donor, take, target_lines or {None}, user, f"Раскрой рулона №{donor.id}")
-        film_reserve.consume_on_cut(db, donor, target_lines, user.id)
-    if payload.width_cuts:
-        if donor.status != UnitStatus.NA_KHRANENII:
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Резать по ширине можно только единицу на хранении")
-    elif donor.status not in (UnitStatus.NA_KHRANENII, UnitStatus.VYDAN_UCHASTKU):
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Раскрой по длине доступен только на складе или у участка, которому единица выдана",
-        )
-
-    # Раздел про отмену резки — заголовок операции создаём здесь, до любых
-    # мутаций донора, чтобы снимок "до" был честным; id нужен уже для
-    # первого record_event ниже, поэтому flush сразу.
-    occurred_at_value = payload.occurred_at or datetime.now(timezone.utc)
-    if payload.line_id is not None:
-        from app.models.production import ProductionLine
-
-        if db.get(ProductionLine, payload.line_id) is None:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Станок не найден")
-    cutting_op = CuttingOperation(
-        donor_unit_id=donor.id,
-        donor_material_sku_id=donor.material_sku_id,
-        donor_width_before_mm=donor.width_mm,
-        donor_length_before_m=donor.length_m,
-        donor_status_before=donor.status.value,
-        donor_location_code_before=donor.location_code,
-        donor_width_after_mm=donor.width_mm,
-        donor_length_after_m=donor.length_m,
-        donor_status_after=donor.status.value,
-        length_precut_m=payload.length_precut_m,
-        required_permissions=",".join(sorted(required)),
-        occurred_at=occurred_at_value,
-        user_id=user.id,
-        line_id=payload.line_id,
-    )
-    db.add(cutting_op)
-    db.flush()
-
-    # Провалидировать все строки заданий заранее, до любых мутаций доноров
-    # (тот же порядок, что уже в execute_cutting_plan/issue_donor_atomic).
-    length_line: ProductionTaskLine | None = None
-    if payload.length_destination is not None and payload.length_destination.production_task_line_id is not None:
-        _validate_matches_task_line(
-            db, payload.length_destination.production_task_line_id, donor.material_sku, float(donor.width_mm)
-        )
-        length_line = db.get(ProductionTaskLine, payload.length_destination.production_task_line_id)
-
-    can_override_task_line_spec = user.is_superuser or "production_tasks.manage" in get_permission_codes(user)
-    width_lines: dict[int, ProductionTaskLine] = {}
-    for w in payload.width_cuts:
-        if w.destination.production_task_line_id is not None:
-            _validate_matches_task_line(
-                db,
-                w.destination.production_task_line_id,
-                donor.material_sku,
-                w.width_mm,
-                allow_strip_width_override=w.override_strip_width and can_override_task_line_spec,
-                allow_material_override=w.override_material and can_override_task_line_spec,
-            )
-            width_lines[w.destination.production_task_line_id] = db.get(
-                ProductionTaskLine, w.destination.production_task_line_id
-            )
-
-    # Раздел про перемещение между складами — склад отправления берём с
-    # донора один раз, до любых мутаций его адреса, если хоть один шаг
-    # уходит "на перемещение" (add_unit_to_transfer сама переведёт
-    # получившийся кусок в В_перемещении).
-    has_transfer_step = (payload.length_destination is not None and payload.length_destination.kind == "transfer") or any(
-        w.destination.kind == "transfer" for w in payload.width_cuts
-    )
-    # место по умолчанию склада донора (19.10) — кускам, что остаются на
-    # складе без выбранной ячейки (раньше вставали «на хранение» без места)
-    from app.services.warehouses import default_cell
-
-    home_cell = default_cell(db, near_cell=donor.location_code, area=donor.area)
-    donor_warehouse_id: int | None = None
-    if has_transfer_step:
-        donor_warehouse_id = resolve_warehouse_id(db, donor.location_code)
-        if donor_warehouse_id is None:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT, detail="Не удалось определить склад отправления для донора"
-            )
-
-    length_result_id: int | None = None
-
-    if payload.length_precut_m is not None:
-        dest = payload.length_destination
-        if dest.kind == "discard":
-            factory_cut = _is_factory_warehouse_cut(db, donor)
-            try:
-                outcome = cut_to_length(donor, payload.length_precut_m, remainder_location=dest.location_code)
-            except ValueError as e:
-                raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e))
-            donor.width_mm = outcome.parent_width_mm
-            donor.length_m = outcome.parent_length_m
-            donor.status = outcome.parent_status
-            # Раздел про рулон/штрипс — донор резался (пусть отрез сразу
-            # списан в производство, cut_to_length) — навсегда штрипс,
-            # независимо от того, каким он был до этого.
-            donor.is_strip = True
-            if outcome.parent_status == UnitStatus.NA_KHRANENII and dest.location_code:
-                _validate_zone_rule(db, dest.location_code, donor.material_sku)
-                donor.location_code = dest.location_code
-            movement = record_event(
-                db,
-                unit=donor,
-                event_type=outcome.parent_event.event_type,
-                user_id=user.id,
-                quantity_delta_m=outcome.parent_event.quantity_delta_m,
-                from_length=outcome.parent_event.from_length,
-                to_length=outcome.parent_event.to_length,
-                from_cell=cutting_op.donor_location_code_before,
-                to_cell=dest.location_code if outcome.parent_status == UnitStatus.NA_KHRANENII else None,
-                occurred_at=payload.occurred_at,
-                cutting_operation_id=cutting_op.id,
-            )
-            if factory_cut:
-                movement.area = "fabrika"
-        else:
-            try:
-                outcome = split_by_length(
-                    donor, payload.length_precut_m,
-                    new_unit_location=dest.location_code or (home_cell if dest.kind == "keep" else None),
-                )
-            except ValueError as e:
-                raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e))
-            donor.length_m = outcome.parent_length_m
-            # Раздел про рулон/штрипс — см. комментарий в ветке discard выше.
-            donor.is_strip = True
-            record_event(
-                db,
-                unit=donor,
-                event_type=outcome.parent_event.event_type,
-                user_id=user.id,
-                quantity_delta_m=outcome.parent_event.quantity_delta_m,
-                from_length=outcome.parent_event.from_length,
-                to_length=outcome.parent_event.to_length,
-                occurred_at=payload.occurred_at,
-                cutting_operation_id=cutting_op.id,
-            )
-            spec = outcome.new_unit
-            is_issue = dest.kind == "issue"
-            is_transfer = dest.kind == "transfer"
-            issue_area = (length_line.task.area if length_line is not None else dest.area) if is_issue else None
-            # Раздел про выдачу мимо хаба — если участок физически на
-            # другом складе, чем донор, выдачу этого куска перенаправляем в
-            # хаб (auto_transfer_if_wrong_warehouse ниже) вместо отказа.
-            redirect_home_id = area_home_warehouse_id(db, issue_area) if is_issue else None
-            donor_wh_for_issue = resolve_warehouse_id(db, donor.location_code) if is_issue else None
-            if redirect_home_id is not None and (donor_wh_for_issue is None or donor_wh_for_issue == redirect_home_id):
-                redirect_home_id = None
-            if redirect_home_id is not None:
-                _guard_home_stock(
-                    db, sku_id=spec.material_sku_id, width_mm=float(spec.width_mm), to_warehouse_id=redirect_home_id,
-                    user=user, override_reason=None,
-                )
-            new_unit = MaterialUnit(
-                parent_id=spec.parent_id,
-                upd_number=spec.upd_number,
-                pallet_number=spec.pallet_number,
-                material_sku_id=spec.material_sku_id,
-                width_mm=spec.width_mm,
-                length_m=spec.length_m,
-                # Раздел про рулон/штрипс — отрезанный кусок ВСЕГДА штрипс
-                # (был рез), не наследует is_strip донора — раньше
-                # унаследованный False у отреза по длине от целого рулона
-                # выглядел как "рулон", хотя он уже отрезан.
-                is_strip=True,
-                status=UnitStatus.VYDAN_UCHASTKU if is_issue else UnitStatus.NA_KHRANENII,
-                area=issue_area,
-                production_task_line_id=dest.production_task_line_id if is_issue else None,
-                location_code=None if (is_issue or is_transfer) else (dest.location_code or home_cell),
-                created_by_cutting_operation_id=cutting_op.id,
-            )
-            db.add(new_unit)
-            db.flush()
-            record_event(
-                db,
-                unit=new_unit,
-                event_type=outcome.new_unit_event.event_type,
-                user_id=user.id,
-                quantity_delta_m=outcome.new_unit_event.quantity_delta_m,
-                to_length=outcome.new_unit_event.to_length,
-                to_cell=None if (is_issue or is_transfer) else outcome.new_unit_event.to_cell,
-                occurred_at=payload.occurred_at,
-                cutting_operation_id=cutting_op.id,
-            )
-            if redirect_home_id is not None:
-                add_unit_to_transfer(
-                    db, new_unit, donor_wh_for_issue, redirect_home_id, user.id, payload.occurred_at,
-                    cutting_operation_id=cutting_op.id,
-                )
-            elif is_issue:
-                record_event(
-                    db,
-                    unit=new_unit,
-                    event_type=EventType.VYDACHA_UCHASTKU,
-                    user_id=user.id,
-                    quantity_delta_m=-float(new_unit.length_m),
-                    occurred_at=payload.occurred_at,
-                    cutting_operation_id=cutting_op.id,
-                )
-            elif is_transfer:
-                add_unit_to_transfer(
-                    db, new_unit, donor_warehouse_id, dest.to_warehouse_id, user.id, payload.occurred_at,
-                    cutting_operation_id=cutting_op.id,
-                )
-            length_result_id = new_unit.id
-
-    width_result_ids: list[tuple[int, bool]] = []
-
-    if payload.width_cuts:
-        if float(donor.length_m) <= 0:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="После отреза по длине у донора не осталось длины для резки по ширине"
-            )
-        try:
-            outcome = split_lengthwise_multi(donor, [w.width_mm for w in payload.width_cuts])
-        except ValueError as e:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e))
-
-        donor.width_mm = outcome.parent_width_mm
-        donor.length_m = outcome.parent_length_m
-        # Раздел про рулон/штрипс — продольная резка (по ширине) тоже рез:
-        # донор навсегда штрипс, даже если оставшаяся ширина всё ещё
-        # ≥ MIN_ROLL_WIDTH_MM.
-        donor.is_strip = True
-        record_event(
-            db,
-            unit=donor,
-            event_type=outcome.parent_event.event_type,
-            user_id=user.id,
-            quantity_delta_m=outcome.parent_event.quantity_delta_m,
-            from_length=outcome.parent_event.from_length,
-            to_length=outcome.parent_event.to_length,
-            occurred_at=payload.occurred_at,
-            cutting_operation_id=cutting_op.id,
-        )
-
-        expected_length_m = float(donor.length_m)
-        tolerance = max(0.1, expected_length_m * 0.05)
-
-        for w, spec, new_unit_event in zip(payload.width_cuts, outcome.new_units, outcome.new_unit_events):
-            dest = w.destination
-            is_issue = dest.kind == "issue"
-            is_transfer = dest.kind == "transfer"
-            line = width_lines.get(dest.production_task_line_id) if dest.production_task_line_id else None
-            actual_length_m = w.actual_length_m if (is_issue and w.actual_length_m is not None) else expected_length_m
-            issue_area = (line.task.area if line is not None else dest.area) if is_issue else None
-            # Раздел про выдачу мимо хаба — см. аналогичный комментарий у
-            # отреза по длине выше.
-            redirect_home_id = area_home_warehouse_id(db, issue_area) if is_issue else None
-            donor_wh_for_issue = resolve_warehouse_id(db, donor.location_code) if is_issue else None
-            if redirect_home_id is not None and (donor_wh_for_issue is None or donor_wh_for_issue == redirect_home_id):
-                redirect_home_id = None
-            if redirect_home_id is not None:
-                _guard_home_stock(
-                    db, sku_id=spec.material_sku_id, width_mm=float(spec.width_mm), to_warehouse_id=redirect_home_id,
-                    user=user, override_reason=None,
-                )
-            new_unit = MaterialUnit(
-                parent_id=spec.parent_id,
-                upd_number=spec.upd_number,
-                pallet_number=spec.pallet_number,
-                material_sku_id=spec.material_sku_id,
-                width_mm=spec.width_mm,
-                length_m=actual_length_m if is_issue else spec.length_m,
-                is_strip=True,
-                status=UnitStatus.VYDAN_UCHASTKU if is_issue else UnitStatus.NA_KHRANENII,
-                area=issue_area,
-                production_task_line_id=dest.production_task_line_id if is_issue else None,
-                location_code=None if (is_issue or is_transfer) else (dest.location_code or home_cell),
-                created_by_cutting_operation_id=cutting_op.id,
-            )
-            db.add(new_unit)
-            db.flush()
-            record_event(
-                db,
-                unit=new_unit,
-                event_type=new_unit_event.event_type,
-                user_id=user.id,
-                quantity_delta_m=new_unit_event.quantity_delta_m,
-                to_length=expected_length_m if is_issue else new_unit_event.to_length,
-                to_cell=None if (is_issue or is_transfer) else new_unit_event.to_cell,
-                occurred_at=payload.occurred_at,
-                cutting_operation_id=cutting_op.id,
-            )
-            discrepancy_flagged = False
-            if redirect_home_id is not None:
-                add_unit_to_transfer(
-                    db, new_unit, donor_wh_for_issue, redirect_home_id, user.id, payload.occurred_at,
-                    cutting_operation_id=cutting_op.id,
-                )
-            elif is_issue:
-                discrepancy_flagged = abs(actual_length_m - expected_length_m) > tolerance
-                record_event(
-                    db,
-                    unit=new_unit,
-                    event_type=EventType.VYDACHA_UCHASTKU,
-                    user_id=user.id,
-                    quantity_delta_m=-actual_length_m,
-                    to_length=actual_length_m,
-                    expected_length_m=expected_length_m,
-                    occurred_at=payload.occurred_at,
-                    cutting_operation_id=cutting_op.id,
-                )
-            elif is_transfer:
-                add_unit_to_transfer(
-                    db, new_unit, donor_warehouse_id, dest.to_warehouse_id, user.id, payload.occurred_at,
-                    cutting_operation_id=cutting_op.id,
-                )
-            width_result_ids.append((new_unit.id, discrepancy_flagged))
-
-    settings = db.get(CalcSettings, 1)
-    min_useful_width = float(settings.min_useful_width_mm) if settings else 30.0
-    write_off_m = donor_remainder_write_off_m(float(donor.width_mm), float(donor.length_m), min_useful_width)
-    if write_off_m is not None:
-        donor.status = UnitStatus.SPISAN
-        donor.location_code = None
-        record_event(
-            db,
-            unit=donor,
-            event_type=EventType.SPISANIE,
-            user_id=user.id,
-            quantity_delta_m=-write_off_m,
-            from_length=float(donor.length_m),
-            to_length=0,
-            write_off_reason="cutting_waste",
-            occurred_at=payload.occurred_at,
-            cutting_operation_id=cutting_op.id,
-        )
-        cutting_op.donor_auto_written_off = True
-
-    cutting_op.donor_width_after_mm = donor.width_mm
-    cutting_op.donor_length_after_m = donor.length_m
-    cutting_op.donor_status_after = donor.status.value
-
+    result = run_cutting_recipe(db, payload, user)
     db.commit()
 
     length_result = None
-    if length_result_id is not None:
+    if result.length_result_id is not None:
         length_result = CuttingRecipeResultPiece(
-            unit=_with_sku(db.query(MaterialUnit)).filter(MaterialUnit.id == length_result_id).first()
+            unit=_with_sku(db.query(MaterialUnit)).filter(MaterialUnit.id == result.length_result_id).first()
         )
     width_results = [
         CuttingRecipeResultPiece(
             unit=_with_sku(db.query(MaterialUnit)).filter(MaterialUnit.id == uid).first(), discrepancy_flagged=flagged
         )
-        for uid, flagged in width_result_ids
+        for uid, flagged in result.width_result_ids
     ]
-    donor_remainder = _with_sku(db.query(MaterialUnit)).filter(MaterialUnit.id == donor.id).first()
+    donor_remainder = _with_sku(db.query(MaterialUnit)).filter(MaterialUnit.id == result.donor_id).first()
 
     return CuttingRecipeResponse(length_result=length_result, width_results=width_results, donor_remainder=donor_remainder)
 
@@ -1872,51 +1308,7 @@ def cut_unit(
     db: Session = Depends(get_db),
     user: User = Depends(require_permission("units.cut")),
 ) -> MaterialUnit:
-    """Раскрой по длине (2.4/6.4 ТЗ) — на складе (единица ещё "На хранении")
-    либо на месте у участка, которому единица уже выдана ("Выдан участку",
-    любой участок — напр. списание фактически израсходованного метража во
-    время смены). Отрезанный кусок точного размера уходит в производство
-    сразу — новая единица не создаётся, только событие в журнале."""
-    unit = _get_storable_unit(db, unit_id)
-    if unit.status not in (UnitStatus.NA_KHRANENII, UnitStatus.VYDAN_UCHASTKU):
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Раскрой по длине доступен только на складе или у участка, которому единица выдана",
-        )
-
-    if unit.status == UnitStatus.NA_KHRANENII:
-        from app.services import film_reserve
-
-        film_reserve.guard_take(db, unit, payload.cut_length_m, {None}, user, f"Раскрой рулона №{unit.id}")
-    # Место определяем до раскроя: остаток можно разместить в другую ячейку.
-    source_cell = unit.location_code if unit.status == UnitStatus.NA_KHRANENII else None
-    factory_cut = _is_factory_warehouse_cut(db, unit)
-    try:
-        outcome = cut_to_length(unit, payload.cut_length_m, remainder_location=payload.remainder_location)
-    except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e))
-
-    unit.length_m = outcome.parent_length_m
-    unit.status = outcome.parent_status
-    # Раздел про рулон/штрипс — раскрой по длине это рез, независимо от
-    # того, где он произошёл (склад или уже у участка).
-    unit.is_strip = True
-    if payload.remainder_location:
-        unit.location_code = payload.remainder_location
-    movement = record_event(
-        db,
-        unit=unit,
-        event_type=outcome.parent_event.event_type,
-        user_id=user.id,
-        quantity_delta_m=outcome.parent_event.quantity_delta_m,
-        from_length=outcome.parent_event.from_length,
-        to_length=outcome.parent_event.to_length,
-        from_cell=source_cell,
-        to_cell=outcome.parent_event.to_cell,
-        occurred_at=payload.occurred_at,
-    )
-    if factory_cut:
-        movement.area = "fabrika"
+    run_length_cut(db, unit_id, payload, user)
     db.commit()
     return _with_sku(db.query(MaterialUnit)).filter(MaterialUnit.id == unit_id).first()
 
@@ -1930,7 +1322,7 @@ def consume_unit(
     """Рулон израсходован участком, остатки с которого на склад не
     возвращаются (06.10: Фабрика, прессы): раскрой до нуля — расход, не
     брак, в «Брак и списания» не попадает."""
-    unit = _get_storable_unit(db, unit_id)
+    unit = get_storable_unit(db, unit_id)
     if unit.status != UnitStatus.VYDAN_UCHASTKU:
         raise HTTPException(status.HTTP_409_CONFLICT, "Отметить израсходованным можно только рулон, выданный участку")
     area = db.get(Area, unit.area) if unit.area else None
@@ -1965,7 +1357,7 @@ def return_preview(
     """Подсказка перед возвратом (раздел про возврат остатка) — сколько
     плёнки должно остаться по расчёту, до того как оператор физически
     обмерит и введёт фактическую длину в /units/{id}/return."""
-    unit = _get_storable_unit(db, unit_id, for_update=False)
+    unit = get_storable_unit(db, unit_id, for_update=False)
     from app.services.plan_fact import film_remaining_by_unit, film_report_rows_since_issue
 
     rows = film_report_rows_since_issue(db, [unit_id])
@@ -2004,7 +1396,7 @@ def return_unit(
     задания", см. Issue.tsx "Без привязки к заданию") отчёт с его
     material_unit_id физически невозможно завести — правило иначе
     навсегда блокировало бы возврат такого рулона."""
-    unit = _get_storable_unit(db, unit_id)
+    unit = get_storable_unit(db, unit_id)
     if unit.status != UnitStatus.VYDAN_UCHASTKU:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Вернуть можно только единицу, выданную участку")
     unit_area = db.get(Area, unit.area) if unit.area else None
@@ -2120,7 +1512,7 @@ def adjust_unit(
     width_mm — раньше это была ЕДИНСТВЕННАЯ величина, которую всё ещё
     правили ручным UPDATE в обход системы (штрипсы №2115/№2324); теперь
     то же поднадзорное действие, что и длина/тип."""
-    unit = _get_storable_unit(db, unit_id)
+    unit = get_storable_unit(db, unit_id)
     old_length = float(unit.length_m)
     unit.length_m = payload.actual_length_m
     note = payload.reason if not payload.note else f"{payload.reason} — {payload.note}"
@@ -2254,7 +1646,7 @@ def link_task_line(
     числом — в отличие от issue_unit_direct статус не трогаем, единица уже
     где-то в процессе (Выдан_участку) или уже вернулась (На_хранении).
     При production_task_line_id = None — отвязываем единицу от задания."""
-    unit = _get_storable_unit(db, unit_id)
+    unit = get_storable_unit(db, unit_id)
     if payload.production_task_line_id is None:
         unit.production_task_line_id = None
         db.commit()
@@ -2262,7 +1654,7 @@ def link_task_line(
         return _with_sku(db.query(MaterialUnit)).filter(MaterialUnit.id == unit_id).first()
 
     can_override = user.is_superuser or "production_tasks.manage" in get_permission_codes(user)
-    _validate_matches_task_line(
+    validate_matches_task_line(
         db,
         payload.production_task_line_id,
         unit.material_sku,
@@ -2286,7 +1678,7 @@ def set_legacy_task_note(
     """Пометить (или снять пометку, если note пусто) единицу как относящуюся
     к старому бумажному заданию, которого нет в системе — альтернатива
     привязке к строке задания там, где строки просто не существует."""
-    unit = _get_storable_unit(db, unit_id)
+    unit = get_storable_unit(db, unit_id)
     unit.legacy_task_note = payload.note or None
     db.commit()
     return _with_sku(db.query(MaterialUnit)).filter(MaterialUnit.id == unit_id).first()

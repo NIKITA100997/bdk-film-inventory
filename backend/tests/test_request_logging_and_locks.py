@@ -3,7 +3,7 @@
 from starlette.testclient import TestClient
 
 from app.api.part_units import _get_part_unit
-from app.api.units import _get_storable_unit
+from app.services.unit_stock import get_storable_unit
 from app.db.session import SessionLocal
 from app.main import app
 from app.models.part_units import PartUnit
@@ -26,9 +26,9 @@ def test_for_update_helpers_load_existing_rows():
     try:
         u = db.query(MaterialUnit).first()
         if u is not None:
-            locked = _get_storable_unit(db, u.id, for_update=True)
+            locked = get_storable_unit(db, u.id, for_update=True)
             assert locked.id == u.id
-            unlocked = _get_storable_unit(db, u.id, for_update=False)
+            unlocked = get_storable_unit(db, u.id, for_update=False)
             assert unlocked.id == u.id
 
         pu = db.query(PartUnit).first()

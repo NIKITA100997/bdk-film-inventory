@@ -23,6 +23,11 @@ from app.models.storage import MacroZoneRule
 from app.models.units import MaterialUnit, UnitStatus
 
 
+def film_label(db: Session, material_id: int | None, color_id: int | None, thickness_id: int | None) -> str:
+    m, c, t = db.get(Material, material_id), db.get(Color, color_id), db.get(Thickness, thickness_id)
+    return " ".join(x for x in (m.name if m else "", c.name if c else "", f"{float(t.value_mm):g} мм" if t else "") if x)
+
+
 def _find_or_create(db: Session, model, **filters):
     obj = db.query(model).filter_by(**filters).first()
     if obj is None:

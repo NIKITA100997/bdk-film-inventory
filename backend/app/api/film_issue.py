@@ -35,6 +35,7 @@ from app.models.storage import Rack
 from app.models.units import MaterialUnit, UnitStatus
 from app.models.users import User
 from app.services.areas import cuts_film_on_site
+from app.services.dictionaries import film_label
 from app.services.production import GroupShortfallLine, compute_remaining_length_m, compute_remaining_pieces, distribute_group_shortfall
 from app.db.read_cache import begin_read_cache
 from app.services.film_pool import area_roll_pool, loose_unit_width_key, pool_unit_spec
@@ -757,7 +758,6 @@ def film_issue_factory_fact(
 ) -> list[FactoryFilmFactOut]:
     from dataclasses import asdict
 
-    from app.api.production import _film_label
     from app.services.factory_film_fact import factory_film_fact
 
     _require_area_access(user, "fabrika")
@@ -767,7 +767,7 @@ def film_issue_factory_fact(
     for row in factory_film_fact(db, day, last_day):
         spec = (row.material_id, row.color_id, row.thickness_id)
         if spec not in labels:
-            labels[spec] = _film_label(db, *spec)
+            labels[spec] = film_label(db, *spec)
         result.append(FactoryFilmFactOut(film=labels[spec], **asdict(row)))
     return result
 
@@ -797,7 +797,6 @@ def film_issue_area_baskets(
     Спрос корзины — план открытых строк, «выдано» — выдачи минус возвраты,
     расход по отчётам спрос не возвращает. Для участков без корзинного учёта
     (enabled=False) отдаётся пустой список — цифры там считаются построчно."""
-    from app.api.production import _film_label
     from app.services.film_baskets import area_baskets, basket_accounting_enabled
 
     _require_area_access(user, area)
@@ -846,7 +845,7 @@ def film_issue_area_baskets(
                 material_id=basket.spec[0],
                 color_id=basket.spec[1],
                 thickness_id=basket.spec[2],
-                film=_film_label(db, basket.spec[0], basket.spec[1], basket.spec[2]),
+                film=film_label(db, basket.spec[0], basket.spec[1], basket.spec[2]),
                 width_key=basket.width_key,
                 need_m=basket.need_m,
                 issued_m=basket.issued_m,

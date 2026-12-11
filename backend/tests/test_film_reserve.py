@@ -37,7 +37,7 @@ def test_wider_strip_within_tolerance_fits_report():
 def test_roll_mismatch_reason_names_both_films():
     from types import SimpleNamespace
 
-    import app.api.production as prod
+    import app.services.production_reports as prod
     from app.models.units import UnitStatus
 
     unit = SimpleNamespace(id=639, status=UnitStatus.VYDAN_UCHASTKU, production_task_line_id=1, width_mm=221,
@@ -50,10 +50,10 @@ def test_roll_mismatch_reason_names_both_films():
         def get(self, model, key):
             return {("ProductionTaskLine", 1): src, ("ProductionTask", 10): task}.get((model.__name__, key))
 
-    orig = prod._film_label
-    prod._film_label = lambda db, m, c, t: {15: "ПВХ Ясень Ривьера Айс", 76: "ПВХ Капучино"}[c]
+    orig = prod.film_label
+    prod.film_label = lambda db, m, c, t: {15: "ПВХ Ясень Ривьера Айс", 76: "ПВХ Капучино"}[c]
     try:
         msg = prod._roll_mismatch_reason(DB(), unit, line)
     finally:
-        prod._film_label = orig
+        prod.film_label = orig
     assert "ПЛ-639" in msg and "Ясень Ривьера Айс" in msg and "Капучино" in msg

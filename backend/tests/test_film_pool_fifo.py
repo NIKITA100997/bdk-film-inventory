@@ -129,7 +129,7 @@ def test_factory_warehouse_fifo_and_operator_cut_are_separate(setup_pogonazh_dat
     from fastapi import HTTPException
 
     from app.api.film_issue import film_issue_factory_fact, film_issue_factory_fact_details
-    from app.api.production import _build_task_line_report
+    from app.services.production_reports import build_task_line_report
     from app.services.plan_fact import line_film_deficit_pieces
     from app.api.units import cut_unit, execute_cutting_recipe, return_preview
     from app.models.areas import Area
@@ -139,7 +139,7 @@ def test_factory_warehouse_fifo_and_operator_cut_are_separate(setup_pogonazh_dat
     from app.models.sites import Site
     from app.models.storage import Rack, RackType, Warehouse
     from app.schemas.production import ProductionTaskLineReportCreate
-    from app.schemas.units import CutRequest, CuttingDestination, CuttingRecipeRequest
+    from app.schemas.units import CutRequest, CuttingDestination, CuttingRecipeRequest, CuttingWidthSpec
     from app.services.production_orders import COMPLETE_NOTE
     from app.services.width_analogs import equivalent_widths
 
@@ -196,11 +196,34 @@ def test_factory_warehouse_fifo_and_operator_cut_are_separate(setup_pogonazh_dat
             (0.0, 0.0, 0.0, 0.0),
         )
 
+    from app.api.production import create_task_line_reports_batch
+    from app.services import production_reports
+
+    valid_report = ProductionTaskLineReportCreate(good_pieces=5, defect_pieces=0)
+    invalid_report = ProductionTaskLineReportCreate(good_pieces=0, defect_pieces=1)
+
+    def observe_batch(task_id, line_id, payload, db, user):
+        if payload is invalid_report:
+            assert float(shelf.length_m) == 40
+            assert db.query(MaterialEvent).filter_by(unit_id=shelf.id, event_type=EventType.RASKROY).count() == 1
+            assert db.query(ProductionTaskLineReport).filter_by(task_line_id=line.id).count() == 1
+        return build_task_line_report(task_id, line_id, payload, db, user)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(production_reports, "build_task_line_report", observe_batch)
+        with pytest.raises(HTTPException) as rejected_batch:
+            create_task_line_reports_batch(line.task_id, line.id, [valid_report, invalid_report], db, user)
+        assert rejected_batch.value.status_code == 422
+
+    assert float(shelf.length_m) == 50
+    assert not db.query(MaterialEvent).filter_by(unit_id=shelf.id, event_type=EventType.RASKROY).count()
+    assert not db.query(ProductionTaskLineReport).filter_by(task_line_id=line.id).count()
+
     before = values()
     yesterday = day - timedelta(days=1)
     before_period = values(yesterday, day)
     payload = ProductionTaskLineReportCreate(good_pieces=5, defect_pieces=0)
-    reports = _build_task_line_report(line.task_id, line.id, payload, db, user)
+    reports = build_task_line_report(line.task_id, line.id, payload, db, user)
     db.flush()
     assert sum(float(report.good_pieces) for report in reports) == 5
     assert float(shelf.length_m) == 40
@@ -220,12 +243,12 @@ def test_factory_warehouse_fifo_and_operator_cut_are_separate(setup_pogonazh_dat
     db.add(operation_line)
     db.flush()
     with pytest.raises(HTTPException) as rejected:
-        _build_task_line_report(
+        build_task_line_report(
             line.task_id, operation_line.id, payload.model_copy(update={"film_used_m": 3}), db, user
         )
     assert rejected.value.status_code == 422
     assert float(shelf.length_m) == 40
-    reports = _build_task_line_report(line.task_id, operation_line.id, payload, db, user)
+    reports = build_task_line_report(line.task_id, operation_line.id, payload, db, user)
     assert operation_line.film_policy_snapshot["mode"] == "separate_cut"
     stage.film_report_mode = "fifo"
     stage.film_stock_source = "area_and_home"
@@ -245,7 +268,41 @@ def test_factory_warehouse_fifo_and_operator_cut_are_separate(setup_pogonazh_dat
     assert reports[0].material_unit_id is None
     assert line_film_deficit_pieces(db, [operation_line.id]).get(operation_line.id, 0) == 0
     assert float(shelf.length_m) == 40
+    from app.models.cutting_operations import CuttingOperation
+    from app.services import warehouse_cutting
+
+    original_split = warehouse_cutting.split_lengthwise_multi
+    headers = db.query(CuttingOperation).filter_by(donor_unit_id=shelf.id)
+    movements = db.query(MaterialEvent).filter_by(unit_id=shelf.id, event_type=EventType.RASKROY)
+    header_count, movement_count = headers.count(), movements.count()
+
+    def inspect_before_rejected_split(donor, widths):
+        db.flush()
+        assert float(donor.length_m) == 33
+        assert donor.location_code == "TEST-FIFO-HOME-02"
+        assert headers.count() == header_count + 1
+        assert movements.count() == movement_count + 1
+        return original_split(donor, widths)
+
     monkeypatch.setattr(db, "commit", db.flush)
+    with monkeypatch.context() as patch:
+        patch.setattr(warehouse_cutting, "split_lengthwise_multi", inspect_before_rejected_split)
+        with pytest.raises(HTTPException) as rejected_cut:
+            execute_cutting_recipe(
+                CuttingRecipeRequest(
+                    donor_unit_id=shelf.id, length_precut_m=7,
+                    length_destination=CuttingDestination(kind="discard", location_code="TEST-FIFO-HOME-02"),
+                    width_cuts=[CuttingWidthSpec(width_mm=500, destination=CuttingDestination(kind="keep"))],
+                ),
+                db,
+                user,
+            )
+        assert rejected_cut.value.status_code == 422
+    assert float(shelf.length_m) == 40
+    assert shelf.location_code == "TEST-FIFO-HOME-01"
+    assert headers.count() == header_count
+    assert movements.count() == movement_count
+
     execute_cutting_recipe(
         CuttingRecipeRequest(
             donor_unit_id=shelf.id, length_precut_m=7,
@@ -323,7 +380,7 @@ def test_factory_warehouse_fifo_and_operator_cut_are_separate(setup_pogonazh_dat
     db.flush()
     assert fact_delta() == (10, 20, 10, 0)
 
-    operation_report = _build_task_line_report(
+    operation_report = build_task_line_report(
         line.task_id, new_operation_line.id, payload.model_copy(update={"good_pieces": 1}), db, user
     )
     assert operation_report[0].material_unit_id == shelf.id
@@ -498,8 +555,8 @@ def test_film_strip_exact_width_matching(setup_pogonazh_data):
 
 
 def test_report_endpoint_fifo_integration(setup_pogonazh_data):
-    """Проверка полного сквозного отчёта через _build_task_line_report."""
-    from app.api.production import _build_task_line_report
+    """Проверка полного сквозного отчёта через build_task_line_report."""
+    from app.services.production_reports import build_task_line_report
     from app.services.plan_fact import line_film_deficit_pieces
     from app.schemas.production import ProductionTaskLineReportCreate
 
@@ -549,7 +606,7 @@ def test_report_endpoint_fifo_integration(setup_pogonazh_data):
         defect_pieces=0.0,
         counts_toward_line=True,
     )
-    reports = _build_task_line_report(task.id, line.id, payload, db, user)
+    reports = build_task_line_report(task.id, line.id, payload, db, user)
 
     # 15 шт (30м) со штрипса + 5 шт (10м) дефицита
     assert len(reports) == 2
