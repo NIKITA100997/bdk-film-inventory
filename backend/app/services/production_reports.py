@@ -540,13 +540,13 @@ def record_task_line_reports(
     reports: list[ProductionTaskLineReport] = []
     with db.begin_nested():
         for payload in payloads:
+            if payload.close_previous_stages and float(payload.good_pieces or 0) > 0:
+                close_previous_stages(db, line_id, float(payload.good_pieces), user)
             built = build_task_line_report(task_id, line_id, payload, db, user)
             _stamp_report_line(db, task_id, payload, built)
             _stamp_report_film(payload, built)
             reports.extend(built)
             db.flush()
-            if payload.close_previous_stages and float(payload.good_pieces or 0) > 0:
-                close_previous_stages(db, line_id, float(payload.good_pieces), user)
             _close_used_up(db, payload, user)
         close_exhausted(db, [report.part_unit_id for report in reports], user.id)
     return reports

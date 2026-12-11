@@ -67,6 +67,47 @@ def close_previous_stages(
                 prev_line.is_closed = True
 
 
+def _shared_part_pool_gaps(db, chains, line, source_ids, requested) -> list[tuple[ProductionTaskLine, float]] | None:
+    """A single routed component feeds its immediate successors before shield assembly."""
+    from app.services.defect_replacements import line_totals, pending_origins_for_line, replacement_credits
+    from app.services.planning import route_predecessors
+
+    if line.part_id is None or chains.task_of[line.id].area == "skleyka_shchitov":
+        return None
+    graphs = [route_predecessors(chains, source_id) for source_id in source_ids]
+    direct = set().union(*(graph.get(line.id, set()) for graph in graphs))
+    if len(direct) != 1:
+        return None
+    previous_id = next(iter(direct))
+    rows = {row.id: row for row in chains.lines}
+    previous = rows[previous_id]
+    if previous.part_id is None:
+        return None
+    if previous_id in pending_origins_for_line(db, line.id):
+        return []  # Replacement holds control availability separately.
+    # Find every sibling using this physical pool, including siblings on other invoices.
+    successors = {
+        candidate for key in {key[0] for key in chains.chains}
+        for candidate, predecessors in route_predecessors(chains, key).items()
+        if previous_id in predecessors
+    }
+    totals = line_totals(db, {previous_id, *successors})
+    produced = totals.get(previous_id, (0, 0))[0]
+    produced += sum(replacement_credits(db, {previous_id}).get(previous_id, {}).values())
+    consumed = sum(sum(totals.get(candidate, (0, 0))) for candidate in successors)
+    missing = _pool_shortfall(requested, produced, consumed)
+    if (previous.is_closed or previous.production_closed) or missing <= 0:
+        return []
+    remaining = max(0.0, float(previous.quantity_pieces) - produced)
+    return [(previous, min(remaining, missing))] if remaining > 0 else []
+
+
+def _pool_shortfall(requested: float, produced: float, consumed: float) -> float:
+    from math import ceil
+
+    return float(max(0, ceil(requested - (produced - consumed) - 1e-9)))
+
+
 def previous_stage_gaps(
     db: Session, line: ProductionTaskLine, good_pieces: float
 ) -> list[tuple[ProductionTaskLine, float]]:
@@ -105,7 +146,12 @@ def previous_stage_gaps(
 
         order = db.get(ProductionOrder, task.production_order_id)
         if order is not None:
-            routed_sources = previous_order_line_sources(order_chains(db, order), line.id, order_line_ids)
+            chains = order_chains(db, order)
+            if line.id in chains.stage_of:
+                pooled = _shared_part_pool_gaps(db, chains, line, order_line_ids, good_pieces)
+                if pooled is not None:
+                    return pooled
+            routed_sources = previous_order_line_sources(chains, line.id, order_line_ids)
             if not routed_sources:
                 return []
 

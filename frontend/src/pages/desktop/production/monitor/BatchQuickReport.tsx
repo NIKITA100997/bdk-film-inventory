@@ -28,32 +28,32 @@ function getParamKey(r: MonitorRow): { title: string; subtitle: string; key: str
   const sizeKey = size || (r.part_id != null ? r.position : "");
   const destination = r.lamination_area_name || "";
   const detail = reportRowDetails(r);
-  // Для фрезеровки программа определяет сторону панели, даже если в строке указан декор.
-  if (/фрезер/i.test(r.operation || "")) {
+  const route = [...new Set((r.route_dependencies ?? []).map((dep) => JSON.stringify([dep.operation, dep.site])))].sort();
+  const scope = [r.site || r.area, destination, route, sizeKey];
+  const part = r.part_id == null ? r.position : r.part_id;
+  const op = r.operation || "";
+  if (/распил/i.test(op)) {
+    return {
+      title: r.position || [r.mat_name, size].filter(Boolean).join(" "),
+      subtitle: detail || r.position,
+      key: JSON.stringify(["cut", part, r.position, ...scope]),
+    };
+  }
+  if (/фрезер/i.test(op)) {
     const prog = r.program || r.series || "Стандартная фрезеровка";
     const side = r.program?.match(/_([12])$/)?.[1];
     return {
       title: side ? `Панель ${side} — программа ${prog}` : `Программа: ${prog}`,
       subtitle: detail || r.position,
-      key: `frz|${prog}|${sizeKey}|${destination}`,
+      key: JSON.stringify(["milling", prog, part, ...scope]),
     };
   }
-  // Ламинация / прессы / окутка — по декору плёнки и размеру.
-  if (r.film || r.color_name || /ламинац|окутк|пресс/i.test(r.operation || "")) {
+  if (r.operation_role === "film" || /ламинац|окутк|пресс/i.test(op)) {
     const decor = r.film || [r.color_name, r.mat_name].filter(Boolean).join(" ") || r.color || "Без плёнки";
     return {
       title: decor,
       subtitle: detail || r.position,
-      key: `lam|${decor}|${sizeKey}|${destination}`,
-    };
-  }
-  // 3. Распил — по материалу, толщине и размеру
-  if (/распил/i.test(r.operation || "")) {
-    const mat = [r.mat_name, r.thickness_mm ? `${r.thickness_mm}мм` : null].filter(Boolean).join(" ") || "МДФ";
-    return {
-      title: `${mat} ${size}`.trim(),
-      subtitle: detail || r.position,
-      key: `cut|${mat}|${sizeKey}|${destination}`,
+      key: JSON.stringify(["film", decor, part, ...scope]),
     };
   }
   // 4. По умолчанию — по серии / размеру / цвету
@@ -61,7 +61,7 @@ function getParamKey(r: MonitorRow): { title: string; subtitle: string; key: str
   return {
     title: desc,
     subtitle: detail,
-    key: `def|${desc}|${destination}`,
+    key: JSON.stringify(["operation", op, part, desc, r.program, ...scope]),
   };
 }
 
