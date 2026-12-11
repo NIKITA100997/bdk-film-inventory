@@ -62,6 +62,59 @@ export interface SiteStock {
   to_transfer_m2: number;
 }
 
+export interface FactoryFilmFact {
+  material_id: number;
+  color_id: number;
+  thickness_id: number | null;
+  film: string;
+  width_mm: number;
+  good_pieces: number;
+  defect_pieces: number;
+  normative_m: number;
+  fifo_m: number;
+  manual_m: number;
+  deficit_m: number;
+}
+
+export const getFactoryFilmFact = async (day: string, dayTo = day): Promise<FactoryFilmFact[]> =>
+  (await apiClient.get<FactoryFilmFact[]>("/film-issue/factory-fact", { params: { day, day_to: dayTo } })).data;
+
+export interface FactoryFilmEntry {
+  kind: "report" | "cut";
+  id: number;
+  at: string;
+  unit_id: number | null;
+  task_id: number | null;
+  report: {
+    good_pieces: number;
+    defect_pieces: number;
+    counts_toward_line: boolean;
+    note: string | null;
+    defect_reason: string | null;
+  } | null;
+
+  part_name: string | null;
+  good_pieces: number;
+  defect_pieces: number;
+  normative_m: number;
+  used_m: number;
+  deficit_m: number;
+}
+
+export const getFactoryFilmDetails = async (
+  day: string, dayTo: string, row: FactoryFilmFact,
+): Promise<FactoryFilmEntry[]> => (await apiClient.get<FactoryFilmEntry[]>("/film-issue/factory-fact/details", {
+  params: {
+    day, day_to: dayTo, material_id: row.material_id, color_id: row.color_id,
+    thickness_id: row.thickness_id, width_mm: row.width_mm,
+  },
+})).data;
+
+export function factoryBatchIssuePath(specKey: string): string {
+  const params = new URLSearchParams({ tab: "issue", area: "fabrika", manual: "1", spec: specKey });
+  return `/film-operations?${params}`;
+}
+
 export interface FilmIssueBoard {
   areas: FilmIssueArea[];
   rolls_on_areas: AreaRoll[];
@@ -84,6 +137,7 @@ export interface FilmBasketLine {
   need_m: number;
   issued_m: number;
   to_issue_m: number;
+  deficit_m?: number;
 }
 
 export interface FilmBasketUnit {
@@ -110,6 +164,7 @@ export interface FilmBasket {
   consumed_m: number;
   on_area_m: number;
   to_issue_m: number;
+  deficit_m?: number;
   lines: FilmBasketLine[];
   units: FilmBasketUnit[];
 }

@@ -177,7 +177,8 @@ export default function UnitCard() {
   // раньше сюда не передавался): один общий пикер для форм place/return,
   // т.к. активно только одно действие за раз (CuttingForm подбирает адрес
   // сама, без этого общего пикера).
-  const { warehouseId: locationWarehouseId, picker: warehousePicker } = useWarehouseFilter();
+  const { warehouseId: locationWarehouseId, setWarehouseId: setLocationWarehouseId, picker: warehousePicker } =
+    useWarehouseFilter(() => placeForm.setFieldValue("location_code", undefined));
   const eventsQuery = useQuery({
     queryKey: ["unit-events", unit?.id],
     queryFn: () => getUnitEvents(unit!.id),
@@ -185,14 +186,16 @@ export default function UnitCard() {
   });
 
   const placeSuggestion = useQuery({
-    queryKey: ["suggest-location", "place", unit?.material_sku.id, unit?.is_strip],
-    queryFn: () => suggestLocation({ material_sku_id: unit!.material_sku.id, is_strip: unit!.is_strip }),
+    queryKey: ["suggest-location", "place", unit?.material_sku.id, unit?.is_strip, locationWarehouseId],
+    queryFn: () => suggestLocation({
+      material_sku_id: unit!.material_sku.id, is_strip: unit!.is_strip, warehouse_id: locationWarehouseId,
+    }),
     enabled: !!unit && action === "place",
   });
   const returnPreviewQuery = useQuery({
     queryKey: ["return-preview", unit?.id],
     queryFn: () => getReturnPreview(unit!.id),
-    enabled: !!unit && action === "return" && !!unit.production_task_line_id,
+    enabled: !!unit && action === "return",
   });
 
   // Раздел про сверку рулонов в карточке единицы — задание/строка + итоги
@@ -436,6 +439,8 @@ export default function UnitCard() {
       // (placeSuggestion уже подхватит новую ширину/остаток единицы), а
       // не закрываем карточку: один поток "вернули → куда положить →
       // напечатали бирку" вместо трёх отдельных действий.
+      placeForm.resetFields();
+      setLocationWarehouseId(returnPreviewQuery.data?.home_warehouse_id ?? undefined);
       setAction("place");
       message.success(
         <>
@@ -840,7 +845,7 @@ export default function UnitCard() {
                 </>
               )}
               <OccurredAtField />
-              <Button type="primary" htmlType="submit" block loading={returnMutation.isPending}>
+              <Button type="primary" htmlType="submit" block loading={returnMutation.isPending} disabled={returnPreviewQuery.isLoading}>
                 {returnWriteOff ? "Вернуть и списать" : "Вернуть на склад"}
               </Button>
               <Button block style={{ marginTop: 8 }} onClick={() => setAction(null)}>

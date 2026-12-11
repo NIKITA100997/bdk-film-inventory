@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi import Query as FastAPIQuery
 from pydantic import BaseModel
-from sqlalchemy import and_, false, func, or_, true
+from sqlalchemy import and_, false, func, or_
 from sqlalchemy.orm import Query, Session, joinedload
 
 from app.api.production import view_tasks
@@ -66,7 +66,7 @@ from app.services.dictionaries import find_or_create_sku, find_sku
 from app.services.events import record_event, unit_issued_since
 from app.services.realtime import publish_event
 from app.services.placement import rule_matches, rules_for_location
-from app.services.production import calc_default_strip_width, compute_expected_return_length_m
+from app.services.production import calc_default_strip_width
 from app.services.purchasing import auto_close_on_receipt
 from app.services.units_matching import find_exact_stock_match
 from app.services.width_analogs import equivalent_widths
@@ -82,6 +82,7 @@ from app.services.home_stock_guard import can_override_home_stock, home_stock_bl
 from app.services.warehouses import (
     area_home_warehouse_id,
     filter_by_warehouse,
+    rack_codes_for_warehouse,
     rack_warehouse_names,
     resolve_warehouse_id,
     resolve_warehouse_name,
@@ -948,7 +949,19 @@ def batch_issue_to_area(
     if not payload.unit_ids:
         return BatchIssueToAreaResult(ok=True, issued_count=0, total_meters=0.0, area=payload.area, unit_ids=[])
 
-    units = db.query(MaterialUnit).filter(MaterialUnit.id.in_(payload.unit_ids)).with_for_update().all()
+    units = db.query(MaterialUnit).filter(MaterialUnit.id.in_(payload.unit_ids)).order_by(MaterialUnit.id).with_for_update().all()
+    if payload.source_warehouse_id is not None:
+        source_prefixes = tuple(f"{code}-" for code in rack_codes_for_warehouse(db, payload.source_warehouse_id))
+        if len(units) != len(set(payload.unit_ids)) or any(
+            unit.status != UnitStatus.NA_KHRANENII
+            or not (unit.location_code or "").startswith(source_prefixes)
+            for unit in units
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Состав пачки изменился. Выберите заново единицы на складе отправления.",
+            )
+
     issued: list[MaterialUnit] = []
     total_m = 0.0
 
@@ -1413,6 +1426,13 @@ def get_batch_cutting_plans(
     return BatchCuttingPlanResponse(plans=plans)
 
 
+def _is_factory_warehouse_cut(db: Session, unit: MaterialUnit) -> bool:
+    if unit.area is not None or not unit.location_code:
+        return False
+    warehouse_id = area_home_warehouse_id(db, "fabrika")
+    return warehouse_id is not None and resolve_warehouse_id(db, unit.location_code) == warehouse_id
+
+
 def _cutting_recipe_required_permissions(payload: CuttingRecipeRequest) -> set[str]:
     """Права под конкретно запрошенные шаги резки (раздел про единую форму
     резки) — не Depends(require_permission(...)) с его OR-семантикой
@@ -1578,6 +1598,7 @@ def execute_cutting_recipe(
     if payload.length_precut_m is not None:
         dest = payload.length_destination
         if dest.kind == "discard":
+            factory_cut = _is_factory_warehouse_cut(db, donor)
             try:
                 outcome = cut_to_length(donor, payload.length_precut_m, remainder_location=dest.location_code)
             except ValueError as e:
@@ -1589,7 +1610,10 @@ def execute_cutting_recipe(
             # списан в производство, cut_to_length) — навсегда штрипс,
             # независимо от того, каким он был до этого.
             donor.is_strip = True
-            record_event(
+            if outcome.parent_status == UnitStatus.NA_KHRANENII and dest.location_code:
+                _validate_zone_rule(db, dest.location_code, donor.material_sku)
+                donor.location_code = dest.location_code
+            movement = record_event(
                 db,
                 unit=donor,
                 event_type=outcome.parent_event.event_type,
@@ -1597,10 +1621,13 @@ def execute_cutting_recipe(
                 quantity_delta_m=outcome.parent_event.quantity_delta_m,
                 from_length=outcome.parent_event.from_length,
                 to_length=outcome.parent_event.to_length,
-                to_cell=outcome.parent_event.to_cell,
+                from_cell=cutting_op.donor_location_code_before,
+                to_cell=dest.location_code if outcome.parent_status == UnitStatus.NA_KHRANENII else None,
                 occurred_at=payload.occurred_at,
                 cutting_operation_id=cutting_op.id,
             )
+            if factory_cut:
+                movement.area = "fabrika"
         else:
             try:
                 outcome = split_by_length(
@@ -1861,6 +1888,9 @@ def cut_unit(
         from app.services import film_reserve
 
         film_reserve.guard_take(db, unit, payload.cut_length_m, {None}, user, f"Раскрой рулона №{unit.id}")
+    # Место определяем до раскроя: остаток можно разместить в другую ячейку.
+    source_cell = unit.location_code if unit.status == UnitStatus.NA_KHRANENII else None
+    factory_cut = _is_factory_warehouse_cut(db, unit)
     try:
         outcome = cut_to_length(unit, payload.cut_length_m, remainder_location=payload.remainder_location)
     except ValueError as e:
@@ -1873,7 +1903,7 @@ def cut_unit(
     unit.is_strip = True
     if payload.remainder_location:
         unit.location_code = payload.remainder_location
-    record_event(
+    movement = record_event(
         db,
         unit=unit,
         event_type=outcome.parent_event.event_type,
@@ -1881,9 +1911,12 @@ def cut_unit(
         quantity_delta_m=outcome.parent_event.quantity_delta_m,
         from_length=outcome.parent_event.from_length,
         to_length=outcome.parent_event.to_length,
+        from_cell=source_cell,
         to_cell=outcome.parent_event.to_cell,
         occurred_at=payload.occurred_at,
     )
+    if factory_cut:
+        movement.area = "fabrika"
     db.commit()
     return _with_sku(db.query(MaterialUnit)).filter(MaterialUnit.id == unit_id).first()
 
@@ -1933,47 +1966,15 @@ def return_preview(
     плёнки должно остаться по расчёту, до того как оператор физически
     обмерит и введёт фактическую длину в /units/{id}/return."""
     unit = _get_storable_unit(db, unit_id, for_update=False)
-    if not unit.production_task_line_id:
-        return ReturnPreviewOut(expected_return_length_m=None, good_pieces=0.0, defect_pieces=0.0)
-    line = db.get(ProductionTaskLine, unit.production_task_line_id)
-    since = unit_issued_since(db, unit_id)
-    good, defect = (
-        db.query(
-            func.coalesce(func.sum(ProductionTaskLineReport.good_pieces), 0),
-            func.coalesce(func.sum(ProductionTaskLineReport.defect_pieces), 0),
-        )
-        .filter(
-            ProductionTaskLineReport.task_line_id == unit.production_task_line_id,
-            # Раздел про цифровой аналог "Ежедневки" — на строке может
-            # смениться несколько рулонов (пилот: окутка царговых), у
-            # каждого свои отчёты (material_unit_id). Берём отчёты именно
-            # этого рулона плюс старые без привязки к рулону вообще (там,
-            # где выбор рулона не включён — весь расход всё ещё общий на
-            # строку, как раньше).
-            or_(
-                and_(
-                    ProductionTaskLineReport.material_unit_id == unit_id,
-                    # только отчёты этой выдачи (08.10)
-                    ProductionTaskLineReport.reported_at >= since if since is not None else true(),
-                ),
-                ProductionTaskLineReport.material_unit_id.is_(None),
-            ),
-        )
-        .one()
-    )
-    good, defect = float(good), float(defect)
-    expected = (
-        compute_expected_return_length_m(float(unit.length_m), float(line.length_m), good, defect) if line else None
-    )
-    # Фактический расход (прессы, 06.10) — если хоть в одном отчёте рулона
-    # метры введены, остаток считаем по отчётам рулона, а не по норме.
-    if line and db.query(ProductionTaskLineReport.id).filter(
-        ProductionTaskLineReport.material_unit_id == unit_id, ProductionTaskLineReport.film_used_m.isnot(None)
-    ).first():
-        from app.api.production import _unit_consumed_length_m
+    from app.services.plan_fact import film_remaining_by_unit, film_report_rows_since_issue
 
-        expected = max(0.0, float(unit.length_m) - _unit_consumed_length_m(db, unit_id))
-    return ReturnPreviewOut(expected_return_length_m=expected, good_pieces=good, defect_pieces=defect)
+    rows = film_report_rows_since_issue(db, [unit_id])
+    return ReturnPreviewOut(
+        expected_return_length_m=film_remaining_by_unit(db, [unit], report_rows=rows)[unit_id],
+        home_warehouse_id=area_home_warehouse_id(db, unit.area),
+        good_pieces=sum(float(good or 0) for _, good, _, _, _ in rows),
+        defect_pieces=sum(float(defect or 0) for _, _, defect, _, _ in rows),
+    )
 
 
 @router.post("/{unit_id}/return", response_model=MaterialUnitOut)
@@ -2062,13 +2063,9 @@ def return_unit(
     if unit.production_task_line_id is not None:
         recon_line = db.get(ProductionTaskLine, unit.production_task_line_id)
         if recon_line is not None and float(recon_line.length_m) > 0:
-            g, d = this_issue(
-                db.query(
-                    func.coalesce(func.sum(ProductionTaskLineReport.good_pieces), 0),
-                    func.coalesce(func.sum(ProductionTaskLineReport.defect_pieces), 0),
-                ).filter(ProductionTaskLineReport.material_unit_id == unit_id)
-            ).one()
-            current_consumed = (float(g) + float(d)) * float(recon_line.length_m)
+            from app.services.plan_fact import fetch_consumed_length_by_unit_since_issue
+
+            current_consumed = fetch_consumed_length_by_unit_since_issue(db, [unit_id]).get(unit_id, 0.0)
             gap_m = round((old_length - float(payload.actual_length_m)) - current_consumed, 2)
             if gap_m > 0.01:
                 db.add(
@@ -2076,7 +2073,8 @@ def return_unit(
                         task_line_id=unit.production_task_line_id,
                         assignment_id=None,
                         material_unit_id=unit_id,
-                        good_pieces=gap_m / float(recon_line.length_m),
+                        good_pieces=0,
+                        film_used_m=gap_m,
                         defect_pieces=0,
                         reported_by=user.id,
                         counts_toward_line=False,

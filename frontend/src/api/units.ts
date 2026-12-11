@@ -502,6 +502,7 @@ export async function adjustUnit(unitId: number, payload: UnitAdjustRequest): Pr
 
 export interface ReturnPreview {
   expected_return_length_m: number | null;
+  home_warehouse_id?: number | null;
   good_pieces: number;
   defect_pieces: number;
 }
@@ -733,6 +734,7 @@ export function printLabelsBatch(unitIds: number[], options?: PrintLabelOptions)
 export interface BatchIssueToAreaRequest {
   unit_ids: number[];
   area: string;
+  source_warehouse_id?: number;
   occurred_at?: string | null;
   note?: string | null;
 }

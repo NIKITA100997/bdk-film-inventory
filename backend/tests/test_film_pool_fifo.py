@@ -16,7 +16,9 @@ from app.services.film_pool import adjust_strip_pool_stock, consume_film_strips_
 
 @pytest.fixture
 def setup_pogonazh_data():
-    db = SessionLocal()
+    connection = SessionLocal.kw['bind'].connect()
+    transaction = connection.begin()
+    db = SessionLocal(bind=connection, join_transaction_mode="create_savepoint")
     try:
         mat = db.query(Material).filter(Material.name == "ПВХ Погонаж Тест").first()
         if not mat:
@@ -115,8 +117,169 @@ def setup_pogonazh_data():
             "line": line,
         }
     finally:
-        db.rollback()
         db.close()
+        transaction.rollback()
+        connection.close()
+
+
+def test_factory_warehouse_fifo_and_operator_cut_are_separate(setup_pogonazh_data, monkeypatch):
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    from app.api.film_issue import film_issue_factory_fact, film_issue_factory_fact_details
+    from app.api.production import _build_task_line_report, _line_deficit_aggregates
+    from app.api.units import cut_unit, execute_cutting_recipe, return_preview
+    from app.models.areas import Area
+    from app.models.dictionaries import PartStage
+    from app.models.events import EventType, MaterialEvent
+    from app.models.production import AUTO_CLOSE_PREVIOUS_NOTE, REPORT_CLOSE
+    from app.models.sites import Site
+    from app.models.storage import Rack, RackType, Warehouse
+    from app.schemas.production import ProductionTaskLineReportCreate
+    from app.schemas.units import CutRequest, CuttingDestination, CuttingRecipeRequest
+    from app.services.production_orders import COMPLETE_NOTE
+    from app.services.width_analogs import equivalent_widths
+
+    d = setup_pogonazh_data
+    db, line, sku = (d[key] for key in ("db", "line", "sku"))
+    user = db.query(User).filter(User.is_superuser.is_(True)).first()
+    if user is None:
+        user = d["user"]
+        user.is_superuser = True
+    warehouse = Warehouse(name="Проверка домашнего склада FIFO")
+    db.add(warehouse)
+    db.flush()
+    site = Site(name="Проверка площадки FIFO", warehouse_id=warehouse.id)
+    db.add(site)
+    db.flush()
+    db.get(Area, "fabrika").site_id = site.id
+    db.add(Rack(code="TEST-FIFO-HOME", warehouse_id=warehouse.id, type=RackType.STRIP, shelf_count=5))
+    shelf = MaterialUnit(
+        upd_number="FIFO-ADDR", pallet_number="FIFO", material_sku_id=sku.id, width_mm=221,
+        length_m=50, location_code="TEST-FIFO-HOME-01", status=UnitStatus.NA_KHRANENII, is_strip=True,
+    )
+    unplaced = MaterialUnit(
+        upd_number="FIFO-NO-ADDR", pallet_number="FIFO", material_sku_id=sku.id, width_mm=221,
+        length_m=50, status=UnitStatus.NA_KHRANENII, is_strip=True,
+    )
+    db.add_all([shelf, unplaced])
+    db.flush()
+    day = datetime.now(ZoneInfo("Europe/Moscow")).date()
+    width = min(equivalent_widths(db, 221))
+
+    def values(start=day, stop=None):
+        rows = film_issue_factory_fact(start, db, user, day_to=stop)
+        return next(
+            ((r.good_pieces, r.normative_m, r.fifo_m, r.manual_m) for r in rows
+             if (r.material_id, r.color_id, r.thickness_id, r.width_mm)
+             == (sku.material_id, sku.color_id, sku.thickness_id, width)),
+            (0.0, 0.0, 0.0, 0.0),
+        )
+
+    before = values()
+    yesterday = day - timedelta(days=1)
+    before_period = values(yesterday, day)
+    payload = ProductionTaskLineReportCreate(good_pieces=5, defect_pieces=0)
+    reports = _build_task_line_report(line.task_id, line.id, payload, db, user)
+    db.flush()
+    assert sum(float(report.good_pieces) for report in reports) == 5
+    assert float(shelf.length_m) == 40
+    assert return_preview(shelf.id, db, user).expected_return_length_m == 40
+    assert float(unplaced.length_m) == 50
+
+    existing_stages = db.query(PartStage).filter_by(item_id=sku.item_id).all()
+    next_order = max((stage.sequence_order for stage in existing_stages), default=0) + 1
+    stage = PartStage(item_id=sku.item_id, sequence_order=next_order, code="test-factory", name="Тест Фабрика", area="fabrika")
+    db.add(stage)
+    db.flush()
+    operation_line = ProductionTaskLine(
+        task_id=line.task_id, material_id=line.material_id, color_id=line.color_id, thickness_id=line.thickness_id,
+        quantity_pieces=line.quantity_pieces, width_mm=line.width_mm, length_m=line.length_m,
+        strip_width_mm=line.strip_width_mm, part_stage_id=stage.id,
+    )
+    db.add(operation_line)
+    db.flush()
+    reports = _build_task_line_report(line.task_id, operation_line.id, payload, db, user)
+    assert reports[0].material_unit_id is None
+    assert _line_deficit_aggregates(db, [operation_line.id]).get(operation_line.id, 0) == 0
+    assert float(shelf.length_m) == 40
+    monkeypatch.setattr(db, "commit", db.flush)
+    execute_cutting_recipe(
+        CuttingRecipeRequest(
+            donor_unit_id=shelf.id, length_precut_m=7,
+            length_destination=CuttingDestination(kind="discard", location_code="TEST-FIFO-HOME-02"),
+        ),
+        db,
+        user,
+    )
+    events = db.query(MaterialEvent).filter_by(unit_id=shelf.id, event_type=EventType.RASKROY).order_by(MaterialEvent.event_id).all()
+    assert [(float(e.quantity_delta_m), e.area, e.production_task_line_id) for e in events] == [
+        (-10, "fabrika", line.id), (-7, "fabrika", None),
+    ]
+    assert float(shelf.length_m) == 33
+    assert shelf.location_code == "TEST-FIFO-HOME-02"
+    assert (events[-1].from_cell, events[-1].to_cell) == ("TEST-FIFO-HOME-01", "TEST-FIFO-HOME-02")
+    def fact_delta():
+        return tuple(round(after - initial, 2) for after, initial in zip(values(), before))
+
+    administrative_reports = [
+        ProductionTaskLineReport(
+            task_line_id=operation_line.id, good_pieces=100, defect_pieces=0,
+            reported_by=user.id, kind=kind, note=note,
+        )
+        for kind, note in ((REPORT_CLOSE, None), (None, COMPLETE_NOTE), (None, AUTO_CLOSE_PREVIOUS_NOTE))
+    ]
+    db.add_all(administrative_reports)
+    db.flush()
+    assert fact_delta() == (10, 20, 10, 7)
+    # Старый раскрой без area восстанавливается по адресу в заголовке операции.
+    events[-1].area = None
+    db.flush()
+    assert fact_delta() == (10, 20, 10, 7)
+
+    events[-1].timestamp -= timedelta(days=1)
+    db.flush()
+    assert fact_delta() == (10, 20, 10, 0)
+    assert tuple(round(after - initial, 2) for after, initial in zip(values(yesterday, day), before_period)) == (
+        10, 20, 10, 7,
+    )
+
+    entries = film_issue_factory_fact_details(
+        yesterday, sku.material_id, sku.color_id, width, db, user,
+        thickness_id=sku.thickness_id, day_to=day,
+    )
+    for_unit = {(entry.kind, entry.id): entry.used_m for entry in entries if entry.unit_id == shelf.id}
+    assert sorted(for_unit.values()) == [7, 10]
+    assert ("cut", events[0].event_id) not in for_unit
+    assert ("cut", events[1].event_id) in for_unit
+    assert {entry.id for entry in entries if entry.kind == "report"}.isdisjoint(
+        report.id for report in administrative_reports
+    )
+    assert any(entry.kind == "report" and entry.id == reports[0].id and entry.used_m == 0 for entry in entries)
+
+    issued = MaterialUnit(
+        upd_number="QA-RETURN-HOME", pallet_number="FIFO", material_sku_id=sku.id, width_mm=221,
+        length_m=20, status=UnitStatus.VYDAN_UCHASTKU, area="fabrika", is_strip=True,
+    )
+    db.add(issued)
+    db.flush()
+    assert return_preview(issued.id, db, user).home_warehouse_id == warehouse.id
+    assert return_preview(shelf.id, db, user).home_warehouse_id is None
+
+    cut_unit(shelf.id, CutRequest(cut_length_m=3, remainder_location="TEST-FIFO-HOME-03"), db, user)
+    direct_cut = db.query(MaterialEvent).filter_by(unit_id=shelf.id, event_type=EventType.RASKROY).order_by(
+        MaterialEvent.event_id.desc()
+    ).first()
+    assert (direct_cut.from_cell, direct_cut.to_cell, direct_cut.area) == (
+        "TEST-FIFO-HOME-02", "TEST-FIFO-HOME-03", "fabrika",
+    )
+    direct_cut.area = None
+    db.flush()
+    assert fact_delta() == (10, 20, 10, 3)
+    # An address for the remainder only cannot identify the originating warehouse.
+    direct_cut.from_cell = None
+    db.flush()
+    assert fact_delta() == (10, 20, 10, 0)
 
 
 def test_film_strip_multi_rollover_fifo(setup_pogonazh_data):
@@ -486,6 +649,51 @@ def test_strip_pool_adjust_surplus_and_shortage(setup_pogonazh_data):
     assert res3["actual_meters"] == 0.0
     assert res3["delta_meters"] == -60.0
     assert res3["active_units_count"] == 0
+
+
+def test_batch_issue_rejects_units_from_another_warehouse(setup_pogonazh_data, monkeypatch):
+    from fastapi import HTTPException
+
+    from app.api.units import batch_issue_to_area
+    from app.models.storage import Rack, RackType, Warehouse
+    from app.schemas.units import BatchIssueToAreaRequest
+
+    d = setup_pogonazh_data
+    db = d["db"]
+    origin = Warehouse(name="QA Северный для пачки")
+    target = Warehouse(name="QA Фабрика для пачки")
+    db.add_all([origin, target])
+    db.flush()
+    db.add_all([
+        Rack(code="QA-BATCH-ORIGIN", warehouse_id=origin.id, type=RackType.STRIP, shelf_count=2),
+        Rack(code="QA-BATCH-TARGET", warehouse_id=target.id, type=RackType.STRIP, shelf_count=2),
+    ])
+    from_origin, from_target = [
+        MaterialUnit(
+            upd_number="QA-BATCH", pallet_number="QA-BATCH", material_sku_id=d["sku"].id,
+            width_mm=221, length_m=20, status=UnitStatus.NA_KHRANENII, is_strip=True,
+            location_code=cell,
+        )
+        for cell in ("QA-BATCH-ORIGIN-01", "QA-BATCH-TARGET-01")
+    ]
+    db.add_all([from_origin, from_target])
+    db.flush()
+    monkeypatch.setattr(db, "commit", db.flush)
+
+    mixed = BatchIssueToAreaRequest(
+        area="fabrika", unit_ids=[from_origin.id, from_target.id], source_warehouse_id=origin.id,
+    )
+    with pytest.raises(HTTPException) as rejected:
+        batch_issue_to_area(mixed, db, d["user"])
+    assert rejected.value.status_code == 409
+    assert from_origin.status == from_target.status == UnitStatus.NA_KHRANENII
+    assert from_origin.location_code == "QA-BATCH-ORIGIN-01"
+
+    valid = mixed.model_copy(update={"unit_ids": [from_origin.id]})
+    result = batch_issue_to_area(valid, db, d["user"])
+    assert result.unit_ids == [from_origin.id]
+    assert from_origin.status == UnitStatus.VYDAN_UCHASTKU
+    assert from_target.status == UnitStatus.NA_KHRANENII
 
 
 def test_batch_issue_to_area(setup_pogonazh_data):

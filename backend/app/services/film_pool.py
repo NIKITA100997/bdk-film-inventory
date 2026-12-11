@@ -15,7 +15,7 @@
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from sqlalchemy import func
+from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 
 from app.models.dictionaries import MaterialSku
@@ -23,6 +23,7 @@ from app.models.events import EventType
 from app.models.production import ProductionTaskLine
 from app.models.units import MaterialUnit, UnitStatus
 from app.services.events import record_event
+from app.services.plan_fact import film_remaining_by_unit
 
 
 @dataclass
@@ -42,6 +43,8 @@ def get_area_matching_strips(
     color_id: int,
     thickness_id: int | None = None,
     target_width_mm: float,
+    home_warehouse: bool = False,
+    lock: bool = False,
 ) -> list[MaterialUnit]:
     """Найти все активные штрипсы на участке, подходящие по плёнке и ширине (FIFO).
     Поддерживает точную ширину и группы эквивалентных ширин (аналогов).
@@ -52,14 +55,29 @@ def get_area_matching_strips(
 
     is_cut_on_site = cuts_film_on_site(db, area) or target_width_mm <= 0
     equiv_widths = set(equivalent_widths(db, target_width_mm)) if not is_cut_on_site else set()
+    issued = and_(MaterialUnit.area == area, MaterialUnit.status == UnitStatus.VYDAN_UCHASTKU)
+    sources = issued
+    if home_warehouse and area == "fabrika":
+        from app.services.warehouses import area_home_warehouse_id, rack_codes_for_warehouse
+
+        warehouse_id = area_home_warehouse_id(db, area)
+        racks = rack_codes_for_warehouse(db, warehouse_id) if warehouse_id is not None else []
+        if racks:
+            sources = or_(issued, and_(
+                MaterialUnit.status == UnitStatus.NA_KHRANENII,
+                MaterialUnit.is_strip.is_(True),
+                MaterialUnit.marked_illiquid.is_(False),
+                MaterialUnit.area.is_(None),
+                MaterialUnit.production_task_line_id.is_(None),
+                or_(*(MaterialUnit.location_code.startswith(f"{code}-", autoescape=True) for code in racks)),
+            ))
 
     def _build_query(filter_thickness: bool):
         q = (
             db.query(MaterialUnit)
             .join(MaterialSku, MaterialUnit.material_sku_id == MaterialSku.id)
             .filter(
-                MaterialUnit.area == area,
-                MaterialUnit.status == UnitStatus.VYDAN_UCHASTKU,
+                sources,
                 MaterialSku.material_id == material_id,
                 MaterialSku.color_id == color_id,
             )
@@ -71,22 +89,45 @@ def get_area_matching_strips(
                 q = q.filter(MaterialUnit.width_mm.in_(equiv_widths))
             else:
                 q = q.filter(func.abs(MaterialUnit.width_mm - target_width_mm) < 0.5)
-        return q.order_by(MaterialUnit.created_at.asc(), MaterialUnit.id.asc()).all()
+        q = q.order_by(MaterialUnit.created_at.asc(), MaterialUnit.id.asc())
+        return (q.with_for_update(of=MaterialUnit) if lock else q).all()
 
     candidates = _build_query(filter_thickness=True)
-    if not candidates and thickness_id is not None:
+    if not candidates and thickness_id is not None and not (home_warehouse and area == "fabrika"):
         candidates = _build_query(filter_thickness=False)
     return candidates
 
 
 def get_strip_remaining_m(db: Session, unit: MaterialUnit) -> float:
     """Фактический остаток метров конкретного штрипса."""
-    if unit.status == UnitStatus.SPISAN:
-        return 0.0
-    from app.api.production import _unit_consumed_length_m
+    return film_remaining_by_unit(db, [unit])[unit.id]
 
-    consumed = _unit_consumed_length_m(db, unit.id)
-    return round(max(0.0, float(unit.length_m) - consumed), 2)
+
+def _available_fifo_length(db: Session, unit: MaterialUnit, remaining: float) -> float:
+    if unit.status != UnitStatus.NA_KHRANENII:
+        return remaining
+    from app.services.film_reserve import reserved_m
+
+    return max(0.0, float(unit.length_m) - reserved_m(db, unit.id))
+
+
+WAREHOUSE_FIFO_NOTE = "Расход плёнки с домашнего склада по отчёту мастера (FIFO)"
+
+
+def _consume_warehouse_length(db: Session, unit: MaterialUnit, meters: float, user_id: int, line: ProductionTaskLine, area: str) -> None:
+    from app.services.splitting import cut_to_length
+
+    moved = cut_to_length(unit, min(float(unit.length_m), meters))
+    unit.length_m = round(moved.parent_length_m, 3)
+    unit.status = moved.parent_status
+    event = moved.parent_event
+    movement = record_event(
+        db, unit=unit, event_type=event.event_type, user_id=user_id,
+        quantity_delta_m=event.quantity_delta_m, from_length=event.from_length, to_length=event.to_length,
+        write_off_note=WAREHOUSE_FIFO_NOTE,
+    )
+    movement.area = area
+    movement.production_task_line_id = line.id
 
 
 def get_area_strip_stock(
@@ -107,11 +148,13 @@ def get_area_strip_stock(
         color_id=line.color_id,
         thickness_id=line.thickness_id,
         target_width_mm=target_width,
+        home_warehouse=line.part_stage_id is None,
     )
     total_m = 0.0
     count = 0
+    remaining = film_remaining_by_unit(db, candidates)
     for u in candidates:
-        rem = get_strip_remaining_m(db, u)
+        rem = _available_fifo_length(db, u, remaining[u.id])
         if rem > 0:
             total_m += rem
             count += 1
@@ -160,19 +203,23 @@ def consume_film_strips_fifo(
         color_id=line.color_id,
         thickness_id=line.thickness_id,
         target_width_mm=target_width,
+        home_warehouse=line.part_stage_id is None,
+        lock=True,
     )
 
     good_left = float(good_pieces)
     defect_left = float(defect_pieces)
     allocations: list[FilmStripAllocation] = []
 
+    remaining = film_remaining_by_unit(db, candidates)
     for u in candidates:
         if good_left <= 0 and defect_left <= 0:
             break
 
-        rem_m = get_strip_remaining_m(db, u)
+        from_warehouse = u.status == UnitStatus.NA_KHRANENII
+        rem_m = _available_fifo_length(db, u, remaining[u.id])
         if rem_m <= 0.001:
-            if u.status != UnitStatus.SPISAN:
+            if not from_warehouse and u.status != UnitStatus.SPISAN:
                 u.status = UnitStatus.SPISAN
             continue
 
@@ -192,7 +239,10 @@ def consume_film_strips_fifo(
                 )
             )
             # Если остаток штрипса меньше 5 см — закрываем его целиком
-            if rem_m - meters <= 0.05:
+            if from_warehouse:
+                if meters > 0:
+                    _consume_warehouse_length(db, u, meters, user_id, line, area)
+            elif rem_m - meters <= 0.05:
                 u.status = UnitStatus.SPISAN
                 record_event(
                     db,
@@ -227,6 +277,10 @@ def consume_film_strips_fifo(
                 )
             )
             # Штрипс израсходован до конца
+            if from_warehouse:
+                if meters > 0:
+                    _consume_warehouse_length(db, u, meters, user_id, line, area)
+                continue
             u.status = UnitStatus.SPISAN
             record_event(
                 db,

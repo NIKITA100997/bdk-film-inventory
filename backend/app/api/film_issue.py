@@ -652,6 +652,7 @@ class FilmBasketLineOut(BaseModel):
     need_m: float
     issued_m: float
     to_issue_m: float
+    deficit_m: float
 
 
 class FilmBasketUnitOut(BaseModel):
@@ -676,6 +677,7 @@ class FilmBasketOut(BaseModel):
     consumed_m: float
     on_area_m: float
     to_issue_m: float
+    deficit_m: float
     lines: list[FilmBasketLineOut]
     units: list[FilmBasketUnitOut]
 
@@ -704,6 +706,93 @@ def _require_area_access(user: User, area: str) -> None:
     """Участок видят все, у кого есть обзор, и начальник своего участка."""
     if not _can_see_all_areas(user) and user.area != area:
         raise HTTPException(status_code=403, detail="Нет доступа к этому участку")
+
+
+class FactoryFilmFactOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    material_id: int
+    color_id: int
+    thickness_id: int | None
+    film: str
+    width_mm: float
+    good_pieces: float
+    defect_pieces: float
+    normative_m: float
+    fifo_m: float
+    manual_m: float
+    deficit_m: float
+
+
+def _factory_fact_last_day(day: date, day_to: date | None) -> date:
+    last_day = day_to or day
+    if last_day < day or last_day == date.max:
+        raise HTTPException(status_code=422, detail="Укажите корректный период выпуска и расхода")
+    return last_day
+
+
+class FactoryProductionReportOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    good_pieces: float
+    defect_pieces: float
+    counts_toward_line: bool
+    note: str | None
+    defect_reason: str | None
+
+
+class FactoryFilmEntryOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    kind: str
+    id: int
+    at: datetime
+    unit_id: int | None
+    task_id: int | None
+    report: FactoryProductionReportOut | None
+    part_name: str | None
+    good_pieces: float
+    defect_pieces: float
+    normative_m: float
+    used_m: float
+    deficit_m: float
+
+
+@router.get("/factory-fact", response_model=list[FactoryFilmFactOut])
+def film_issue_factory_fact(
+    day: date, db: Session = Depends(get_db), user: User = Depends(view), day_to: date | None = None,
+) -> list[FactoryFilmFactOut]:
+    from dataclasses import asdict
+
+    from app.api.production import _film_label
+    from app.services.factory_film_fact import factory_film_fact
+
+    _require_area_access(user, "fabrika")
+    last_day = _factory_fact_last_day(day, day_to)
+    labels: dict[tuple, str] = {}
+    result = []
+    for row in factory_film_fact(db, day, last_day):
+        spec = (row.material_id, row.color_id, row.thickness_id)
+        if spec not in labels:
+            labels[spec] = _film_label(db, *spec)
+        result.append(FactoryFilmFactOut(film=labels[spec], **asdict(row)))
+    return result
+
+
+@router.get("/factory-fact/details", response_model=list[FactoryFilmEntryOut])
+def film_issue_factory_fact_details(
+    day: date, material_id: int, color_id: int, width_mm: float,
+    db: Session = Depends(get_db), user: User = Depends(view),
+    thickness_id: int | None = None, day_to: date | None = None,
+):
+    from app.services.factory_film_fact import factory_film_fact
+
+    _require_area_access(user, "fabrika")
+    rows = factory_film_fact(
+        db, day, _factory_fact_last_day(day, day_to),
+        detail_key=(material_id, color_id, thickness_id, width_mm),
+    )
+    return sorted(rows[0].entries or [], key=lambda row: (row.at, row.kind, row.id), reverse=True) if rows else []
 
 
 @router.get("/area-baskets", response_model=FilmBasketsOut)
@@ -756,6 +845,7 @@ def film_issue_area_baskets(
                     need_m=line.need_m,
                     issued_m=line.issued_m,
                     to_issue_m=line.shortfall_m,
+                    deficit_m=line.deficit_m,
                 )
             )
         out.append(
@@ -770,6 +860,7 @@ def film_issue_area_baskets(
                 consumed_m=basket.consumed_m,
                 on_area_m=basket.on_area_m,
                 to_issue_m=basket.to_issue_m,
+                deficit_m=basket.deficit_m,
                 lines=line_outs,
                 units=[
                     FilmBasketUnitOut(

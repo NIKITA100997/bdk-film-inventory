@@ -60,7 +60,7 @@ def test_unlink_task_line_api():
             color_id=sku.color_id,
             thickness_id=sku.thickness_id,
             width_mm=100.0,
-            length_m=2000.0,
+            length_m=2.0,
             quantity_pieces=10,
         )
         db.add(line)
@@ -111,7 +111,7 @@ def test_return_unit_clears_task_line():
             color_id=sku.color_id,
             thickness_id=sku.thickness_id,
             width_mm=100.0,
-            length_m=2000.0,
+            length_m=2.0,
             quantity_pieces=10,
         )
         db.add(line)
@@ -183,7 +183,7 @@ def test_batch_issue_clears_stale_task_line():
             color_id=sku.color_id,
             thickness_id=sku.thickness_id,
             width_mm=100.0,
-            length_m=2000.0,
+            length_m=2.0,
             quantity_pieces=10,
         )
         db.add(line)
@@ -238,7 +238,7 @@ def test_reconciliation_filters_old_issue_reports():
             color_id=sku.color_id,
             thickness_id=sku.thickness_id,
             width_mm=100.0,
-            length_m=2000.0,
+            length_m=2.0,
             quantity_pieces=10,
         )
         db.add(line)

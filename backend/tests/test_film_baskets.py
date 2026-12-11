@@ -379,6 +379,33 @@ def test_area_baskets_endpoint(basket_data):
     assert mine.lines[0].task_id == d["task"].id
 
 
+def test_basket_deficit_requires_explicit_uncovered_report(basket_data):
+    from app.api.film_issue import film_issue_area_baskets
+
+    d = basket_data
+    line = d["line"]
+    deficit = ProductionTaskLineReport(
+        task_line_id=line.id, good_pieces=3, defect_pieces=1,
+        reported_by=d["user"].id, note="Дефицит плёнки: 8.0 м",
+    )
+    normal = ProductionTaskLineReport(task_line_id=line.id, good_pieces=2, reported_by=d["user"].id)
+    d["db"].add_all([deficit, normal])
+    d["db"].flush()
+
+    def current_basket():
+        out = film_issue_area_baskets(area=AREA, db=d["db"], user=d["user"])
+        return next(b for b in out.baskets if any(row.line_id == line.id for row in b.lines))
+
+    basket = current_basket()
+    assert basket.units == []
+    assert basket.deficit_m == basket.lines[0].deficit_m == 8.0
+
+    deficit.material_unit_id = _issue(d, length_m=20, line=line).id
+    d["db"].flush()
+    basket = current_basket()
+    assert basket.deficit_m == basket.lines[0].deficit_m == 0.0
+
+
 def test_area_baskets_endpoint_disabled_for_other_area(basket_data):
     from app.api.film_issue import film_issue_area_baskets
 

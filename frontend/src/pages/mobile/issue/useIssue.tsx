@@ -66,6 +66,7 @@ export function useIssue() {
   const { user } = useAuth();
   const issueParams = new URLSearchParams(location.search);
   const initialManualArea = issueParams.get("area");
+  const manualSpec = issueParams.get("manual") === "1" ? issueParams.get("spec") : null;
   const canReturn = hasPerm(user, "units.return");
   // Раздел про мастера участка на этом же экране — у него есть units.return
   // (принимать возврат своего участка), но не units.issue: без этого флага
@@ -274,7 +275,7 @@ export function useIssue() {
     }
   });
 
-  const [manualSkuId, setManualSkuId] = useState<number | null>(null);
+  const [selectedManualSkuId, setManualSkuId] = useState<number | null>(null);
   const [manualArea, setManualArea] = useState<AreaValue | null>(initialManualArea);
   const [manualForm] = Form.useForm<{ width_mm: number; length_m: number }>();
   // Раздел про нарезку в ширину без привязки к заданию — донор,
@@ -313,6 +314,12 @@ export function useIssue() {
     staleTime: 60_000,
     enabled: manualOpen,
   });
+  const manualSkus = (manualSkusQuery.data ?? []).filter(
+    (sku) => !manualSpec || `${sku.material.id}-${sku.color.id}-${sku.thickness.id}` === manualSpec,
+  );
+  const manualSkuId = manualSpec
+    ? (manualSkus.find((sku) => sku.id === selectedManualSkuId)?.id ?? (manualSkus.length === 1 ? manualSkus[0].id : null))
+    : selectedManualSkuId;
   // Выдача — только плёнка: строки без плёнки (сборка, склейка…) сюда не
   // попадают. select — только для этого экрана, общий кэш заданий не трогаем.
   const tasksQuery = useQuery({
@@ -342,6 +349,10 @@ export function useIssue() {
   // домашнего склада нет, ищем/выдаём как раньше, без ограничения.
   const sitesQuery = useQuery({ queryKey: ["sites"], queryFn: listSites, staleTime: 5 * 60_000 });
   const warehousesQuery = useQuery({ queryKey: ["warehouses"], queryFn: listWarehouses, staleTime: 5 * 60_000 });
+  const factoryBatch = !!manualSpec && initialManualArea === "fabrika";
+  const sourceWarehouseId = factoryBatch
+    ? sitesQuery.data?.find((site) => site.name === "Северный" && site.is_active)?.warehouse_id
+    : undefined;
   const homeWarehouseFor = (areaCode: string | null | undefined): { id: number; name: string } | null => {
     const area = areasQuery.data?.find((a) => a.code === areaCode);
     if (!area?.site_id) return null;
@@ -780,7 +791,7 @@ export function useIssue() {
   // --- Ручной подбор без привязки к заданию (редкий случай — плёнка не
   // относится ни к одному заданию). Строгая проверка соответствия здесь
   // не применяется, т.к. нет строки задания, с которой сверять.
-  const manualSku = skusQuery.data?.find((s) => s.id === manualSkuId) ?? null;
+  const manualSku = manualSkus.find((s) => s.id === manualSkuId) ?? skusQuery.data?.find((s) => s.id === manualSkuId) ?? null;
 
   useEffect(() => {
     if (!prefill || !skusQuery.data) return;
@@ -791,7 +802,7 @@ export function useIssue() {
   }, [prefill, skusQuery.data]);
 
   const manualAvailableQuery = useQuery({
-    queryKey: [...stockQueryKeys.manualAvailable, manualSkuId],
+    queryKey: [...stockQueryKeys.manualAvailable, manualSkuId, sourceWarehouseId],
     queryFn: ({ signal }) =>
       searchUnits({
         material: manualSku!.material.name,
@@ -799,8 +810,9 @@ export function useIssue() {
         thickness: manualSku!.thickness.value_mm,
         manufacturer: manualSku!.manufacturer.name,
         status: "На_хранении",
+        warehouse_id: sourceWarehouseId,
       }, signal),
-    enabled: !!manualSku,
+    enabled: !!manualSku && (!factoryBatch || sourceWarehouseId !== undefined),
   });
 
   const manualDirectMutation = useMutation({
@@ -1338,6 +1350,10 @@ export function useIssue() {
     widthAnalogsQuery,
     widthAnalogGroups,
     manualSkusQuery,
+    manualSkus,
+    manualSpec,
+    factoryBatch,
+    sourceWarehouseId,
     tasksQuery,
     areasQuery,
     areaLabel,

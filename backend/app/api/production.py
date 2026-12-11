@@ -15,6 +15,7 @@ from app.models.dictionaries import Color, Material, MaterialSku, Part, PartStag
 from app.models.units import MaterialUnit, UnitStatus
 from app.models.part_units import PartUnit, PartUnitStatus
 from app.models.production import (
+    AUTO_CLOSE_PREVIOUS_NOTE,
     ProductionLine,
     ProductionTask,
     ProductionTaskLine,
@@ -98,7 +99,6 @@ from app.services.production import (
     compute_remaining_length_m,
     compute_remaining_pieces,
     compute_shortfall_length_m,
-    compute_unit_consumed_length_m,
     distribute_group_shortfall,
 )
 from app.services.width_analogs import equivalent_widths
@@ -221,7 +221,7 @@ def _issued_unit_remaining_m(db: Session, u: MaterialUnit) -> float:
     cache = read_cache(db, "unit_remaining")
     if cache is not None and u.id in cache:
         return cache[u.id]
-    v = round(max(0.0, float(u.length_m) - _unit_consumed_length_m(db, u.id)), 2)
+    v = _preload_issued_unit_remaining(db, [u])[u.id]
     if cache is not None:
         cache[u.id] = v
     return v
@@ -233,13 +233,9 @@ def _preload_issued_unit_remaining(db: Session, units: list[MaterialUnit]) -> di
     unit_by_id = {u.id: u for u in units}
     missing = [uid for uid in unit_by_id if cache is None or uid not in cache]
     if missing:
-        from app.services.plan_fact import fetch_consumed_length_by_unit_since_issue
+        from app.services.plan_fact import film_remaining_by_unit
 
-        consumed = fetch_consumed_length_by_unit_since_issue(db, missing)
-        values = {
-            uid: round(max(0.0, float(unit_by_id[uid].length_m) - consumed.get(uid, 0.0)), 2)
-            for uid in missing
-        }
+        values = film_remaining_by_unit(db, [unit_by_id[uid] for uid in missing])
         if cache is not None:
             cache.update(values)
         else:
@@ -538,7 +534,7 @@ def _line_report_aggregates(db: Session, line_ids: list[int]) -> dict[int, tuple
 
 
 def _line_deficit_aggregates(db: Session, line_ids: list[int]) -> dict[int, float]:
-    """Σ дефицитных штук (отчёты без рулона/штрипса) по строкам задания."""
+    """Σ штук с непокрытым дефицитом плёнки по строкам задания."""
     if not line_ids:
         return {}
     def load(ids: list[int]) -> dict[int, float]:
@@ -551,6 +547,7 @@ def _line_deficit_aggregates(db: Session, line_ids: list[int]) -> dict[int, floa
                 ProductionTaskLineReport.task_line_id.in_(ids),
                 ProductionTaskLineReport.counts_toward_line.is_(True),
                 ProductionTaskLineReport.material_unit_id.is_(None),
+                ProductionTaskLineReport.note.ilike("%Дефицит плёнки:%"),
             )
             .group_by(ProductionTaskLineReport.task_line_id)
             .all()
@@ -632,30 +629,9 @@ def _issued_length_by_task_line(db: Session, line_ids: list[int]) -> dict[int, f
 
 
 def _unit_consumed_length_m(db: Session, unit_id: int) -> float:
-    """Раздел про цифровой аналог "Ежедневки" — сколько метров этого
-    рулона уже израсходовано за ТЕКУЩУЮ выдачу, по всем отчётам с момента
-    выдачи (не только за один день/строку задания). Отчёты прошлых выдач
-    не считаются (08.10, штрипс №3264): длина рулона после прошлого
-    возврата их расход уже учла."""
-    from app.services.events import unit_issued_since
+    from app.services.plan_fact import fetch_consumed_length_by_unit_since_issue
 
-    since = unit_issued_since(db, unit_id)
-    q = (
-        db.query(
-            ProductionTaskLineReport.good_pieces,
-            ProductionTaskLineReport.defect_pieces,
-            ProductionTaskLine.length_m,
-            ProductionTaskLineReport.film_used_m,
-        )
-        .join(ProductionTaskLine, ProductionTaskLineReport.task_line_id == ProductionTaskLine.id)
-        .filter(ProductionTaskLineReport.material_unit_id == unit_id)
-    )
-    if since is not None:
-        q = q.filter(ProductionTaskLineReport.reported_at >= since)
-    rows = q.all()
-    return compute_unit_consumed_length_m(
-        [(float(g), float(d), float(l), None if f is None else float(f)) for g, d, l, f in rows]
-    )
+    return fetch_consumed_length_by_unit_since_issue(db, [unit_id]).get(unit_id, 0.0)
 
 
 def _line_issued_units_map(db: Session, line_ids: list[int]) -> dict[int, list[MaterialUnit]]:
@@ -1926,6 +1902,8 @@ def _build_task_line_report(
         # Строка в планировщике уже разложена по дням — план и есть распределение.
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Для этого участка отчёт должен быть привязан к распределению по дням")
     if line.part_stage_id is not None:
+        if line.task.area == "fabrika" and payload.film_used_m:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "По этой операции расход плёнки оформляется раскроем на складе")
         return _build_operation_report(line, payload, db, user)
     if payload.material_unit_id is not None:
         unit = db.get(MaterialUnit, payload.material_unit_id)
@@ -2574,7 +2552,7 @@ def _close_previous_stages(
                     defect_pieces=0.0,
                     reported_by=user.id,
                     counts_toward_line=True,
-                    note="Автозакрытие при отметке последующего этапа",
+                    note=AUTO_CLOSE_PREVIOUS_NOTE,
                 )
             )
             if reported_good + missing + sum(credits.get(prev_line.id, {}).values()) >= target_qty:

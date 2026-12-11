@@ -31,7 +31,7 @@ export default function LaminationAreaSelect({
       onChange={onChange}
       options={[
         { value: row.lamination_area, label: areaName(row.lamination_area) ?? row.lamination_area },
-        { value: row.factory_area, label: `Фабрика — окутка (от ${row.factory_min_pieces} шт)` },
+        { value: row.factory_area, label: `${areaName(row.factory_area) ?? row.factory_area} (от ${row.factory_min_pieces} шт)` },
       ]}
     />
   );

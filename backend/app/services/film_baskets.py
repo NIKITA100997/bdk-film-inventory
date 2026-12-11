@@ -68,6 +68,7 @@ class BasketLine:
     line_id: int
     need_m: float  # (план + брак) × длина детали
     issued_m: float  # доступно по единицам этой строки
+    deficit_m: float = 0.0
     shortfall_m: float = 0.0  # доля нехватки корзины, отнесённая на строку
 
 
@@ -93,6 +94,7 @@ class Basket:
     issued_m: float = 0.0  # Y — выдано в корзину (выдачи − возвраты)
     consumed_m: float = 0.0  # X — израсходовано по отчётам
     consumed_outside_m: float = 0.0  # расход вне спроса корзины
+    deficit_m: float = 0.0  # непокрытый расход по открытым строкам
     on_area_m: float = 0.0  # физически лежит на участке
     lines: list[BasketLine] = field(default_factory=list)
     units: list[BasketUnit] = field(default_factory=list)
@@ -256,6 +258,7 @@ def area_baskets(db: Session, area: str, pool: dict | None = None) -> list[Baske
     «ещё выдать» — плюс распределение нехватки корзины по её строкам."""
     from app.api.production import (
         _area_roll_pool,
+        _line_deficit_aggregates,
         _line_effective_strip_width,
         _strip_over_mm,
         strip_width_fits,
@@ -294,8 +297,6 @@ def area_baskets(db: Session, area: str, pool: dict | None = None) -> list[Baske
 
     pool_units = {unit.id: (unit, src, remaining) for unit, src, _active, remaining in pool["units"]}
     unit_ids = _unit_candidates(db, area, pool_units)
-    if not unit_ids:
-        return []
     last_issue = _last_issue_by_unit(db, unit_ids)
     since = {unit_id: info[0] for unit_id, info in last_issue.items()}
     consumed, consumed_by_line, _rows = _reports_since_issue(db, unit_ids, since)
@@ -402,6 +403,7 @@ def area_baskets(db: Session, area: str, pool: dict | None = None) -> list[Baske
         supply_by_line[key_line] = round(supply_by_line.get(key_line, 0.0) + supply, 2)
 
     reports = pool["reports"]
+    deficit_pieces = _line_deficit_aggregates(db, list(demand_line_ids))
     group_by_basket: dict[tuple, list[GroupShortfallLine]] = {}
     for line in open_lines:
         _good, defect = reports.get(line.id, (0.0, 0.0))
@@ -410,7 +412,9 @@ def area_baskets(db: Session, area: str, pool: dict | None = None) -> list[Baske
         need = round((float(line.quantity_pieces) + defect) * float(line.length_m), 2)
         issued = supply_by_line.get(line.id, 0.0)
         basket.need_m = round(basket.need_m + need, 2)
-        basket.lines.append(BasketLine(line_id=line.id, need_m=need, issued_m=issued))
+        deficit_m = round(deficit_pieces.get(line.id, 0.0) * float(line.length_m), 2)
+        basket.deficit_m = round(basket.deficit_m + deficit_m, 2)
+        basket.lines.append(BasketLine(line_id=line.id, need_m=need, issued_m=issued, deficit_m=deficit_m))
         group_by_basket.setdefault((spec, basket.width_key), []).append(
             GroupShortfallLine(
                 line_id=line.id,

@@ -261,6 +261,7 @@ function TaskCardBody({
         <LinesTab
           t={t}
           fabrika={fabrika}
+          areaName={areaName}
           canManage={canManage}
           canReport={canReport && !foreign}
           dailyPlan={areasQuery.data?.find((a) => a.code === t.area)?.requires_daily_plan ?? true}
@@ -864,6 +865,7 @@ function TaskShiftReportModal({
 function LinesTab({
   t,
   fabrika,
+  areaName,
   canManage,
   canReport,
   dailyPlan,
@@ -871,6 +873,7 @@ function LinesTab({
 }: {
   t: ProductionTask;
   fabrika: boolean;
+  areaName: string;
   canManage: boolean;
   canReport: boolean;
   dailyPlan: boolean;
@@ -959,7 +962,7 @@ function LinesTab({
         <Alert
           type="info"
           showIcon
-          message="Участок «Фабрика»"
+          message={`Участок «${areaName}»`}
           description="Сдача фиксируется в штуках (кнопки «Всё (N)» / «Сдать…» или «⚡ Быстрый отчёт за смену»). Также доступно «Ещё → Закрыть: всё сделано» для закрытия задания целиком без отчётов."
         />
       )}

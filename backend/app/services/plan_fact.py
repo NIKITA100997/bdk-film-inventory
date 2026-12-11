@@ -82,19 +82,16 @@ def fetch_consumed_length_by_unit(db: Session, unit_ids: list[int]) -> dict[int,
 
 
 def fetch_consumed_length_by_unit_since_issue(db: Session, unit_ids: list[int]) -> dict[int, float]:
-    """Пакетный расход по каждой единице с момента последней выдачи.
+    """Расход плёнки по отчётам текущей выдачи."""
+    return _sum_cycle_reports(film_report_rows_since_issue(db, unit_ids))
 
-    Это сохраняет семантику api/production.py::_unit_consumed_length_m,
-    но заменяет два запроса на рулон одним запросом для всего экрана.
-    Нужен для выдачи плёнки и общих пулов участка, где часто приходится
-    одновременно пересчитывать остаток десятков/сотен выданных единиц.
-    """
+
+def film_report_rows_since_issue(db: Session, unit_ids: list[int]):
     if not unit_ids:
-        return {}
+        return []
 
     from app.models.events import EventType, MaterialEvent
     from app.models.production import ProductionTaskLine, ProductionTaskLineReport
-    from app.services.production import compute_unit_consumed_length_m
 
     last_issued = (
         db.query(
@@ -108,7 +105,7 @@ def fetch_consumed_length_by_unit_since_issue(db: Session, unit_ids: list[int]) 
         .group_by(MaterialEvent.unit_id)
         .subquery()
     )
-    rows = (
+    return (
         db.query(
             ProductionTaskLineReport.material_unit_id,
             ProductionTaskLineReport.good_pieces,
@@ -127,9 +124,30 @@ def fetch_consumed_length_by_unit_since_issue(db: Session, unit_ids: list[int]) 
         )
         .all()
     )
+
+
+def _sum_cycle_reports(rows) -> dict[int, float]:
+    from app.services.production import compute_unit_consumed_length_m
+
     by_unit: dict[int, list[tuple]] = {}
     for unit_id, good, defect, length_m, used in rows:
         by_unit.setdefault(unit_id, []).append(
             (float(good or 0), float(defect or 0), float(length_m), None if used is None else float(used))
         )
     return {uid: compute_unit_consumed_length_m(reps) for uid, reps in by_unit.items()}
+
+def film_remaining_by_unit(db: Session, units, *, report_rows=None) -> dict[int, float]:
+    """У складского остатка метраж уже проведён. У выдачи вычитаем отчёты текущего цикла."""
+    from app.models.units import UnitStatus
+
+    issued_ids = {unit.id for unit in units if unit.status == UnitStatus.VYDAN_UCHASTKU}
+    used = (
+        _sum_cycle_reports(report_rows) if report_rows is not None
+        else fetch_consumed_length_by_unit_since_issue(db, list(issued_ids))
+    )
+    return {
+        unit.id: 0.0 if unit.status == UnitStatus.SPISAN else round(max(
+            0.0, float(unit.length_m) - (used.get(unit.id, 0.0) if unit.id in issued_ids else 0.0)
+        ), 2)
+        for unit in units
+    }

@@ -54,7 +54,8 @@ export default function ProductionMonitor() {
   const [dateRange, setDateRange] = useState<[dayjs.Dayjs | null, dayjs.Dayjs | null] | null>(null);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [taskId, setTaskId] = useState<number | null>(null);
+  const requestedTask = Number(params.get("task"));
+  const taskId = Number.isSafeInteger(requestedTask) && requestedTask > 0 ? requestedTask : null;
   const [orderCardId, setOrderCardId] = useState<number | null>(null);
   const [printOpen, setPrintOpen] = useState(false);
 
@@ -81,6 +82,8 @@ export default function ProductionMonitor() {
     for (const [k, v] of Object.entries(next)) (v == null ? p.delete(k) : p.set(k, v));
     setParams(p, { replace: true });
   };
+
+  const openTask = (id: number) => set({ task: String(id) });
 
   const products = PRODUCTS.filter((p) => (data?.rows ?? []).some((r) => productOf(r) === p));
   const product = params.get("product") ?? (view === "areas" ? "all" : savedProduct);
@@ -385,7 +388,7 @@ export default function ProductionMonitor() {
                 orders={data.orders}
                 areas={data.areas}
                 hideDone={!showDone}
-                onOpenTask={setTaskId}
+                onOpenTask={openTask}
                 filterBar={filterBarNode}
               />
             );
@@ -398,7 +401,7 @@ export default function ProductionMonitor() {
                 orders={data.orders}
                 areas={data.areas}
                 hideDone={!showDone}
-                onOpenTask={setTaskId}
+                onOpenTask={openTask}
                 filterBar={filterBarNode}
               />
             );
@@ -415,7 +418,7 @@ export default function ProductionMonitor() {
                 set({ area: code });
               }}
               hideDone={!showDone}
-              onOpenTask={setTaskId}
+              onOpenTask={openTask}
               onOpenOrder={setOrderCardId}
               filterBar={filterBarNode}
             />
@@ -426,7 +429,7 @@ export default function ProductionMonitor() {
         <TaskCardDrawer
           taskId={taskId}
           onClose={() => {
-            setTaskId(null);
+            set({ task: undefined });
             query.refetch();
           }}
           canManage={hasPerm(user, "production_tasks.manage")}

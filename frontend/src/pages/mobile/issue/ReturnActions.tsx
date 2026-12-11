@@ -179,9 +179,13 @@ export function AcceptReturnModal({ unit, onClose }: { unit: ProductionTaskLineI
   const [occurredAt, setOccurredAt] = useState<Dayjs | null>(null);
 
   const previewQuery = useQuery({ queryKey: ["return-preview", unit.id], queryFn: () => getReturnPreview(unit.id) });
+  const homeWarehouseId = previewQuery.data?.home_warehouse_id ?? undefined;
   const suggestionQuery = useQuery({
-    queryKey: ["suggest-location", "accept-return", unit.id],
-    queryFn: () => suggestLocation({ material_sku_id: unit.material_sku_id, is_strip: unit.is_strip }),
+    queryKey: ["suggest-location", "accept-return", unit.id, homeWarehouseId],
+    queryFn: () => suggestLocation({
+      material_sku_id: unit.material_sku_id, is_strip: unit.is_strip, warehouse_id: homeWarehouseId,
+    }),
+    enabled: previewQuery.isSuccess,
   });
 
   useEffect(() => {

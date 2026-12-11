@@ -1,11 +1,13 @@
 import { useMemo, useState } from "react";
-import { Alert, Button, Card, Col, Empty, Input, Row, Segmented, Select, Space, Spin, Statistic, Tag, Typography } from "antd";
+import { Alert, Button, Card, Col, DatePicker, Descriptions, Empty, Input, Modal, Row, Segmented, Select, Space, Spin, Statistic, Tag, Typography } from "antd";
 import { PlusOutlined, ThunderboltOutlined } from "@ant-design/icons";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import dayjs from "dayjs";
+import dayjs, { type Dayjs } from "dayjs";
 import ResponsiveTable from "../../components/ResponsiveTable";
-import { getFilmIssueBoard, type AreaRoll, type FilmIssueLine, type SiteStock } from "../../api/filmIssue";
+import { factoryBatchIssuePath, getFactoryFilmDetails, getFactoryFilmFact, getFilmIssueBoard, type AreaRoll, type FactoryFilmEntry, type FactoryFilmFact, type FilmIssueLine, type SiteStock } from "../../api/filmIssue";
+import { getUnitEvents } from "../../api/units";
+import { fmtDateTime } from "../../utils/dates";
 import type { ProductionTaskLineIssuedUnit } from "../../api/production";
 import { UnitLink } from "../../components/EntityLink";
 import AreaBasketsPanel, { useAreaBaskets } from "../../components/areaSupply/AreaBasketsPanel";
@@ -78,6 +80,7 @@ function BasketStat({
   const baskets = q.data?.baskets ?? [];
   const short = baskets.filter((b) => b.to_issue_m > 0);
   const m = short.reduce((s, b) => s + b.to_issue_m, 0);
+  const uncovered = baskets.filter((b) => (b.deficit_m ?? 0) > 0).length;
   return (
     <Card size="small" hoverable style={cardStyle(active)} onClick={onClick}>
       <Statistic
@@ -88,7 +91,198 @@ function BasketStat({
       />
       <Typography.Text type="secondary" style={{ fontSize: 12 }}>
         ещё выдать {r1(m)} м · всего корзин {baskets.length}
+        {uncovered > 0 && <><br />С непокрытым расходом: {uncovered}</>}
       </Typography.Text>
+    </Card>
+  );
+}
+
+function FactoryCutDetails({ eventId, unitId, onClose }: {
+  eventId: number; unitId: number; onClose: () => void;
+}) {
+  const events = useQuery({
+    queryKey: ["unit-events", unitId],
+    queryFn: () => getUnitEvents(unitId),
+  });
+  const event = events.data?.find((item) => item.event_id === eventId);
+
+  return (
+    <Modal open title={`Раскрой №${eventId}`} onCancel={onClose} footer={null}>
+      {events.isPending ? <Spin /> : events.isError ? (
+        <Alert type="error" showIcon message="Не удалось загрузить движение"
+          action={<Button onClick={() => void events.refetch()}>Повторить</Button>} />
+      ) : event ? (
+        <Descriptions column={1} size="small">
+          <Descriptions.Item label="Штрипс"><UnitLink id={unitId} /></Descriptions.Item>
+          <Descriptions.Item label="Дата и время">{fmtDateTime(event.timestamp)}</Descriptions.Item>
+          <Descriptions.Item label="Расход">{r1(Math.abs(event.quantity_delta_m))} м</Descriptions.Item>
+          <Descriptions.Item label="До раскроя">{event.from_length == null ? "—" : `${r1(event.from_length)} м`}</Descriptions.Item>
+          <Descriptions.Item label="После раскроя">{event.to_length == null ? "—" : `${r1(event.to_length)} м`}</Descriptions.Item>
+          {event.comment && <Descriptions.Item label="Комментарий">{event.comment}</Descriptions.Item>}
+        </Descriptions>
+      ) : <Empty description="Движение по штрипсу не найдено" />}
+    </Modal>
+  );
+}
+
+function FactoryReportDetails({ entry, onClose }: { entry: FactoryFilmEntry; onClose: () => void }) {
+  const report = entry.report;
+  if (!report) return null;
+
+  return (
+    <Modal open title={`Отчёт о выпуске №${entry.id}`} onCancel={onClose} footer={null}>
+      <Descriptions column={1} size="small">
+        <Descriptions.Item label="Дата и время">{fmtDateTime(entry.at)}</Descriptions.Item>
+        {entry.task_id != null && (
+          <Descriptions.Item label="Задание">
+            <Link to={`/production-tasks?task=${entry.task_id}`}>№{entry.task_id}</Link>
+          </Descriptions.Item>
+        )}
+        <Descriptions.Item label="Деталь">{entry.part_name ?? "—"}</Descriptions.Item>
+        <Descriptions.Item label="Годные">{r1(report.good_pieces)} шт</Descriptions.Item>
+        <Descriptions.Item label="Брак">{r1(report.defect_pieces)} шт</Descriptions.Item>
+        {report.defect_reason && <Descriptions.Item label="Причина брака">{report.defect_reason}</Descriptions.Item>}
+        {!report.counts_toward_line && <Descriptions.Item label="Учёт выпуска">Не входит в итог строки</Descriptions.Item>}
+        <Descriptions.Item label="Расход плёнки">{r1(entry.used_m)} м</Descriptions.Item>
+        {entry.unit_id != null && (
+          <Descriptions.Item label="Штрипс"><UnitLink id={entry.unit_id} /></Descriptions.Item>
+        )}
+        {report.note && <Descriptions.Item label="Комментарий">{report.note}</Descriptions.Item>}
+      </Descriptions>
+    </Modal>
+  );
+}
+
+function FactoryFilmDetails({
+  row, from, to, onClose,
+}: { row: FactoryFilmFact; from: string; to: string; onClose: () => void }) {
+  const [report, setReport] = useState<FactoryFilmEntry | null>(null);
+  const [cut, setCut] = useState<{ eventId: number; unitId: number } | null>(null);
+  const details = useQuery({
+    queryKey: ["film-issue-factory-fact", "details", from, to, row.material_id, row.color_id, row.thickness_id, row.width_mm],
+    queryFn: () => getFactoryFilmDetails(from, to, row),
+  });
+
+  return (
+    <Modal open onCancel={onClose} footer={null} width={930}
+      title={`${row.film} · ${row.width_mm} мм · ${fmtD(from)}–${fmtD(to)}`}>
+      {details.isError ? (
+        <Alert type="error" showIcon message="Не удалось загрузить расшифровку"
+          action={<Button onClick={() => void details.refetch()}>Повторить</Button>} />
+      ) : (
+        <ResponsiveTable<FactoryFilmEntry>
+          tableKey="factory-film-fact-details"
+          cardBreakpoint="lg"
+          size="small"
+          rowKey={(entry) => `${entry.kind}-${entry.id}`}
+          dataSource={details.data ?? []}
+          loading={details.isPending}
+          scroll={{ x: "max-content" }}
+          pagination={{ pageSize: 10, hideOnSinglePage: true }}
+          locale={{ emptyText: "Нет операций по этой плёнке за период" }}
+          columns={[
+            { title: "Операция", render: (_, entry) => {
+              const { id, kind, unit_id: unitId } = entry;
+              if (kind === "report") return entry.report ? (
+                <Button type="link" style={{ paddingInline: 0 }} onClick={() => setReport(entry)}>
+                  Отчёт №{id}
+                </Button>
+              ) : `Отчёт №${id}`;
+              return unitId == null ? `Раскрой №${id}` : (
+                <Button type="link" style={{ paddingInline: 0 }} onClick={() => setCut({ eventId: id, unitId })}>
+                  Раскрой №{id}
+                </Button>
+              );
+            } },
+            { title: "Дата и время", dataIndex: "at", render: (at: string) => dayjs(at).format("DD.MM.YYYY HH:mm") },
+            { title: "Задание", render: (_, entry) => entry.task_id ? (
+              <Link to={`/production-tasks?task=${entry.task_id}`}>№{entry.task_id} {entry.part_name}</Link>
+            ) : "—" },
+            { title: "Плёнка", render: (_, entry) => entry.unit_id ? <UnitLink id={entry.unit_id} /> : "—" },
+            { title: "Выпуск, шт", render: (_, entry) => entry.kind === "cut" ? "—" : (
+              entry.defect_pieces ? `${r1(entry.good_pieces)} · брак ${r1(entry.defect_pieces)}` : r1(entry.good_pieces)
+            ) },
+            { title: "Норматив, м", dataIndex: "normative_m", render: r1 },
+            { title: "Расход, м", dataIndex: "used_m", render: r1 },
+            { title: "Непокрытый расход, м", dataIndex: "deficit_m",
+              render: (value: number) => value ? <Tag color="error">{r1(value)}</Tag> : "—" },
+          ]}
+        />
+      )}
+      {report && <FactoryReportDetails entry={report} onClose={() => setReport(null)} />}
+      {cut && <FactoryCutDetails {...cut} onClose={() => setCut(null)} />}
+    </Modal>
+  );
+}
+
+function FactoryFilmFactPanel() {
+  const [detailRow, setDetailRow] = useState<FactoryFilmFact | null>(null);
+  const [period, setPeriod] = useState<[Dayjs, Dayjs]>(() => {
+    const today = dayjs();
+    return [today, today];
+  });
+  const [from, to] = period.map((day) => day.format("YYYY-MM-DD"));
+  const fact = useQuery({
+    queryKey: ["film-issue-factory-fact", from, to],
+    queryFn: () => getFactoryFilmFact(from, to),
+  });
+
+  return (
+    <Card
+      size="small"
+      title="Фабрика · выпуск и расход плёнки"
+    >
+      <Space wrap style={{ marginBottom: 12 }}>
+        <DatePicker.RangePicker
+          value={period}
+          allowClear={false}
+          format="DD.MM.YYYY"
+          placeholder={["Начало периода", "Конец периода"]}
+          onChange={(value) => { if (value?.[0] && value[1]) setPeriod([value[0], value[1]]); }}
+        />
+        <Button onClick={() => { const today = dayjs(); setPeriod([today, today]); }}>Сегодня</Button>
+        <Button onClick={() => { const today = dayjs(); setPeriod([today.subtract(6, "day"), today]); }}>Последние 7 дней</Button>
+      </Space>
+      {fact.isError && (
+        <Alert type="error" showIcon message="Не удалось загрузить выпуск и расход"
+          action={<Button onClick={() => void fact.refetch()}>Повторить</Button>} />
+      )}
+      <ResponsiveTable<FactoryFilmFact>
+        tableKey="film-issue-factory-fact"
+        exportTitle="Фабрика · выпуск и расход плёнки"
+        cardBreakpoint="xl"
+        size="small"
+        rowKey={(row) => [row.material_id, row.color_id, row.thickness_id, row.width_mm].join("-")}
+        dataSource={fact.data ?? []}
+        loading={fact.isPending}
+        pagination={{ pageSize: 12, hideOnSinglePage: true }}
+        scroll={{ x: "max-content" }}
+        locale={{ emptyText: "За выбранный период выпуск и расход плёнки не зарегистрированы" }}
+        columns={[
+          { title: "Плёнка", dataIndex: "film" },
+          { title: "Штрипс, мм", dataIndex: "width_mm", align: "right" },
+          { title: "Выпуск, шт", align: "right", render: (_, row) =>
+            row.defect_pieces ? `${r1(row.good_pieces)} · брак ${r1(row.defect_pieces)}` : r1(row.good_pieces) },
+          { title: "Норматив, м", dataIndex: "normative_m", align: "right", render: r1 },
+          { title: "Расход, м", render: (_, row) => {
+            const actual = row.fifo_m + row.manual_m;
+            return <Space size={4} direction="vertical">
+              <Typography.Text strong>{r1(actual)}</Typography.Text>
+              <Typography.Text type="secondary">FIFO {r1(row.fifo_m)} · раскрой {r1(row.manual_m)}</Typography.Text>
+              {actual > 0 && row.good_pieces + row.defect_pieces === 0 &&
+                <Tag color="warning">Расход без отчёта о выпуске</Tag>}
+            </Space>;
+          } },
+          { title: "Отклонение, м", align: "right",
+            render: (_, row) => r1(row.fifo_m + row.manual_m - row.normative_m) },
+          { title: "Непокрытый расход, м", dataIndex: "deficit_m", align: "right",
+            render: (value: number) => value ? <Tag color="error">{r1(value)}</Tag> : "—" },
+          { title: "", key: "details", render: (_, row) => (
+            <Button style={{ minHeight: 44 }} onClick={() => setDetailRow(row)}>Расшифровка</Button>
+          ) },
+        ]}
+      />
+      {detailRow && <FactoryFilmDetails row={detailRow} from={from} to={to} onClose={() => setDetailRow(null)} />}
     </Card>
   );
 }
@@ -114,6 +308,7 @@ function FabrikaBlock({ rows }: { rows: SiteStock[] }) {
     >
       <ResponsiveTable<SiteStock>
         tableKey="film-issue-simple-fabrika"
+        cardBreakpoint="xl"
         exportTitle="Фабрика: плёнка к перемещению"
         size="small"
         rowKey="spec_key"
@@ -134,9 +329,9 @@ function FabrikaBlock({ rows }: { rows: SiteStock[] }) {
           {
             title: "",
             key: "action",
-            render: () => (
-              <Link to="/film-operations?tab=issue&area=fabrika&manual=1">
-                <Button size="small" type="primary" style={{ background: "#389e0d" }}>
+            render: (_, row) => (
+              <Link to={factoryBatchIssuePath(row.spec_key)}>
+                <Button size="small" type="primary" style={{ background: "#389e0d", minHeight: 44 }}>
                   Выдать пачку на Фабрику →
                 </Button>
               </Link>
@@ -155,6 +350,8 @@ function FabrikaBlock({ rows }: { rows: SiteStock[] }) {
 export default function FilmIssueBoardSimple() {
   const { user } = useAuth();
   const canIssue = hasPerm(user, "units.issue");
+  const canSeeFactory = user?.area === "fabrika" || hasPerm(user, "production_tasks.all_areas") ||
+    (!user?.area && hasPerm(user, "production_tasks.manage", "units.issue"));
   const canReturn = hasPerm(user, "units.return");
   const touch = useTouch();
   const btnStyle = touch ? { minHeight: 44, minWidth: 44 } : undefined;
@@ -338,7 +535,7 @@ export default function FilmIssueBoardSimple() {
         <Button size="small" style={btnStyle} onClick={() => jumpTo("sec-issue")}>
           Выдать
         </Button>
-        {fabrika.length > 0 && (
+        {(fabrika.length > 0 || canSeeFactory) && (
           <Button size="small" style={btnStyle} onClick={() => jumpTo("sec-fabrika")}>
             Фабрика
           </Button>
@@ -524,6 +721,7 @@ export default function FilmIssueBoardSimple() {
 
       <div id="sec-fabrika">
         {fabrika.length > 0 && <FabrikaBlock rows={fabrika} />}
+        {canSeeFactory && <FactoryFilmFactPanel />}
       </div>
 
       {basketAreas.length > 0 && (

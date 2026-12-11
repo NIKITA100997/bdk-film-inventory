@@ -321,6 +321,7 @@ class ProductionTaskLineReport(Base):
 
 
 REPORT_CLOSE = "close"
+AUTO_CLOSE_PREVIOUS_NOTE = "Автозакрытие при отметке последующего этапа"
 REPORT_RECON = "recon"
 REPORT_REMAINDER = "remainder"
 

@@ -145,6 +145,31 @@ def test_loose_unit_enters_area_pool(loose_data):
     assert sources[strip.id] is None
 
 
+def test_loose_unit_preview_matches_pool_after_reissue(loose_data):
+    from datetime import datetime, timedelta, timezone
+
+    from app.api.production import _issued_unit_remaining_m
+    from app.api.units import return_preview
+    from app.models.events import EventType
+    from app.models.production import ProductionTaskLineReport
+    from app.services.events import record_event
+
+    d = loose_data
+    db = d["db"]
+    unit = _make_loose_strip(d, length_m=50)
+    now = datetime.now(timezone.utc)
+    report = dict(task_line_id=d["line"].id, material_unit_id=unit.id, reported_by=d["user"].id)
+    record_event(db, unit=unit, event_type=EventType.VYDACHA_UCHASTKU, user_id=d["user"].id, occurred_at=now)
+    db.add_all([
+        ProductionTaskLineReport(**report, good_pieces=5, film_used_m=40, reported_at=now - timedelta(days=1)),
+        ProductionTaskLineReport(**report, good_pieces=2, film_used_m=7.25, reported_at=now + timedelta(seconds=1)),
+    ])
+    db.flush()
+    preview = return_preview(unit.id, db, d["user"])
+    assert preview.expected_return_length_m == _issued_unit_remaining_m(db, unit) == 42.75
+    assert preview.good_pieces == 2
+
+
 def test_loose_unit_covers_line_demand(loose_data):
     """Остаток штрипса без строки засчитывается в потребность открытой строки."""
     from app.api.film_issue import _area_shortfalls
@@ -180,13 +205,16 @@ def test_loose_unit_is_borrowable_for_line(loose_data):
     assert all(src is None for u, src in pairs if u.id == strip.id)
 
 
-def test_loose_unit_accepted_in_report(loose_data):
+@pytest.mark.parametrize("area", [AREA, "okutka_tsargovykh"])
+def test_loose_unit_accepted_in_report(loose_data, area):
     """Отчёт мастера может сослаться на штрипс, выданный без строки."""
     from app.api.production import _build_task_line_report
     from app.schemas.production import ProductionTaskLineReportCreate
 
     d = loose_data
     strip = _make_loose_strip(d, length_m=50.0)
+    d["task"].area = strip.area = area
+    d["db"].flush()
 
     payload = ProductionTaskLineReportCreate(
         material_unit_id=strip.id,

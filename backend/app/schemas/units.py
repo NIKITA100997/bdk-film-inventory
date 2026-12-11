@@ -194,6 +194,7 @@ class IssueRequest(BaseModel):
 class BatchIssueToAreaRequest(BaseModel):
     unit_ids: list[int]
     area: str
+    source_warehouse_id: int | None = Field(default=None, gt=0)
     occurred_at: OccurredAt = None
     note: str | None = None
 
@@ -553,10 +554,10 @@ class ReturnPreviewOut(BaseModel):
     """Подсказка перед возвратом (раздел про возврат остатка) — сколько
     плёнки должно остаться по расчёту (выдано минус хорошие и брак),
     прежде чем оператор физически обмерит и введёт фактическую длину.
-    expected_return_length_m=None, если единица не привязана к строке
-    задания — считать не из чего."""
+    Склад возврата определяется по площадке участка."""
 
     expected_return_length_m: float | None
+    home_warehouse_id: int | None = None
     good_pieces: float
     defect_pieces: float
 

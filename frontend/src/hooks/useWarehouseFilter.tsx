@@ -7,7 +7,7 @@ import { listWarehouses } from "../api/storage";
 // только если складов больше одного (тот же принцип, что уже в Receive.tsx
 // для поля "Склад" при приёмке), иначе лишний фильтр без смысла. Общий хук
 // — переиспользуется в Reports.tsx, MaterialsExplorer.tsx, UnitCard.tsx.
-export function useWarehouseFilter() {
+export function useWarehouseFilter(onChange?: () => void) {
   const warehousesQuery = useQuery({ queryKey: ["warehouses"], queryFn: listWarehouses });
   const activeWarehouses = (warehousesQuery.data ?? []).filter((w) => w.is_active);
   const [warehouseId, setWarehouseId] = useState<number>();
@@ -19,8 +19,11 @@ export function useWarehouseFilter() {
         style={{ width: 200 }}
         options={activeWarehouses.map((w) => ({ value: w.id, label: w.name }))}
         value={warehouseId}
-        onChange={setWarehouseId}
+        onChange={(id) => {
+          setWarehouseId(id);
+          onChange?.();
+        }}
       />
     ) : null;
-  return { warehouseId, picker };
+  return { warehouseId, setWarehouseId, picker };
 }

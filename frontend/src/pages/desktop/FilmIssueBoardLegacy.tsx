@@ -5,7 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
 import dayjs from "dayjs";
 import ResponsiveTable from "../../components/ResponsiveTable";
-import { getFilmIssueBoard, type AreaRoll, type FilmIssueLine, type FilmIssueStatus, type SiteStock } from "../../api/filmIssue";
+import { factoryBatchIssuePath, getFilmIssueBoard, type AreaRoll, type FilmIssueLine, type FilmIssueStatus, type SiteStock } from "../../api/filmIssue";
 import { UnitLink } from "../../components/EntityLink";
 import IssueFactPanel from "../../components/areaSupply/IssueFactPanel";
 import FilmReservesPanel from "../../components/FilmReservesPanel";
@@ -475,8 +475,8 @@ function Fabrika({ rows }: { rows: SiteStock[] }) {
           },
           {
             title: "Действие",
-            render: () => (
-              <Link to="/film-operations?tab=issue&area=fabrika&manual=1">
+            render: (_, row) => (
+              <Link to={factoryBatchIssuePath(row.spec_key)}>
                 <Button size="small" type="primary" style={{ background: "#389e0d" }}>
                   Выдать пачку на Фабрику →
                 </Button>

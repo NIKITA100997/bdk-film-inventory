@@ -135,6 +135,7 @@ function BasketDetails({ basket }: { basket: FilmBasket }) {
           { title: "Деталь", dataIndex: "part_name", render: (v: string | null) => v ?? "—" },
           { title: "Нужно, м", dataIndex: "need_m", align: "right", render: (v: number) => r1(v) },
           { title: "Выдано, м", dataIndex: "issued_m", align: "right", render: (v: number) => (v ? r1(v) : "—") },
+          { title: "Непокрытый расход, м", dataIndex: "deficit_m", align: "right", render: (v?: number) => (v ? r1(v) : "—") },
           {
             title: "Ещё выдать, м",
             dataIndex: "to_issue_m",
@@ -199,6 +200,7 @@ function BasketCards({
             <Tag color="processing">выдано {r1(b.issued_m)} м</Tag>
             <Tag color="blue">израсходовано {r1(b.consumed_m)} м</Tag>
             <Tag color={b.on_area_m > 0 ? "success" : "default"}>на участке {r1(b.on_area_m)} м</Tag>
+            {!!b.deficit_m && <Tag color="error">непокрытый расход {r1(b.deficit_m)} м</Tag>}
             {b.to_issue_m > 0 ? (
               <Tag color="error">ещё выдать {r1(b.to_issue_m)} м</Tag>
             ) : (
@@ -329,6 +331,7 @@ export default function AreaBasketsPanel({
             { title: "Штрипс", dataIndex: "width_key", render: (v: number) => basketWidthLabel(v) },
             { title: "Нужно, м", dataIndex: "need_m", align: "right", render: (v: number) => r1(v) },
             { title: "Выдано, м", dataIndex: "issued_m", align: "right", render: (v: number) => (v ? r1(v) : "—") },
+            { title: "Непокрытый расход, м", dataIndex: "deficit_m", align: "right", render: (v?: number) => (v ? <Tag color="error">{r1(v)}</Tag> : "—") },
             { title: "Израсходовано, м", dataIndex: "consumed_m", align: "right", render: (v: number) => (v ? r1(v) : "—") },
             { title: "На участке, м", dataIndex: "on_area_m", align: "right", render: (v: number) => (v ? r1(v) : "—") },
             {

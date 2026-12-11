@@ -41,8 +41,7 @@ export default function FilmWorkbench() {
   const [receiveOpen, setReceiveOpen] = useState(false);
 
   const requested = params.get("tab");
-  const initialMode = requested === "issue" && canIssue ? "issue" : canPlan ? "plan" : "issue";
-  const [workMode, setWorkMode] = useState<"plan" | "issue">(initialMode);
+  const workMode = requested === "issue" && canIssue ? "issue" : canPlan ? "plan" : "issue";
 
   const modeOptions = [
     ...(canPlan ? [{ label: "⚡ По потребности задания", value: "plan" }] : []),
@@ -61,11 +60,21 @@ export default function FilmWorkbench() {
                   <Segmented
                     size="large"
                     value={workMode}
-                    onChange={(v) => setWorkMode(v as "plan" | "issue")}
+                    onChange={(mode) =>
+                      setParams((prev) => {
+                        const next = new URLSearchParams(prev);
+                        next.set("tab", mode);
+                        next.delete("manual");
+                        next.delete("spec");
+                        return next;
+                      }, { replace: true })
+                    }
                     options={modeOptions}
                   />
                 )}
-                {workMode === "plan" && canPlan ? <FilmIssueBoard /> : <IssueHub />}
+                {workMode === "plan" && canPlan ? <FilmIssueBoard /> : (
+                  <IssueHub key={params.get("manual") === "1" ? `${params.get("area")}:${params.get("spec")}` : "issue"} />
+                )}
               </Space>
             ),
           },

@@ -28,9 +28,10 @@ import { type IssueState } from "./useIssue";
 
 /** «Выдать без задания» — ручной подбор (06.10: из Issue.tsx). */
 export default function ManualPanel({ s }: { s: IssueState }) {
-  const { navigate, qc, setCuttingSession, manualSkuId, setManualSkuId, manualArea, setManualArea, manualForm, manualDonor, setManualDonor, manualElsewhere, manualSkusQuery, areaOptions, confirmIfWrongWarehouse, finishSingleCut, manualSku, manualAvailableQuery, manualDirectMutation, issueManualUnit, manualFindMutation, issueBySize } = s;
+  const { navigate, qc, setCuttingSession, manualSkuId, setManualSkuId, manualArea, setManualArea, manualForm, manualDonor, setManualDonor, manualElsewhere, manualSkusQuery, manualSkus, manualSpec, factoryBatch, sourceWarehouseId, sitesQuery, areaOptions, confirmIfWrongWarehouse, finishSingleCut, manualSku, manualAvailableQuery, manualDirectMutation, issueManualUnit, manualFindMutation, issueBySize } = s;
   const [selectedUnitIds, setSelectedUnitIds] = useState<number[]>([]);
   const availableUnits = manualAvailableQuery.data ?? [];
+  const areaLabel = areaOptions.find((option) => option.value === manualArea)?.label ?? manualArea;
 
   const selectedTotalM = useMemo(() => {
     const set = new Set(selectedUnitIds);
@@ -38,26 +39,34 @@ export default function ManualPanel({ s }: { s: IssueState }) {
   }, [availableUnits, selectedUnitIds]);
 
   const keys = useOpKeys();
-  const scope = JSON.stringify([manualArea, [...selectedUnitIds].sort((a, b) => a - b)]);
+  const scope = JSON.stringify([manualArea, sourceWarehouseId, [...selectedUnitIds].sort((a, b) => a - b)]);
   const batchIssueMutation = useMutation({
     mutationFn: async () => {
       if (!manualArea) throw new Error("Выберите участок выдачи");
+      if (factoryBatch && sourceWarehouseId === undefined) throw new Error("Склад Северный не определён");
       if (selectedUnitIds.length === 0) throw new Error("Выберите хотя бы один рулон или штрипс");
       return batchIssueToArea({
         unit_ids: selectedUnitIds,
         area: manualArea,
+        source_warehouse_id: sourceWarehouseId,
         note: "Массовое перемещение пачки в цех",
       }, keys.get(scope));
     },
     onSuccess: (res) => {
       keys.done(scope);
-      message.success(`Перемещено ${res.issued_count} шт. (${res.total_meters} м) на участок ${manualArea}`);
+      message.success(`Перемещено ${res.issued_count} шт. (${res.total_meters} м) на участок ${areaLabel}`);
       setSelectedUnitIds([]);
       void invalidateStockQueries(qc);
       qc.invalidateQueries({ queryKey: ["film-issue-board"] });
       qc.invalidateQueries({ queryKey: ["production-tasks"] });
     },
-    onError: (e: any) => message.error(e?.message || "Ошибка массового перемещения"),
+    onError: (e: any) => {
+      message.error(e?.response?.data?.detail || e?.message || "Ошибка массового перемещения");
+      if (factoryBatch && e?.response?.status === 409) {
+        setSelectedUnitIds([]);
+        void manualAvailableQuery.refetch();
+      }
+    },
   });
 
   const { isSubmitting, guardedAction } = useDoubleSubmitGuard(async () => {
@@ -66,16 +75,27 @@ export default function ManualPanel({ s }: { s: IssueState }) {
 
   return (
               <Space orientation="vertical" style={{ width: "100%" }}>
-                <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
-                  Для случаев, когда плёнка не относится ни к одному заданию — проба, списание и т.п. Строгая
-                  проверка соответствия здесь не действует.
-                </Typography.Text>
+                {manualSpec ? (
+                  <Typography.Text type="secondary">Плёнка выбрана на доске Фабрики. Для пачки доступны остатки с Северного.</Typography.Text>
+                ) : (
+                  <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
+                    Для случаев, когда плёнка не относится ни к одному заданию — проба, списание и т.п. Строгая
+                    проверка соответствия здесь не действует.
+                  </Typography.Text>
+                )}
+                {factoryBatch && !sitesQuery.isPending && sourceWarehouseId === undefined && (
+                  <Alert type="error" showIcon title="Не удалось определить склад Северного" />
+                )}
+                {manualSkusQuery.isError && <Alert type="error" showIcon title="Не удалось загрузить позиции плёнки"
+                  action={<Button onClick={() => void manualSkusQuery.refetch()}>Повторить</Button>} />}
+                {manualSpec && manualSkusQuery.isSuccess && manualSkus.length === 0 &&
+                  <Alert type="warning" showIcon title="По выбранной плёнке нет складского остатка" />}
                 <Select
                   showSearch
                   style={{ width: "100%" }}
                   placeholder="Позиция материала"
                   loading={manualSkusQuery.isLoading}
-                  options={(manualSkusQuery.data ?? []).map((s) => ({ value: s.id, label: skuLabel(s) }))}
+                  options={manualSkus.map((s) => ({ value: s.id, label: skuLabel(s) }))}
                   filterOption={(input, option) => String(option?.label ?? "").toLowerCase().includes(input.toLowerCase())}
                   value={manualSkuId ?? undefined}
                   onChange={(v) => {
@@ -89,6 +109,7 @@ export default function ManualPanel({ s }: { s: IssueState }) {
                   placeholder="Участок выдачи"
                   options={areaOptions}
                   value={manualArea ?? undefined}
+                  disabled={factoryBatch}
                   onChange={(v) => setManualArea(v)}
                 />
                 {manualSku && (
@@ -116,7 +137,7 @@ export default function ManualPanel({ s }: { s: IssueState }) {
                     <ResponsiveTable<MaterialUnit>
                       size="small"
                       rowKey="id"
-                      loading={manualAvailableQuery.isLoading}
+                      loading={manualAvailableQuery.isLoading || (factoryBatch && sitesQuery.isPending)}
                       dataSource={manualAvailableQuery.data ?? []}
                       rowSelection={{
                         selectedRowKeys: selectedUnitIds,
@@ -124,14 +145,25 @@ export default function ManualPanel({ s }: { s: IssueState }) {
                       }}
                       pagination={false}
                       scroll={{ x: "max-content" }}
-                      locale={{ emptyText: "Ничего нет на хранении" }}
+                      locale={{ emptyText: factoryBatch ? "Этой плёнки нет на складе Северного" : "Ничего нет на хранении" }}
                       columns={[
                         { title: "№", dataIndex: "id", render: (v: number) => rollNo(v) },
                         { title: "Ширина×длина", render: (_, u) => `${u.width_mm} мм × ${u.length_m} м` },
                         { title: "Ячейка", dataIndex: "location_code", render: (v) => v ?? "—" },
                         {
                           title: "",
-                          render: (_, u) => (
+                          render: (_, u) => factoryBatch ? (
+                            <Button
+                              size="middle"
+                              style={{ minHeight: 44 }}
+                              aria-pressed={selectedUnitIds.includes(u.id)}
+                              onClick={() => setSelectedUnitIds((ids) => ids.includes(u.id)
+                                ? ids.filter((id) => id !== u.id)
+                                : [...ids, u.id])}
+                            >
+                              {selectedUnitIds.includes(u.id) ? "Снять отметку" : "В пачку"}
+                            </Button>
+                          ) : (
                             <Button
                               size="middle"
                               type="primary"
@@ -171,7 +203,7 @@ export default function ManualPanel({ s }: { s: IssueState }) {
                           </Tag>
                         </Space>
                         <Popconfirm
-                          title={`Переместить пачку из ${selectedUnitIds.length} шт. (${Math.round(selectedTotalM * 10) / 10} м) на участок ${manualArea ?? "—"}?`}
+                          title={`Переместить пачку из ${selectedUnitIds.length} шт. (${Math.round(selectedTotalM * 10) / 10} м) на участок ${areaLabel ?? "—"}?`}
                           disabled={!manualArea}
                           okText="Да, переместить"
                           cancelText="Отмена"
@@ -183,12 +215,12 @@ export default function ManualPanel({ s }: { s: IssueState }) {
                             loading={isSubmitting}
                             style={{ background: "#389e0d", minHeight: 48, paddingInline: 18 }}
                           >
-                            🚀 Переместить пачку на {manualArea ?? "участок"}
+                            🚀 Переместить пачку на {areaLabel ?? "участок"}
                           </Button>
                         </Popconfirm>
                       </div>
                     )}
-                    <Form form={manualForm} layout="inline" onFinish={(v) => void issueBySize(v)}>
+                    {!factoryBatch && <Form form={manualForm} layout="inline" onFinish={(v) => void issueBySize(v)}>
                       <Form.Item name="width_mm" rules={[{ required: true }]}>
                         <InputNumber placeholder="Ширина, мм" min={1} style={{ width: 120 }} />
                       </Form.Item>
@@ -198,7 +230,7 @@ export default function ManualPanel({ s }: { s: IssueState }) {
                       <Button htmlType="submit" disabled={!manualArea} loading={manualFindMutation.isPending}>
                         Найти и выдать
                       </Button>
-                    </Form>
+                    </Form>}
                     {manualElsewhere && (
                       <div style={{ background: "#FBEAE7", border: "1px solid #E3B5AC", borderRadius: 10, padding: 12 }}>
                         <div style={{ fontWeight: 700, color: "#B8483C" }}>Материал есть на другом складе</div>
