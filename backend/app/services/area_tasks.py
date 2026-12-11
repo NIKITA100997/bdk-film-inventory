@@ -105,6 +105,7 @@ def apply_report_to_part_units(
     starts_part_after_blank: bool = False,
     skip_stage_id: int | None = None,
     route: list[RouteStage] | None = None,
+    task_line_id: int | None = None,
 ) -> None:
     """Одна транзакция вызывающего кода; сессия с autoflush=False, поэтому
     flush после каждой фазы — иначе брак не увидел бы, что хорошие уже ушли."""
@@ -119,19 +120,20 @@ def apply_report_to_part_units(
             unit = mint_part_unit(
                 db, part=stage.part, quantity_pieces=good_pieces, user_id=user_id,
                 stage_id=stage.id, manufactured_at=occurred_at.date(), note=note, route=route,
+                production_task_line_id=task_line_id,
             )
             db.flush()
             if has_next:
-                advance_part_unit(db, unit=unit, quantity_pieces=good_pieces, user_id=user_id, occurred_at=occurred_at, skip_stage_id=skip_stage_id, route=route)
+                advance_part_unit(db, unit=unit, quantity_pieces=good_pieces, user_id=user_id, occurred_at=occurred_at, skip_stage_id=skip_stage_id, route=route, task_line_id=task_line_id)
         else:
             for unit, take in _take_fifo(db, stage, area, good_pieces, "хороших", route_stage):
-                advance_part_unit(db, unit=unit, quantity_pieces=take, user_id=user_id, occurred_at=occurred_at, skip_stage_id=skip_stage_id, route=route)
+                advance_part_unit(db, unit=unit, quantity_pieces=take, user_id=user_id, occurred_at=occurred_at, skip_stage_id=skip_stage_id, route=route, task_line_id=task_line_id)
         db.flush()
 
     if defect_pieces > 0 and not is_first:
         for unit, take in _take_fifo(db, stage, area, defect_pieces, "брака", route_stage):
             write_off_part_unit(
                 db, unit=unit, quantity_pieces=take, reason=defect_reason, user_id=user_id,
-                note=note, occurred_at=occurred_at,
+                note=note, occurred_at=occurred_at, task_line_id=task_line_id,
             )
         db.flush()

@@ -26,6 +26,11 @@ def record_part_event(
     occurred_at: datetime | None = None,
     note: str | None = None,
     related_part_unit_id: int | None = None,
+    consumer_line_id: int | None = None,
+    source_unit_id: int | None = None,
+    from_area: str | None = None,
+    to_area: str | None = None,
+    moved_pieces: float | None = None,
 ) -> PartUnitEvent:
     """Единая точка записи в журнал партий (зеркалит services/events.py::
     record_event) — вызывается только отсюда, не роутерами напрямую."""
@@ -38,7 +43,11 @@ def record_part_event(
         from_cell=from_cell,
         to_cell=to_cell,
         area=unit.area,
-        production_task_line_id=unit.production_task_line_id,
+        source_part_unit_id=source_unit_id,
+        moved_pieces=moved_pieces,
+        from_area=from_area,
+        to_area=to_area,
+        production_task_line_id=consumer_line_id if consumer_line_id is not None else unit.production_task_line_id,
         write_off_reason=write_off_reason,
         write_off_note=write_off_note,
         user_id=user_id,
@@ -47,6 +56,9 @@ def record_part_event(
         **({"occurred_at": occurred_at} if occurred_at is not None else {}),
     )
     db.add(event)
+    from app.services.production_trace import capture_movement
+
+    capture_movement(db, event)
     return event
 
 
@@ -71,7 +83,7 @@ def place_part_unit(
         event_type=PartEventType.RAZMESHCHENIE,
         user_id=user_id,
         from_cell=from_cell,
-        to_cell=location_code,
+        to_cell=location_code, source_unit_id=unit.id, from_area=unit.area, to_area=unit.area,
         occurred_at=occurred_at,
     )
     return unit
@@ -177,14 +189,14 @@ def issue_part_unit(
     qty = float(unit.quantity_pieces) if quantity_pieces is None else quantity_pieces
     if qty > float(unit.quantity_pieces) + 1e-9:
         raise ValueError(f"В партии {float(unit.quantity_pieces):g} шт — передать {qty:g} нельзя")
+    from_cell = unit.location_code
     target = _split_or_reuse(db, unit, qty)
-    from_cell = target.location_code
     target.status = PartUnitStatus.VYDAN_UCHASTKU
     target.area = area
     target.location_code = None
     record_part_event(
         db, unit=target, event_type=PartEventType.VYDACHA_UCHASTKU, user_id=user_id, quantity_delta=qty,
-        from_cell=from_cell, occurred_at=occurred_at,
+        from_cell=from_cell, occurred_at=occurred_at, source_unit_id=unit.id, to_area=area,
     )
     return target
 
@@ -231,6 +243,7 @@ def advance_part_unit(
     db: Session, *, unit: PartUnit, quantity_pieces: float, user_id: int, occurred_at: datetime | None = None,
     skip_stage_id: int | None = None,
     route: list[RouteStage] | None = None,
+    task_line_id: int | None = None,
 ) -> tuple[PartUnit, bool]:
     """Перевод N штук партии на следующий этап её детали (раздел про
     цифровой аналог "Ежедневки" — вызывается из create_task_line_report
@@ -286,9 +299,10 @@ def advance_part_unit(
             quantity_delta=quantity_pieces,
             from_stage_id=target.stage_id,
             occurred_at=occurred_at,
+            consumer_line_id=task_line_id, source_unit_id=unit.id, from_area=unit.area, to_area=target.area,
         )
         return target, True
-    from_stage_id = unit.stage_id
+    from_stage_id, from_area = unit.stage_id, unit.area
     target = _split_or_reuse(db, unit, quantity_pieces)
     target.stage_id = next_stage.id
     target.area = next_stage.area
@@ -300,6 +314,7 @@ def advance_part_unit(
         quantity_delta=quantity_pieces,
         from_stage_id=from_stage_id,
         to_stage_id=next_stage.id,
+        consumer_line_id=task_line_id, source_unit_id=unit.id, from_area=from_area, to_area=target.area,
         occurred_at=occurred_at,
         note=f"Без отдельного отчёта: {skipped_stage.name}" if skipped_stage else None,
     )
@@ -398,7 +413,7 @@ def strip_film_defect_fifo(
             db,
             unit=target,
             event_type=PartEventType.SNYATIE_PLENKI,
-            user_id=user_id,
+            user_id=user_id, source_unit_id=candidate.id, from_area=candidate.area, to_area=target.area, moved_pieces=take,
             quantity_delta=0,
             from_stage_id=target.stage_id,
             write_off_reason=reason,
@@ -532,7 +547,7 @@ def reserve_part_unit_for_recycle(
         db,
         unit=target,
         event_type=PartEventType.V_PERERABOTKU,
-        user_id=user_id,
+        user_id=user_id, source_unit_id=unit.id, from_area=unit.area, to_area=target.area,
         quantity_delta=-quantity_pieces,
         from_stage_id=from_stage_id,
         write_off_reason=reason,
@@ -658,7 +673,7 @@ def recycle_part_units_fifo(
             event_type=PartEventType.PERERABOTKA,
             user_id=user_id,
             quantity_delta=-take,
-            related_part_unit_id=new_unit.id,
+            related_part_unit_id=new_unit.id, source_unit_id=candidate.id, from_area=candidate.area, to_area=new_unit.area,
             note=note,
         )
         source_labels.append(f"№{target.id} ({take} шт)")
@@ -723,6 +738,7 @@ def write_off_part_unit(
     user_id: int,
     note: str | None = None,
     occurred_at: datetime | None = None,
+    task_line_id: int | None = None,
 ) -> PartUnit:
     if unit.status == PartUnitStatus.SPISAN:
         raise ValueError("Партия уже списана")
@@ -739,6 +755,7 @@ def write_off_part_unit(
         write_off_reason=reason,
         write_off_note=note,
         note=note,
+        consumer_line_id=task_line_id, source_unit_id=unit.id, from_area=unit.area,
         occurred_at=occurred_at,
     )
     return target
@@ -774,6 +791,7 @@ def return_part_unit(
     available = max(0.0, old_quantity - reported)
     if actual_quantity_pieces > available:
         raise ValueError(f"Доступно к возврату {available} шт — вернуть больше нельзя")
+    from_area = unit.area
     unit.quantity_pieces = actual_quantity_pieces
     unit.status = PartUnitStatus.NA_KHRANENII
     unit.area = None
@@ -783,6 +801,7 @@ def return_part_unit(
         event_type=PartEventType.VOZVRAT,
         user_id=user_id,
         quantity_delta=actual_quantity_pieces - old_quantity,
+        source_unit_id=unit.id, from_area=from_area, moved_pieces=actual_quantity_pieces,
         occurred_at=occurred_at,
     )
     return unit
@@ -1072,8 +1091,8 @@ def transfer_part_units_to_area(
         take = round(min(free[u.id], left), 2)
         if take <= 0:
             continue
+        from_cell, from_area, from_stage_id = u.location_code, u.area, u.stage_id
         target = _split_or_reuse(db, u, take)
-        from_cell = target.location_code
         target.status = PartUnitStatus.VYDAN_UCHASTKU
         target.area = target_area
         target.location_code = None
@@ -1087,7 +1106,8 @@ def transfer_part_units_to_area(
             event_type=PartEventType.VYDACHA_UCHASTKU,
             user_id=user_id,
             quantity_delta=take,
-            from_cell=from_cell,
+            from_cell=from_cell, from_area=from_area, to_area=target_area, source_unit_id=u.id,
+            from_stage_id=from_stage_id, to_stage_id=target.stage_id,
             occurred_at=occurred_at or datetime.now(),
         )
         out.append(target)

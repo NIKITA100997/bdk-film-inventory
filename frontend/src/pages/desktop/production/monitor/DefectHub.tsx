@@ -23,19 +23,21 @@ interface Defect {
   replacements: {
     id: number;
     quantity: number;
+    source_line_id: number;
+    invoice_no: string | null;
     returned: number;
-    steps: { task_id: number; operation: string; area: string; plan: number; good: number; defects: number }[];
+    steps: { task_id: number; line_id: number; previous_line_id: number | null; position: string; operation: string; area: string; plan: number; good: number; defects: number }[];
   }[];
 }
 
-export default function DefectHub({ orderId, onOpenTask }: { orderId?: number; onOpenTask: (id: number) => void }) {
+export default function DefectHub({ orderId, taskId, onOpenTask }: { orderId?: number; taskId?: number; onOpenTask: (id: number) => void }) {
   const query = useQuery({
-    queryKey: ["production-defects", orderId],
+    queryKey: ["production-defects", orderId, taskId],
     queryFn: async ({ signal }) => (await apiClient.get<Defect[]>("/production-defects", {
-      params: { order_id: orderId }, signal,
+      params: { order_id: orderId, task_id: taskId }, signal,
     })).data,
   });
-  const [status, setStatus] = useState("open");
+  const [status, setStatus] = useState(orderId || taskId ? "all" : "open");
   const [filterOrder, setFilterOrder] = useState<number>();
   const [reportId, setReportId] = useState<number | null>(null);
   const data = query.data ?? [];
@@ -52,7 +54,7 @@ export default function DefectHub({ orderId, onOpenTask }: { orderId?: number; o
           <Segmented value={status} onChange={setStatus} options={[
             { value: "open", label: "Открытые" }, { value: "pending", label: "К запуску" }, { value: "all", label: "Все" },
           ]} />
-          {orderId == null && <Select allowClear showSearch optionFilterProp="label"
+          {orderId == null && taskId == null && <Select allowClear showSearch optionFilterProp="label"
             value={filterOrder} onChange={setFilterOrder} options={orderOptions}
             placeholder="Производственный заказ" aria-label="Производственный заказ" style={{ minWidth: 235 }} />}
         </Space>
@@ -77,11 +79,21 @@ export default function DefectHub({ orderId, onOpenTask }: { orderId?: number; o
             </Space> },
             { title: "Маршрут замены", render: (_, row) => <Space orientation="vertical" size={4}>
               {row.replacements.map((replacement) => (
-                <Space key={replacement.id} wrap>
-                  <span>{replacement.returned}/{replacement.quantity} возвращено</span>
-                  {replacement.steps.map((step) => <Button key={step.task_id} size="small" onClick={() => onOpenTask(step.task_id)}>
-                    {step.operation} · №{step.task_id} · {step.good}/{step.plan}
-                  </Button>)}
+                <Space key={replacement.id} orientation="vertical" style={{ width: "100%" }}>
+                  <Tag color={replacement.returned >= replacement.quantity ? "success" : "processing"}>
+                    {replacement.returned >= replacement.quantity ? "Переделано" : "В работе"} · возвращено {replacement.returned}/{replacement.quantity} шт
+                  </Tag>
+                  {replacement.steps.map((step, i) => {
+                    const predecessor = replacement.steps.find((candidate) => candidate.line_id === step.previous_line_id);
+                    return <div key={step.line_id}>
+                      <Button type={taskId === step.task_id ? "primary" : "default"} onClick={() => onOpenTask(step.task_id)}>
+                        {i + 1}. {step.operation} · №{step.task_id}
+                      </Button>
+                      <div>{step.position} · {step.good}/{step.plan} шт{step.defects > 0 ? ` · брак ${step.defects}` : ""}</div>
+                      <div>{step.good >= step.plan ? "Выполнено" : predecessor && predecessor.good <= step.good ? `Ждёт этап «${predecessor.operation}»` : "К выполнению"}</div>
+                      {i === replacement.steps.length - 1 && <div>Возврат в исходный запуск №{row.order_id} · {replacement.invoice_no ? `счёт ${replacement.invoice_no}` : `строка №${replacement.source_line_id}`}</div>}
+                    </div>;
+                  })}
                 </Space>
               ))}
               {row.remaining > 0 && <Button onClick={() => setReportId(row.report_id)}>Замена брака</Button>}

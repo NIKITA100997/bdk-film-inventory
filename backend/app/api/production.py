@@ -1440,9 +1440,58 @@ def _get_defect_report(db: Session, user: User, report_id: int) -> ProductionTas
     return report
 
 
+@router.get("/production-reports/{report_id}/movements")
+def production_report_movements(
+    report_id: int, db: Session = Depends(get_db), user: User = Depends(view_tasks),
+) -> dict:
+    from app.services.production_trace import report_trace
+
+    report = db.get(ProductionTaskLineReport, report_id)
+    if report is None:
+        raise HTTPException(404, "Отчёт не найден")
+    _require_task_view(db, user, report.task_line.task)
+    trace = report_trace(db, report)
+    ids = set(trace["related_report_ids"]) | set(trace["route_report_ids"])
+    visible = set()
+    if ids:
+        references = db.query(ProductionTaskLineReport, ProductionTask).join(
+            ProductionTaskLine, ProductionTaskLine.id == ProductionTaskLineReport.task_line_id,
+        ).join(ProductionTask, ProductionTask.id == ProductionTaskLine.task_id).filter(ProductionTaskLineReport.id.in_(ids))
+        for ref, task in references:
+            try:
+                _require_task_view(db, user, task)
+            except HTTPException as exc:
+                if exc.status_code != 404:
+                    raise
+            else:
+                visible.add(ref.id)
+    for key in ("related_report_ids", "route_report_ids"):
+        trace[key] = [rid for rid in trace[key] if rid in visible]
+    return trace
+
+
+@router.post("/production-report-input-preview")
+def preview_production_report_inputs(
+    line_ids: list[int], db: Session = Depends(get_db), user: User = Depends(view_tasks),
+) -> dict:
+    from app.services.report_input_preview import report_input_preview
+
+    if len(line_ids) > 500:
+        raise HTTPException(422, "Выберите до 500 строк для проверки")
+    ordered = list(dict.fromkeys(line_ids))
+    by_id = {line.id: line for line in db.query(ProductionTaskLine).filter(ProductionTaskLine.id.in_(ordered)).all()}
+    for line_id in ordered:
+        if line_id not in by_id:
+            raise HTTPException(404, "Строка задания не найдена")
+    for task in {line.task for line in by_id.values()}:
+        _require_task_view(db, user, task)
+    return report_input_preview(db, [by_id[line_id] for line_id in ordered])
+
+
 @router.get("/production-defects")
 def list_production_defects(
     order_id: int | None = Query(default=None, gt=0),
+    task_id: int | None = Query(default=None, gt=0),
     db: Session = Depends(get_db), user: User = Depends(view_tasks),
 ) -> list[dict]:
     from app.services.defect_replacements import defect_hub_rows
@@ -1461,7 +1510,12 @@ def list_production_defects(
                 visible[task.id] = True
         return visible[task.id]
 
-    return defect_hub_rows(db, order_id, can_view_task)
+    if task_id is not None:
+        task = db.get(ProductionTask, task_id)
+        if task is None:
+            raise HTTPException(404, "Задание не найдено")
+        _require_task_view(db, user, task)
+    return defect_hub_rows(db, order_id, can_view_task, related_task_id=task_id)
 
 
 @router.get("/production-defects/{report_id}/replacement")
@@ -1554,6 +1608,39 @@ def create_task_line_reports_batch(
     for r in reports:
         db.refresh(r)
     return reports
+
+
+class QuickReportEntry(BaseModel):
+    task_id: int
+    line_id: int
+    report: ProductionTaskLineReportCreate
+
+
+@router.post("/production-quick-reports", status_code=status.HTTP_201_CREATED)
+def create_production_quick_reports(
+    entries: list[QuickReportEntry], db: Session = Depends(get_db), user: User = Depends(report_production),
+) -> dict:
+    if not entries or len(entries) > 500 or len({entry.line_id for entry in entries}) != len(entries):
+        raise HTTPException(422, "Передайте от 1 до 500 разных строк")
+    if len(entries) > 1:
+        from app.services.production_report_stages import previous_stage_gaps
+
+        for entry in entries:
+            line = db.get(ProductionTaskLine, entry.line_id)
+            if line is None or line.task_id != entry.task_id:
+                raise HTTPException(404, "Строка задания не найдена")
+            require_task_access(user, line.task)
+            if entry.report.close_previous_stages or previous_stage_gaps(db, line, entry.report.good_pieces):
+                raise HTTPException(422, f"№{entry.task_id}: проверьте предыдущие этапы в отчёте по отдельной строке")
+    reports = []
+    with db.begin_nested():
+        for entry in entries:
+            reports.extend(record_task_line_reports(db, entry.task_id, entry.line_id, [entry.report], user))
+    db.commit()
+    from app.services.realtime import publish_event
+    for entry in entries:
+        publish_event("tasks", {"task_id": entry.task_id, "line_id": entry.line_id})
+    return {"report_ids": [report.id for report in reports]}
 
 
 # --- Распределение по линиям ---------------------------------------------

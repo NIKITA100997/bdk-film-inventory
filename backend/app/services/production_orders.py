@@ -388,21 +388,40 @@ def make_detail_from_unit(
 
 
 
-def consume_components_at_operation(
-    db: Session, *, stage: PartStage, area: str, quantity: float, user_id: int, note: str | None = None,
-    task_id: int | None = None, task_line_id: int | None = None,
-    input_stage_id: int | None = None,
-    component_snapshot: list[dict] | None = None,
-) -> list[tuple[PartUnit, float]]:
-    """Списать в производство комплектующие п/ф, которые по составу позиции
-    расходуются на этой операции: состав × quantity, FIFO по дате
-    изготовления, из готовых партий (последний этап детали) на участке
-    операции. Не хватает — ValueError, ничего не списано (решение 24.09:
-    отчёт не принимается). Деталь, по которой партии вообще не ведутся, —
-    не списывается (учёт по ней не ведут)."""
-    if quantity <= 0:
-        return []
-    written: list[tuple[PartUnit, float]] = []
+def component_input_units(db: Session, part: Part, area: str, from_defect: bool):
+    if from_defect:
+        units = (
+            db.query(PartUnit)
+            .filter(PartUnit.part_id == part.id, PartUnit.status == PartUnitStatus.V_PERERABOTKU)
+            .order_by(PartUnit.manufactured_at.asc(), PartUnit.id.asc())
+            .all()
+        )
+        return units, "брака в переработке"
+    if db.query(PartUnit.id).filter(PartUnit.part_id == part.id).first() is None:
+        return None
+    q = db.query(PartUnit).filter(
+        PartUnit.part_id == part.id,
+        PartUnit.status.in_([PartUnitStatus.VYDAN_UCHASTKU, PartUnitStatus.NA_KHRANENII]),
+    )
+    final = _final_stage(part)
+    if final is not None:
+        q = q.filter(PartUnit.stage_id == final.id)
+    # Последний этап без участка («Готово» — общий запас: заготовка МДФ
+    # щитовой панели идёт дальше то на ламинацию, то на фрезеровку) или
+    # этап готовности к ламинации (между Прессами и Фабрикой) —
+    # партии берутся с любого участка; иначе — только с участка операции.
+    anywhere = final is not None and (
+        final.area is None
+        or final.name in ("Готово", "Готова к ламинации")
+        or (final.area in ("uchastok_membranno_vakuumnykh_pressov", "fabrika") and area in ("uchastok_membranno_vakuumnykh_pressov", "fabrika"))
+    )
+    if not anywhere:
+        q = q.filter(PartUnit.area == area)
+    units = q.order_by(PartUnit.manufactured_at.asc(), PartUnit.id.asc()).all()
+    return units, "готовых" if anywhere else "готовых на участке"
+
+
+def operation_component_groups(db, stage, input_stage_id, component_snapshot):
     # Компонент без операции — на первой операции позиции (как и в
     # «Потребности п/ф», services/pf_demand.py).
     first = min(stage.item.stages, key=lambda s: s.sequence_order) if stage.item and stage.item.stages else stage
@@ -436,6 +455,25 @@ def consume_components_at_operation(
         else:
             by_alt[comp.alt_group] = [comp]
             groups.append(by_alt[comp.alt_group])
+    return groups
+
+
+def consume_components_at_operation(
+    db: Session, *, stage: PartStage, area: str, quantity: float, user_id: int, note: str | None = None,
+    task_id: int | None = None, task_line_id: int | None = None,
+    input_stage_id: int | None = None,
+    component_snapshot: list[dict] | None = None,
+) -> list[tuple[PartUnit, float]]:
+    """Списать в производство комплектующие п/ф, которые по составу позиции
+    расходуются на этой операции: состав × quantity, FIFO по дате
+    изготовления, из готовых партий (последний этап детали) на участке
+    операции. Не хватает — ValueError, ничего не списано (решение 24.09:
+    отчёт не принимается). Деталь, по которой партии вообще не ведутся, —
+    не списывается (учёт по ней не ведут)."""
+    if quantity <= 0:
+        return []
+    written: list[tuple[PartUnit, float]] = []
+    groups = operation_component_groups(db, stage, input_stage_id, component_snapshot)
     for group in groups:
         first_item = db.get(Item, group[0].component_item_id)
         if len(group) == 1 and first_item is not None and first_item.kind.code == KIND_MATERIAL:
@@ -451,37 +489,9 @@ def consume_components_at_operation(
             part = db.query(Part).filter(Part.item_id == comp.component_item_id).first()
             if part is None:
                 continue
-            if comp.from_defect:
-                units = (
-                    db.query(PartUnit)
-                    .filter(PartUnit.part_id == part.id, PartUnit.status == PartUnitStatus.V_PERERABOTKU)
-                    .order_by(PartUnit.manufactured_at.asc(), PartUnit.id.asc())
-                    .all()
-                )
-                options.append((comp, part, units, "брака в переработке"))
-                continue
-            if db.query(PartUnit.id).filter(PartUnit.part_id == part.id).first() is None:
-                continue  # партии по детали не ведутся
-            q = db.query(PartUnit).filter(
-                PartUnit.part_id == part.id,
-                PartUnit.status.in_([PartUnitStatus.VYDAN_UCHASTKU, PartUnitStatus.NA_KHRANENII]),
-            )
-            final = _final_stage(part)
-            if final is not None:
-                q = q.filter(PartUnit.stage_id == final.id)
-            # Последний этап без участка («Готово» — общий запас: заготовка МДФ
-            # щитовой панели идёт дальше то на ламинацию, то на фрезеровку) или
-            # этап готовности к ламинации (между Прессами и Фабрикой) —
-            # партии берутся с любого участка; иначе — только с участка операции.
-            anywhere = final is not None and (
-                final.area is None
-                or final.name in ("Готово", "Готова к ламинации")
-                or (final.area in ("uchastok_membranno_vakuumnykh_pressov", "fabrika") and area in ("uchastok_membranno_vakuumnykh_pressov", "fabrika"))
-            )
-            if not anywhere:
-                q = q.filter(PartUnit.area == area)
-            units = q.order_by(PartUnit.manufactured_at.asc(), PartUnit.id.asc()).all()
-            options.append((comp, part, units, "готовых" if anywhere else "готовых на участке"))
+            pool = component_input_units(db, part, area, comp.from_defect)
+            if pool is not None:
+                options.append((comp, part, *pool))
         if not options:
             continue  # ни по одному варианту партии не ведутся
         # Сколько штук позиции покрывает каждый вариант; не хватает всего —
@@ -537,6 +547,7 @@ def consume_components_at_operation(
                 write_off_part_unit(
                     db, unit=unit, quantity_pieces=take, reason=PART_UNIT_AUTO_WRITE_OFF_REASON_CODE, user_id=user_id,
                     note=note or (f"Из брака в производство: {stage.name}" if comp.from_defect else f"В производство: {stage.name}"),
+                    task_line_id=task_line_id,
                 )
                 written.append((unit, take))
                 # себестоимость комплектующих — отчёту этой строки (lot_cost)

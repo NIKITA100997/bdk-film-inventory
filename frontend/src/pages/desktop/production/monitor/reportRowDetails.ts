@@ -20,3 +20,15 @@ export function reportRowDetails(row: MonitorRow): string {
     row.lamination_area_name ? `На ламинацию: ${row.lamination_area_name}` : null,
   ].filter(Boolean).join(" · ");
 }
+
+
+/** One display format for panels, retaining their actual stock variant. */
+export function reportRowTitle(row: MonitorRow): string {
+  if (row.part_id == null || !row.part_size || !/панель щитовой двери/i.test(row.position)) return row.position;
+  const variant = row.position.match(/\((.*)\)\s*$/)?.[1]?.trim();
+  const storedSeries = row.position.split(/панель щитовой двери/i)[0].trim();
+  return [
+    "Панель щитовой двери", row.series || storedSeries,
+    row.part_size.replace(/[хx]/gi, "×"), variant || row.film,
+  ].filter(Boolean).join(" · ");
+}

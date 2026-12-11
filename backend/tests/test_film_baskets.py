@@ -514,3 +514,22 @@ def test_journal_endpoint(basket_data):
     assert [e.kind for e in entries] == ["return", "consume", "issue"]
     assert entries[0].m == 40.0
     assert entries[0].task_id == d["task"].id
+
+
+def test_report_trace_shows_film_issue_consumption_and_return(basket_data):
+    from app.schemas.production import ProductionTaskLineReportCreate
+    from app.services.production_reports import record_task_line_reports
+    from app.services.production_trace import report_trace
+
+    d = basket_data
+    unit = _issue(d, length_m=100, line=d["line"])
+    [report] = record_task_line_reports(
+        d["db"], d["task"].id, d["line"].id,
+        [ProductionTaskLineReportCreate(good_pieces=3, defect_pieces=0, material_unit_id=unit.id, film_used_m=6)],
+        d["user"],
+    )
+    _return(d, unit, back_m=94)
+    trace = report_trace(d["db"], report)
+    assert trace["film_report_unit_id"] == unit.id
+    assert trace["film_report_used_m"] == 6
+    assert [entry["kind"] for entry in trace["film_history"]] == [EventType.VYDACHA_UCHASTKU.value, EventType.VOZVRAT.value]

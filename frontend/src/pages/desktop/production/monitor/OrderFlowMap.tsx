@@ -71,15 +71,13 @@ export default function OrderFlowMap({
     bottlenecks,
   } = useMemo(() => {
     // 1. Каркасы
-    const fRows = pfRows.filter((r) => /каркас/i.test(r.position));
+    const fRows = pfRows.filter((r) => /каркас/i.test(r.position) && r.route_terminal !== false);
     const fPlan = fRows.reduce((s, r) => s + r.plan, 0);
     const fDone = fRows.reduce((s, r) => s + (r.closed ? r.plan : Math.min(r.good, r.plan)), 0);
     const fDefect = fRows.reduce((s, r) => s + (r.defect ?? 0), 0);
 
     // 2. Панели
     const pRows = pfRows.filter((r) => /панел|накладк|заготовк|мдф|скин/i.test(r.position));
-    const pPlan = pRows.reduce((s, r) => s + r.plan, 0);
-    const pDone = pRows.reduce((s, r) => s + (r.closed ? r.plan : Math.min(r.good, r.plan)), 0);
     const pDefect = pRows.reduce((s, r) => s + (r.defect ?? 0), 0);
 
     // Панели по переделам (ламинация vs фрезеровка)
@@ -91,14 +89,21 @@ export default function OrderFlowMap({
     );
     const lamDone = lamRows.reduce((s, r) => s + (r.closed ? r.plan : Math.min(r.good, r.plan)), 0);
     const millRows = pRows.filter(
-      (r) => r.area === "frezerovka_laminirovannykh_paneley" || /фрезер/i.test(r.operation || ""),
+      (r) => r.area === "frezerovka_laminirovannykh_paneley" || /фрезер.*(после ламинац|ламинированн)/i.test(r.operation || ""),
     );
     const millDone = millRows.reduce((s, r) => s + (r.closed ? r.plan : Math.min(r.good, r.plan)), 0);
 
     // 3. Комплекты П/Ф под щитовые двери
     // Готовность панелей считаем строго по финальному этапу: если есть фрезеровка — по ней, иначе по ламинации
-    const finalPanelsPlan = millRows.length > 0 ? millRows.reduce((s, r) => s + r.plan, 0) : lamRows.length > 0 ? lamRows.reduce((s, r) => s + r.plan, 0) : pPlan;
-    const finalPanelsDone = millRows.length > 0 ? millDone : lamRows.length > 0 ? lamDone : pDone;
+    const legacyPanels = pRows.filter((r) => r.route_terminal == null);
+    const legacyMilling = millRows.filter((r) => r.route_terminal == null);
+    const legacyLamination = lamRows.filter((r) => r.route_terminal == null);
+    const finalPanels = [
+      ...pRows.filter((r) => r.route_terminal === true),
+      ...(legacyMilling.length ? legacyMilling : legacyLamination.length ? legacyLamination : legacyPanels),
+    ];
+    const finalPanelsPlan = finalPanels.reduce((sum, r) => sum + r.plan, 0);
+    const finalPanelsDone = finalPanels.reduce((sum, r) => sum + Math.min(r.good, r.plan), 0);
 
     const setsPlan = Math.min(
       fPlan > 0 ? fPlan : Infinity,
@@ -139,13 +144,13 @@ export default function OrderFlowMap({
       key: "pf_panels",
       title: "1Б. Панели",
       subTitle: millRows.length > 0 ? `Лам: ${r2(lamDone)} · Фрез: ${r2(millDone)}` : "Прессы/Ламинация",
-      plan: pPlan,
-      done: pDone,
+      plan: finalPanelsPlan,
+      done: finalPanelsDone,
       defect: pDefect,
-      inWork: Math.max(0, pPlan - pDone),
-      waitingNext: pDone,
+      inWork: Math.max(0, finalPanelsPlan - finalPanelsDone),
+      waitingNext: finalPanelsDone,
       waitingPrev: 0,
-      isDone: pPlan > 0 && pDone >= pPlan,
+      isDone: finalPanelsPlan > 0 && finalPanelsDone >= finalPanelsPlan,
       rows: pRows,
       kind: "pf_panel",
     };

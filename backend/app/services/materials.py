@@ -42,6 +42,9 @@ def record(
     if occurred_at is not None:
         move.occurred_at = occurred_at
     db.add(move)
+    from app.services.production_trace import capture_movement
+
+    capture_movement(db, move)
     db.flush()
     return move
 

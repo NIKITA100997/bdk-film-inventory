@@ -159,6 +159,11 @@ class PartUnitEventOut(BaseModel):
     from_cell: str | None
     to_cell: str | None
     area: str | None
+    from_area: str | None
+    to_area: str | None
+    moved_pieces: float | None
+    source_part_unit_id: int | None
+    production_task_line_id: int | None
     write_off_reason: str | None
     write_off_note: str | None
     # Раздел про переработку брака — на событии "Переработка" партии-

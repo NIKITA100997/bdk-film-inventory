@@ -53,6 +53,7 @@ class FgMove(Base):
     )
     invoice_no: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     shipment_id: Mapped[int | None] = mapped_column(ForeignKey("fg_shipments.id"), nullable=True, index=True)
+    transfer_key: Mapped[str | None] = mapped_column(String(36), index=True)
     report_id: Mapped[int | None] = mapped_column(
         ForeignKey("production_task_line_reports.id", ondelete="SET NULL"), nullable=True
     )

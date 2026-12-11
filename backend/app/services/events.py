@@ -50,6 +50,9 @@ def record_event(
         **({"timestamp": occurred_at} if occurred_at is not None else {}),
     )
     db.add(event)
+    from app.services.production_trace import capture_movement
+
+    capture_movement(db, event)
     if event_type == EventType.VYDACHA_UCHASTKU and unit.area:
         # заявка участка на эту плёнку закрывается выдачей (15.10)
         from app.services.area_supply import on_film_issued

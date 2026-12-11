@@ -123,6 +123,7 @@ def test_replacement_report_flow_moves_panels_and_updates_monitor(monkeypatch):
         part = Part(name=f"Тестовая панель 6х810х2010 {token}", width_mm=810, length_m=2.01)
         db.add(part)
         db.flush()
+        db.get(Item, part.item_id).direction = "shield"
         order = ProductionOrder(name=f"Тест замены {token}", status=ORDER_RELEASED, created_by=user.id)
         db.add(order)
         db.flush()
@@ -133,7 +134,7 @@ def test_replacement_report_flow_moves_panels_and_updates_monitor(monkeypatch):
         stages = []
         original_lines = []
         area = "uchastok_membranno_vakuumnykh_pressov"
-        for seq, label in enumerate(("Подготовка", "Ламинация (прессы)", "Следующая операция"), 1):
+        for seq, label in enumerate(("Подготовка", "Ламинация (прессы)", "Фрезеровка после ламинации"), 1):
             stage = PartStage(part_id=part.id, item_id=part.item_id, sequence_order=seq,
                               code=f"qa-{token}-{seq}", name=label, area=area)
             task = ProductionTask(area=area, production_order_id=order.id, created_by=user.id)
@@ -189,6 +190,11 @@ def test_replacement_report_flow_moves_panels_and_updates_monitor(monkeypatch):
         assert (hub["order_id"], hub["quantity"], hub["launched"], hub["returned"]) == (order.id, 3, 3, 0)
         assert [step["task_id"] for step in hub["replacements"][0]["steps"]] == [first, final]
         assert [step["operation"] for step in hub["replacements"][0]["steps"]] == ["Подготовка", "Ламинация (прессы)"]
+        task_route = success(client.get("/api/production-defects", params={"task_id": final}))
+        step_rows = task_route[0]["replacements"][0]["steps"]
+        assert [step["task_id"] for step in step_rows] == [first, final]
+        assert step_rows[1]["previous_line_id"] == step_rows[0]["line_id"]
+        assert task_route[0]["replacements"][0]["source_line_id"] == source.id
         first_line = db.get(ProductionTask, first).lines[0]
         final_line = db.get(ProductionTask, final).lines[0]
         assert success(client.get(f"/api/production-tasks/{lamination.task_id}/card"))["replacement_task_ids"] == [first, final]
@@ -205,11 +211,23 @@ def test_replacement_report_flow_moves_panels_and_updates_monitor(monkeypatch):
         success(send(final_line, 2))
         assert monitor_row(downstream)["blocked_pieces"] == 1
         assert monitor_row(lamination)["good"] == 9
+        assert monitor_row(lamination)["prepared_pieces"] == 0
+        assert monitor_row(downstream)["prepared_pieces"] == 0
+        rollback = client.post("/api/production-quick-reports", json=[
+            {"task_id": downstream.task_id, "line_id": downstream.id,
+             "report": {"good_pieces": 1, "defect_pieces": 0}},
+            {"task_id": prep.task_id, "line_id": prep.id,
+             "report": {"good_pieces": 20, "defect_pieces": 0}},
+        ])
+        assert rollback.status_code >= 400, rollback.text
+        assert monitor_row(downstream)["good"] == 0
         assert hub_row()["returned"] == 2
         available = sum(float(unit.quantity_pieces) for unit in db.query(PartUnit).filter_by(
             part_id=part.id, stage_id=stages[-1].id, status=PartUnitStatus.VYDAN_UCHASTKU,
         ))
         assert available == 9
+        preview = success(client.post("/api/production-report-input-preview", json=[downstream.id]))
+        assert preview[str(downstream.id)]["available"] == 9
         success(send(downstream, 9))
         assert monitor_row(downstream)["blocked_pieces"] == 1
         success(send(final_line, 1))
@@ -218,6 +236,7 @@ def test_replacement_report_flow_moves_panels_and_updates_monitor(monkeypatch):
         assert hub_row()["returned"] == 3
         success(send(downstream, 1))
         assert monitor_row(downstream)["good"] == 10
+        assert monitor_row(downstream)["prepared_pieces"] == 10
         db.rollback()
 
 

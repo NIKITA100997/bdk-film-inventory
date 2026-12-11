@@ -130,3 +130,31 @@ def test_release_freezes_operation_order_component_dependencies_and_site():
         assert route_version(new_first) != old_version
         assert surfaces(old_last, old_first, old_part, "First", "Part", site_b.name) == "Last"
         assert surfaces(new_first, new_last, new_part, "Last renamed", "Part", site_b.name) == "First renamed"
+
+
+def test_component_consumed_by_another_component_is_not_ready_to_glue(monkeypatch):
+    from types import SimpleNamespace
+    from app.services import route_dependencies
+
+    stages = {
+        10: SimpleNamespace(part_id=101, sequence_order=10, name="Saw"),
+        20: SimpleNamespace(part_id=102, sequence_order=20, name="Lamination"),
+        25: SimpleNamespace(part_id=102, sequence_order=25, name="Milling after lamination"),
+        30: SimpleNamespace(part_id=None, sequence_order=30, name="Glue"),
+    }
+    rows = {i: SimpleNamespace(id=i) for i in stages}
+    chains = SimpleNamespace(lines=list(rows.values()), stage_of=stages, task_of=rows,
+                             chains={(1, 101): [rows[10]], (1, 102): [rows[20], rows[25]], (1, None): [rows[30]]})
+    monkeypatch.setattr(route_dependencies, "order_chains", lambda *_: chains)
+    monkeypatch.setattr(route_dependencies, "route_predecessors", lambda *_: {20: {10}, 25: {20}, 30: {25}})
+    monkeypatch.setattr(route_dependencies, "operation_site", lambda *_, **__: "North")
+
+    result = route_dependencies.route_links(None, [object()], set(rows))
+    assert result[10].terminal is False
+    assert result[20].terminal is False
+    assert result[25].terminal is True
+    assert route_dependencies.completed_preparation_quantity(result[20], 80, 80) == 0
+    assert route_dependencies.completed_preparation_quantity(result[25], 80, 0) == 0
+    assert route_dependencies.completed_preparation_quantity(result[25], 80, 85) == 80
+    assert result[30].terminal is True
+    assert [parent.line_id for parent in result[20].previous] == [10]

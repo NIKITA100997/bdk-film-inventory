@@ -1,4 +1,6 @@
 import { useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { apiClient } from "../../../../api/client";
 import { Alert, Button, Space, Tag, Tooltip, Typography } from "antd";
 import type { MonitorArea, MonitorOrder, MonitorRow } from "../../../../api/productionMonitor";
 import GroupedTable, { type GroupColumn } from "../../../../components/GroupedTable";
@@ -87,8 +89,8 @@ function getReadyToGlue(l: LineRec, opsList: string[]): {
   const allRows = Object.values(l.ops).flat();
   if (allRows.length && allRows.every((r) => r.route_terminal != null)) {
     const finalRows = allRows.filter((r) => r.route_terminal);
-    const completed = (r: MonitorRow) => r.closed ? r.plan : Math.min(r.good, r.plan);
-    const readyPcs = finalRows.reduce((sum, r) => sum + completed(r), 0);
+    const completed = (r: MonitorRow) => Math.min(r.good, r.plan);
+    const readyPcs = finalRows.reduce((sum, r) => sum + (r.prepared_pieces ?? completed(r)), 0);
     const readySets = isPanel ? Math.floor(readyPcs / 2) : readyPcs;
     const final = [...new Set(finalRows.map((r) => r.operation))].join(", ");
     const laminatedPcs = allRows.filter((r) => r.operation_role === "film").reduce((sum, r) => sum + completed(r), 0);
@@ -107,11 +109,8 @@ function getReadyToGlue(l: LineRec, opsList: string[]): {
   if (isPanel) {
     // Для панелей детали могут иметь разный маршрут:
     // Модели с рисунком идут на фрезеровку после ламинации, а глухие (напр. Щ-12) готовы к склейке сразу после ламинации!
-    const millingRows = l.ops["Фрезеровка ламинир."] || [];
-    const lamRows = [
-      ...(l.ops["Ламинация (Фабрика)"] || []),
-      ...(l.ops["Ламинация (прессы)"] || []),
-    ];
+    const millingRows = l.ops["Фрезеровка после ламинации"] ?? l.ops["Фрезеровка ламинир."] ?? [];
+    const lamRows = Object.values(l.ops).flat().filter((r) => r.operation_role === "film" || /^(ламинац|окутк)/i.test(r.operation ?? ""));
 
     const laminatedPcs = lamRows.reduce((s, r) => s + (r.closed ? r.plan : Math.min(r.good, r.plan)), 0);
 
@@ -142,7 +141,7 @@ function getReadyToGlue(l: LineRec, opsList: string[]): {
 
     const readySets = Math.floor(readyPcs / 2);
     const millingGood = millingRows.reduce((s, r) => s + (r.closed ? r.plan : Math.min(r.good, r.plan)), 0);
-    const formula = `Готово облицовочных панелей к склейке: ${r2(readyPcs)} шт. (на 1 дверь 2 панели = ${readySets} компл. дверей).\n• Сдано на ламинации: ${r2(laminatedPcs)} шт.\n• Сдано на фрезеровке: ${r2(millingGood)} шт.`;
+    const formula = `Готово облицовочных панелей к склейке: ${r2(readyPcs)} шт..\n• Сдано на ламинации: ${r2(laminatedPcs)} шт.\n• Сдано на фрезеровке: ${r2(millingGood)} шт.`;
 
     return { readyPcs, readySets, isPanel: true, formula, laminatedPcs };
   }
@@ -231,7 +230,11 @@ export default function PrepView({
     const opsList = [...seqOf.entries()].sort((a, b) => a[1] - b[1] || a[0].localeCompare(b[0], "ru")).map(([k]) => k);
     for (const l of map.values()) {
       const firstOp = opsList.find((op) => l.ops[op]?.length);
-      l.qty = firstOp ? l.ops[firstOp].reduce((s, r) => s + r.plan, 0) : 0;
+      const routeRows = Object.values(l.ops).flat();
+      const terminal = routeRows.filter((r) => r.route_terminal);
+      l.qty = routeRows.every((r) => r.route_terminal != null)
+        ? terminal.reduce((sum, r) => sum + r.plan, 0)
+        : firstOp ? l.ops[firstOp].reduce((sum, r) => sum + r.plan, 0) : 0;
       const lastOp = [...opsList].reverse().find((op) => l.ops[op]?.length);
       l.left = lastOp ? l.ops[lastOp].reduce((s, r) => s + (r.closed ? 0 : Math.max(0, r.plan - r.good)), 0) : 0;
     }
@@ -282,23 +285,26 @@ export default function PrepView({
         framesPlan += l.qty;
       }
     }
-    const doorSetsReady = Math.min(
-      framesPlan > 0 ? framesReady : Infinity,
-      panelsPlan > 0 ? Math.floor(panelsReady / 2) : Infinity,
-    );
-    const doorSetsTotal = Math.min(
-      framesPlan > 0 ? framesPlan : Infinity,
-      panelsPlan > 0 ? Math.floor(panelsPlan / 2) : Infinity,
-    );
-    return {
-      framesReady,
-      framesPlan,
-      panelsReady,
-      panelsPlan,
-      doorSetsReady: doorSetsReady !== Infinity ? doorSetsReady : 0,
-      doorSetsTotal: doorSetsTotal !== Infinity ? doorSetsTotal : 0,
-    };
+    return { framesReady, framesPlan, panelsReady, panelsPlan };
   }, [data, ops]);
+
+  const visibleOrderIds = new Set(data.map((line) => line.order_id));
+  const glueLines = orderRows.filter((row) => row.order_id != null && visibleOrderIds.has(row.order_id)
+    && !row.closed && row.good < row.plan && /склейка/i.test(row.operation ?? ""));
+  const glueIds = glueLines.map((row) => row.task_line_id);
+  const gluePreview = useQuery({
+    queryKey: ["production-report-input-preview", glueIds, "glue"],
+    queryFn: async ({ signal }) => (await apiClient.post<Record<number, {
+      available: number; tracks_input: boolean; previous_warning: boolean;
+    }>>("/production-report-input-preview", glueIds, { signal })).data,
+    enabled: false,
+  });
+  const allGlueInputsTracked = gluePreview.data != null && glueIds.every((id) => gluePreview.data[id]?.tracks_input);
+  const glueReady = glueIds.reduce((sum, id) => {
+    const input = gluePreview.data?.[id];
+    return sum + (input && !input.previous_warning ? input.available : 0);
+  }, 0);
+
 
   if (!lines.length)
     return <>{filterBar}<Alert type="info" showIcon title="Нет заданий на каркасы и панели под щитовые двери по выбранным фильтрам" /></>;
@@ -382,11 +388,11 @@ export default function PrepView({
     ),
     {
       key: "toglue",
-      title: <span style={{ whiteSpace: "normal", fontSize: 12 }}>Готово к склейке</span>,
+      title: <span style={{ whiteSpace: "normal", fontSize: 12 }}>ПФ завершили подготовку</span>,
       width: 150,
       align: "right",
       render: (_, l) => {
-        const { readyPcs, readySets, isPanel, formula, laminatedPcs } = getReadyToGlue(l, ops);
+        const { readyPcs, isPanel, formula, laminatedPcs } = getReadyToGlue(l, ops);
         const isFrame = /каркас/i.test(l.invoice) || /каркас/i.test(l.source);
         if (readyPcs <= 0 && (!isPanel || !laminatedPcs)) return <span style={{ color: "#bfbfbf" }}>0</span>;
         const isFull = readyPcs >= l.qty - 1e-6;
@@ -409,7 +415,7 @@ export default function PrepView({
               <span>К: <b>{r2(readyPcs)}</b>/{r2(l.qty)}</span>
             ) : (
               <span>
-                П: <b>{r2(readyPcs)}</b>/{r2(l.qty)} ({readySets} дв.)
+                П: <b>{r2(readyPcs)}</b>/{r2(l.qty)} шт.
                 {laminatedPcs > readyPcs && (
                   <span style={{ fontSize: 10, opacity: 0.85, marginLeft: 2 }}>[лам:{r2(laminatedPcs)}]</span>
                 )}
@@ -433,23 +439,16 @@ export default function PrepView({
             fPlan += l.qty;
           }
         }
-        const doorSets = Math.min(
-          fPlan > 0 ? fReady : Infinity,
-          pPlan > 0 ? Math.floor(pReady / 2) : Infinity,
-        );
-        const res = doorSets !== Infinity ? doorSets : 0;
         if (fPlan > 0 && pPlan === 0) {
           return <b>К: {r2(fReady)}/{r2(fPlan)}</b>;
         }
         if (pPlan > 0 && fPlan === 0) {
-          return <b>П: {r2(pReady)}/{r2(pPlan)} ({Math.floor(pReady / 2)} дв.)</b>;
+          return <b>П: {r2(pReady)}/{r2(pPlan)} шт.</b>;
         }
         return (
           <div style={{ fontVariantNumeric: "tabular-nums", fontSize: 11, lineHeight: 1.2 }}>
             <span>К: <b>{r2(fReady)}</b>/{r2(fPlan)}</span> · <span>П: <b>{r2(pReady)}</b>/{r2(pPlan)}</span>
-            <Tag color={res > 0 ? "green" : "default"} style={{ marginLeft: 4, marginInlineEnd: 0, padding: "0 4px", fontSize: 10, lineHeight: "14px" }}>
-              {res} компл
-            </Tag>
+
           </div>
         );
       },
@@ -458,7 +457,7 @@ export default function PrepView({
 
   return (
     <Space orientation="vertical" size="small" style={{ width: "100%" }}>
-      {orderSummary.doorSetsTotal > 0 && (
+      {(orderSummary.framesPlan > 0 || orderSummary.panelsPlan > 0) && (
         <div
           style={{
             background: "#f6ffed",
@@ -476,16 +475,25 @@ export default function PrepView({
             <Typography.Text strong style={{ fontSize: 13, color: "#237804" }}>
               {hideDone ? "Готовность к склейке по заказам в работе" : "Готовность к склейке, включая готовые заказы"}
             </Typography.Text>
-            <span style={{ fontSize: 13, marginLeft: 8 }}>
-              <b>{orderSummary.doorSetsReady}</b> из <b>{orderSummary.doorSetsTotal} комплектов дверей</b>{" "}
-              ({orderSummary.doorSetsTotal > 0 ? Math.round((orderSummary.doorSetsReady / orderSummary.doorSetsTotal) * 100) : 100}%)
-            </span>
+
           </div>
           <div style={{ fontSize: 12, color: "#595959", display: "flex", gap: 16 }}>
             <span>• Каркасы (собрано): <b>{r2(orderSummary.framesReady)}</b> из {r2(orderSummary.framesPlan)} шт</span>
-            <span>• Облицовочные панели: <b>{r2(orderSummary.panelsReady)}</b> из {r2(orderSummary.panelsPlan)} шт (по 2 на дверь = {r2(Math.floor(orderSummary.panelsReady / 2))} компл.)</span>
+            <span>• Облицовочные панели: <b>{r2(orderSummary.panelsReady)}</b> из {r2(orderSummary.panelsPlan)} шт</span>
           </div>
         </div>
+      )}
+
+      {glueIds.length > 0 && glueIds.length <= 500 && (
+        <Space wrap>
+          <Button onClick={() => gluePreview.refetch()} loading={gluePreview.isFetching}>
+            Проверить комплекты к склейке по партиям
+          </Button>
+          {gluePreview.isError && <Typography.Text type="danger">Не удалось проверить партии ПФ</Typography.Text>}
+          {gluePreview.isSuccess && (allGlueInputsTracked
+            ? <b>Сейчас можно склеить {glueReady} шт. по показанным запускам</b>
+            : <Typography.Text type="secondary">Часть комплектующих не учитывается партиями. Точный итог недоступен.</Typography.Text>)}
+        </Space>
       )}
 
       <div style={{ display: "flex", flexWrap: "wrap", columnGap: 16, rowGap: 4, minWidth: 0 }}>

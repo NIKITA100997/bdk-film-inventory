@@ -98,6 +98,9 @@ class MoveRow(BaseModel):
     invoice_no: str | None
     order_id: int | None
     shipment_id: int | None
+    report_id: int | None
+    order_line_id: int | None
+    transfer_key: str | None
     note: str | None
     user_name: str | None
 
@@ -112,7 +115,7 @@ def moves(limit: int = 500, db: Session = Depends(get_db), user: User = Depends(
         MoveRow(
             id=m.id, occurred_at=m.occurred_at, kind=m.kind, item_id=m.item_id, item_name=items.get(m.item_id, ""), qty=float(m.qty),
             site_name=sites.get(m.site_id), invoice_no=m.invoice_no, order_id=ols.get(m.order_line_id) if m.order_line_id else None,
-            shipment_id=m.shipment_id, note=m.note, user_name=users.get(m.user_id),
+            shipment_id=m.shipment_id, report_id=m.report_id, order_line_id=m.order_line_id, transfer_key=m.transfer_key, note=m.note, user_name=users.get(m.user_id),
         )
         for m in rows
     ]
@@ -414,11 +417,14 @@ def transfer(payload: TransferIn, db: Session = Depends(get_db), user: User = De
     ol = db.get(ProductionOrderLine, payload.order_line_id) if payload.order_line_id else None
     sites, _ = _names(db)
     note = payload.note or f"{sites.get(payload.from_site_id, 'без площадки')} → {to_site.name}"
+    from uuid import uuid4
+
+    transfer_key = str(uuid4())
     for site_id, qty in ((payload.from_site_id, -payload.qty), (payload.to_site_id, payload.qty)):
         db.add(
             FgMove(
                 item_id=payload.item_id, qty=qty, kind=FG_TRANSFER, site_id=site_id, order_line_id=payload.order_line_id,
-                invoice_no=ol.invoice_no if ol else None, note=note, user_id=user.id,
+                invoice_no=ol.invoice_no if ol else None, note=note, user_id=user.id, transfer_key=transfer_key,
             )
         )
     db.commit()

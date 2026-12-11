@@ -1,4 +1,6 @@
+import ReportMovements from "./ReportMovements";
 import { ReplacementDialog } from "./monitor/DefectReports";
+import DefectHub from "./monitor/DefectHub";
 import StripPoolAdjustModal from "../../../components/StripPoolAdjustModal";
 import { useState } from "react";
 import OverProductionTag, { overExcess } from "../../../components/OverProductionTag";
@@ -326,13 +328,11 @@ function TaskCardBody({
                 Исходное задание №{card.replacement_origin_task_id}
               </Button>
             )}
-            {!!card?.replacement_task_ids?.length && (
-              <Space wrap>
-                Замена брака
-                {card.replacement_task_ids.map((id) => (
-                  <Button key={id} type="link" onClick={() => onGo(id)}>Задание №{id}</Button>
-                ))}
-              </Space>
+            {(card?.replacement_origin_task_id || !!card?.replacement_task_ids?.length) && (
+              <details open>
+                <summary>Маршрут замены брака</summary>
+                <DefectHub taskId={id} onOpenTask={onGo} />
+              </details>
             )}
             <Space wrap size={[8, 4]}>
               <UiBadge color={t.is_active ? "blue" : "default"}>{t.is_active ? "в работе" : "в архиве"}</UiBadge>
@@ -1289,6 +1289,7 @@ function PlanTab({ t }: { t: ProductionTask }) {
 function HistoryTab({ reports, loading, canSeeReplacement }: {
   reports: TaskCardReport[]; loading: boolean; canSeeReplacement: boolean;
 }) {
+  const [traceReport, setTraceReport] = useState<number | null>(null);
   const [replacementReport, setReplacementReport] = useState<number | null>(null);
   if (!loading && !reports.length) return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Отчётов по заданию ещё не было" />;
   return (
@@ -1318,6 +1319,7 @@ function HistoryTab({ reports, loading, canSeeReplacement }: {
               {canSeeReplacement && r.defect_pieces > 0 && (
                 <Button size="small" onClick={() => setReplacementReport(r.id)}>Замена брака</Button>
               )}
+              <Button size="small" onClick={() => setTraceReport(r.id)}>Движения</Button>
               {r.material_unit_id && <UiBadge color="blue">рулон №{r.material_unit_id}</UiBadge>}
               {r.note && <Typography.Text type="secondary">{r.note}</Typography.Text>}
             </Space>
@@ -1325,6 +1327,7 @@ function HistoryTab({ reports, loading, canSeeReplacement }: {
         },
       ]}
     />
+    {traceReport != null && <ReportMovements id={traceReport} onClose={() => setTraceReport(null)} onOpenReport={setTraceReport} />}
     {replacementReport != null && (
       <ReplacementDialog reportId={replacementReport}
         onClose={() => setReplacementReport(null)} onGo={() => setReplacementReport(null)} />

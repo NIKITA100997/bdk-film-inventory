@@ -3,7 +3,10 @@ from app.db.session import SessionLocal
 from app.models.areas import Area
 from app.models.dictionaries import Part, PartStage
 from app.models.items import Item, ItemComponent, ItemKind, ItemType
-from app.models.part_units import PartUnit, PartUnitStatus
+from app.models.part_units import PartUnit, PartUnitEvent, PartUnitStatus
+from app.models.production import ProductionTask, ProductionTaskLine
+from app.models.production_orders import ProductionOrder
+from app.services.report_input_preview import report_input_preview
 from app.models.users import User
 from app.services.production_orders import consume_components_at_operation
 
@@ -103,17 +106,39 @@ def test_cross_area_lamination_consumption():
         db.add(comp_rule)
         db.flush()
 
-        # Execute consumption at fabrika for 60 pcs
-        written = consume_components_at_operation(
-            db, stage=parent_stage, area="fabrika", quantity=60, user_id=user.id
-        )
+        order = ProductionOrder(name="QA 563", created_by=user.id)
+        db.add(order)
+        db.flush()
+        task = ProductionTask(name="QA lamination", area="fabrika", production_order_id=order.id, created_by=user.id)
+        db.add(task)
+        db.flush()
+        rows = [
+            ProductionTaskLine(task=task, part_id=parent_part.id, part_stage_id=parent_stage.id,
+                               quantity_pieces=40, width_mm=710, length_m=2.01, part_name=parent_part.name)
+            for _ in range(2)
+        ]
+        db.add_all(rows)
+        db.flush()
 
-        assert len(written) == 1
-        written_unit, qty = written[0]
-        assert qty == 60.0
-        # The remaining unit in DB should have 20 pcs
+        # 40 in the order plan, only 30 physically left after prior reports.
+        consume_components_at_operation(db, stage=parent_stage, area="fabrika", quantity=50, user_id=user.id)
+        preview = report_input_preview(db, rows)
+        assert preview[rows[0].id]["available"] == 30
+        assert preview[rows[1].id]["available"] == 0
+        assert preview[rows[0].id]["remaining"] == 40
         db.refresh(unit)
-        assert float(unit.quantity_pieces) == 20.0
+        assert float(unit.quantity_pieces) == 30
+
+        with pytest.raises(ValueError, match="30"):
+            consume_components_at_operation(db, stage=parent_stage, area="fabrika", quantity=40, user_id=user.id)
+        [(written_unit, qty)] = consume_components_at_operation(
+            db, stage=parent_stage, area="fabrika", quantity=30, user_id=user.id,
+            task_id=task.id, task_line_id=rows[0].id,
+        )
+        assert qty == 30
+        assert db.query(PartUnitEvent).filter_by(
+            part_unit_id=written_unit.id, production_task_line_id=rows[0].id, quantity_delta=-30,
+        ).count() == 1
 
     finally:
         db.rollback()

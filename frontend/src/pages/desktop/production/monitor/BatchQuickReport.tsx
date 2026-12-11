@@ -1,15 +1,23 @@
 import { useMemo, useState } from "react";
 import { Alert, Button, InputNumber, Segmented, Select, Space, Tag, Typography, message } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { createTaskLineReportsBatch } from "../../../../api/production";
+
+import { apiClient } from "../../../../api/client";
 import type { MonitorRow } from "../../../../api/productionMonitor";
 import { listWriteOffReasons } from "../../../../api/writeOffReasons";
 import { apiErrorMessage } from "../../../../utils/apiError";
 import { ReportCancelled, sendReportWithConfirm } from "../../../../utils/reportConfirm";
 import { newOpKey } from "../../../../utils/opKey";
-import { reportRowDetails } from "./reportRowDetails";
+import { reportRowDetails, reportRowTitle } from "./reportRowDetails";
 import QuickReport from "./QuickReport";
 import DecorThumbnail from "../../../../components/DecorThumbnail";
+
+type InputPreview = {
+  remaining: number;
+  available: number;
+  previous: { operation: string; site: string | null; good: number }[];
+  previous_warning: boolean;
+};
 
 const r2 = (v: number) => Math.round(v * 100) / 100;
 
@@ -88,7 +96,7 @@ export default function BatchQuickReport({
   const hasPanelSides = rows.some((r) => /_[12]$/.test(r.program || ""));
   const [showGroups, setShowGroups] = useState(hasPanelSides);
   const [groupInputs, setGroupInputs] = useState<Record<string, { good: number | null; defect: number | null; reason?: string }>>({});
-  const [filterTab, setFilterTab] = useState<"all" | "open" | "done">("all");
+  const [filterTab, setFilterTab] = useState<"all" | "open" | "done">("open");
 
   const doneRows = useMemo(() => rows.filter((r) => r.closed || r.good >= r.plan), [rows]);
   const displayedRows = useMemo(() => {
@@ -96,6 +104,23 @@ export default function BatchQuickReport({
     if (filterTab === "done") return doneRows;
     return rows;
   }, [rows, openRows, doneRows, filterTab]);
+
+  const lineIds = openRows.map((row) => row.task_line_id);
+  const inputPreview = useQuery({
+    queryKey: ["production-report-input-preview", lineIds],
+    queryFn: async ({ signal }) => (await apiClient.post<Record<number, InputPreview>>(
+      "/production-report-input-preview", lineIds, { signal },
+    )).data,
+    enabled: lineIds.length > 0,
+  });
+  const availableForReport = (row: MonitorRow) => {
+    if (row.closed || (lineIds.length && !inputPreview.isSuccess)) return 0;
+    const blocked = row.blocked_pieces ?? 0;
+    const remaining = Math.max(0, row.plan - row.good - (blocked ? row.defect + blocked : 0));
+    const preview = inputPreview.data?.[row.task_line_id];
+    return Math.min(remaining, preview?.available ?? remaining);
+  };
+  const totalAvailable = r2(openRows.reduce((n, row) => n + availableForReport(row), 0));
 
   const rq = useQuery({
     queryKey: ["write-off-reasons", "production"],
@@ -118,7 +143,7 @@ export default function BatchQuickReport({
       g.plan += r.plan;
       const done = r.closed ? r.plan : Math.min(r.good, r.plan);
       g.good += done;
-      g.left += Math.max(0, r.plan - done);
+      g.left += availableForReport(r);
     }
     return [...map.values()].map((g) => ({
       ...g,
@@ -126,92 +151,57 @@ export default function BatchQuickReport({
       good: r2(g.good),
       left: r2(g.left),
     }));
-  }, [rows]);
+  }, [rows, inputPreview.data, inputPreview.isSuccess]);
 
-  const availableForReport = (row: MonitorRow) => {
-    const blocked = row.blocked_pieces ?? 0;
-    return Math.max(0, row.plan - row.good - (blocked ? row.defect + blocked : 0));
-  };
-
-  const sendBatch = async (targets: MonitorRow[], gQty: number, dQty: number, dReason?: string) => {
+  const planBatch = (targets: MonitorRow[], gQty: number, dQty: number, dReason?: string) => {
     let remGood = gQty;
     let remDefect = dQty;
-    const hasHold = targets.some((row) => row.blocked_pieces);
-    const activeTargets = targets.filter((row) => !row.closed && availableForReport(row) > 0);
-    if (hasHold && gQty + dQty > activeTargets.reduce((sum, row) => sum + availableForReport(row), 0)) {
-      throw new Error("Часть деталей ожидает замену. Укажите количество в пределах доступного остатка");
+    const pool = targets.filter((row) => availableForReport(row) > 0);
+    if (gQty + dQty > pool.reduce((sum, row) => sum + availableForReport(row), 0) + 1e-8) {
+      throw new Error("Количество превышает доступный остаток. Уточните наличие ПФ по строкам");
     }
-    const pool = activeTargets.length > 0 ? activeTargets : targets;
-
-    for (const r of pool) {
-      if (remGood <= 0 && remDefect <= 0) break;
-      const lineLeft = availableForReport(r);
-      const g = lineLeft > 0 ? Math.min(remGood, lineLeft) : remGood;
-      const d = lineLeft > 0 ? Math.min(remDefect, lineLeft - g) : remDefect;
-
-      remGood -= g;
-      remDefect -= d;
-
-      if (g > 0 || d > 0) {
-        const opKey = newOpKey();
-        await sendReportWithConfirm((confirmed, closePreviousStages) =>
-          createTaskLineReportsBatch(
-            r.task_id,
-            r.task_line_id,
-            [
-              {
-                assignment_id: null,
-                good_pieces: g,
-                defect_pieces: d,
-                defect_reason: d > 0 ? dReason : undefined,
-                confirmed,
-                close_previous_stages: closePreviousStages,
-              },
-            ],
-            opKey,
-          ),
-        );
-      }
-    }
-
-    if (remGood > 0 || remDefect > 0) {
-      const lastRow = pool[pool.length - 1];
-      if (lastRow) {
-        const opKey = newOpKey();
-        await sendReportWithConfirm((confirmed, closePreviousStages) =>
-          createTaskLineReportsBatch(
-            lastRow.task_id,
-            lastRow.task_line_id,
-            [
-              {
-                assignment_id: null,
-                good_pieces: remGood,
-                defect_pieces: remDefect,
-                defect_reason: remDefect > 0 ? dReason : undefined,
-                confirmed,
-                close_previous_stages: closePreviousStages,
-              },
-            ],
-            opKey,
-          ),
-        );
-      }
-    }
+    return pool.flatMap((row) => {
+      const capacity = availableForReport(row);
+      const g = Math.min(remGood, capacity);
+      const d = Math.min(remDefect, capacity - g);
+      remGood = r2(remGood - g);
+      remDefect = r2(remDefect - d);
+      return g + d > 0 ? [{
+        task_id: row.task_id, line_id: row.task_line_id,
+        report: { good_pieces: g, defect_pieces: d, defect_reason: d > 0 ? dReason : undefined },
+      }] : [];
+    });
   };
+
+  const submitBatch = async (entries: ReturnType<typeof planBatch>) => {
+    const opKey = newOpKey();
+    await sendReportWithConfirm((confirmed, closePreviousStages) =>
+      apiClient.post("/production-quick-reports", entries.map((entry) => ({
+        ...entry,
+        report: { ...entry.report, confirmed, close_previous_stages: closePreviousStages },
+      })), { headers: { "Idempotency-Key": opKey } }),
+    );
+  };
+
+  const sendBatch = (targets: MonitorRow[], gQty: number, dQty: number, dReason?: string) =>
+    submitBatch(planBatch(targets, gQty, dQty, dReason));
 
   const saveTotal = useMutation({
     mutationFn: async () => {
-      await sendBatch(openRows.length > 0 ? openRows : rows, good ?? 0, defect ?? 0, reason);
+      await sendBatch(openRows, good ?? 0, defect ?? 0, reason);
     },
     onSuccess: () => {
       message.success(`Отчёт сохранён: ${good ?? 0} годных${defect ? `, брак ${defect}` : ""}`);
       setGood(null);
       setDefect(null);
       setReason(undefined);
+      qc.invalidateQueries({ queryKey: ["production-report-input-preview"] });
       qc.invalidateQueries({ queryKey: ["production-monitor"] });
       onDone?.();
     },
     onError: (e) => {
+      qc.invalidateQueries({ queryKey: ["production-report-input-preview"] });
+      qc.invalidateQueries({ queryKey: ["production-monitor"] });
       if (e instanceof ReportCancelled) return;
       message.error(apiErrorMessage(e, "Отчёт не сохранён"));
     },
@@ -231,6 +221,7 @@ export default function BatchQuickReport({
       const nextInputs = { ...groupInputs };
       delete nextInputs[gKey];
       setGroupInputs(nextInputs);
+      qc.invalidateQueries({ queryKey: ["production-report-input-preview"] });
       qc.invalidateQueries({ queryKey: ["production-monitor"] });
       qc.invalidateQueries({ queryKey: ["production-tasks"] });
       // Если больше ничего не заполнено, закрываем форму
@@ -240,6 +231,8 @@ export default function BatchQuickReport({
       }
     },
     onError: (e) => {
+      qc.invalidateQueries({ queryKey: ["production-report-input-preview"] });
+      qc.invalidateQueries({ queryKey: ["production-monitor"] });
       if (e instanceof ReportCancelled) return;
       message.error(apiErrorMessage(e, "Отчёт не сохранён"));
     },
@@ -273,25 +266,25 @@ export default function BatchQuickReport({
 
   const saveAllGroups = useMutation({
     mutationFn: async () => {
-      for (const g of filledGroups) {
-        const inp = groupInputs[g.key] || {};
-        const gGood = inp.good ?? 0;
-        const gDefect = inp.defect ?? 0;
-        if (gGood > 0 || gDefect > 0) {
-          await sendBatch(g.rows, gGood, gDefect, inp.reason || reason);
-        }
-      }
+      const entries = filledGroups.flatMap((group) => {
+        const input = groupInputs[group.key] || {};
+        return planBatch(group.rows, input.good ?? 0, input.defect ?? 0, input.reason || reason);
+      });
+      await submitBatch(entries);
     },
     onSuccess: () => {
       message.success(
         `Сдано по ${filledGroups.length} группам: ${totalFilledGood} годных${totalFilledDefect ? `, брак: ${totalFilledDefect}` : ""}`
       );
       setGroupInputs({});
+      qc.invalidateQueries({ queryKey: ["production-report-input-preview"] });
       qc.invalidateQueries({ queryKey: ["production-monitor"] });
       qc.invalidateQueries({ queryKey: ["production-tasks"] });
       onDone?.();
     },
     onError: (e) => {
+      qc.invalidateQueries({ queryKey: ["production-report-input-preview"] });
+      qc.invalidateQueries({ queryKey: ["production-monitor"] });
       if (e instanceof ReportCancelled) return;
       message.error(apiErrorMessage(e, "Отчёт по группам не сохранён"));
     },
@@ -312,7 +305,7 @@ export default function BatchQuickReport({
     return <QuickReport row={rows[0]} onDone={onDone} />;
   }
 
-  const validTotal = ((good ?? 0) > 0 || (defect ?? 0) > 0) && (!(defect ?? 0) || !!reason);
+  const validTotal = (good ?? 0) + (defect ?? 0) <= totalAvailable && ((good ?? 0) > 0 || (defect ?? 0) > 0) && (!(defect ?? 0) || !!reason);
 
   return (
     <Space orientation="vertical" size={8} style={{ width: "100%" }}>
@@ -377,35 +370,42 @@ export default function BatchQuickReport({
                   <div style={{ minWidth: 0, flex: 1 }}>
                     <div
                       style={{
-                        fontSize: 12,
+                        fontSize: 14,
                         fontWeight: 500,
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        whiteSpace: "nowrap",
                         color: isDone ? "#237804" : undefined,
                       }}
-                      title={r.position}
+                      title={reportRowTitle(r)}
                     >
-                      {r.position}
+                      {reportRowTitle(r)}
                     </div>
-                    {sub && <div style={{ fontSize: 10, color: "#8c8c8c" }}>{sub}</div>}
+                    {sub && <div style={{ fontSize: 12, color: "#595959" }}>{sub}</div>}
+                    {!isDone && inputPreview.data?.[r.task_line_id] && <div>
+                      {inputPreview.data[r.task_line_id].previous.map((dep, index) => (
+                        <div key={index}>{dep.operation}{dep.site ? ` · ${dep.site}` : ""} · сдано {dep.good} шт</div>
+                      ))}
+                      {inputPreview.data[r.task_line_id].previous_warning && <Tag color="warning">Проверьте предыдущий этап</Tag>}
+                      <Tag color={availableForReport(r) < rem ? "warning" : "success"}>
+                        ПФ доступно {availableForReport(r)} из {rem} шт
+                      </Tag>
+                      {!!r.blocked_pieces && <Tag color="processing">В замене {r.blocked_pieces} шт</Tag>}
+                    </div>}
                   </div>
                   <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
                     <Tag
                       color={isDone ? "green" : isPart ? "orange" : "default"}
                       style={{ margin: 0, fontSize: 11, fontVariantNumeric: "tabular-nums" }}
                     >
-                      {isDone ? `✓ Сдано ${r2(r.good)}/${r2(r.plan)}` : `${r2(r.good)}/${r2(r.plan)} (ост. ${rem})`}
+                      {isDone ? `✓ Сдано ${r2(Math.min(r.good, r.plan))}/${r2(r.plan)}` : `${r2(r.good)}/${r2(r.plan)} (ост. ${rem})`}
                     </Tag>
                     {!isDone && !hasPanelSides && availableForReport(r) > 0 && (
                       <Button
                         size="small"
                         type="link"
                         style={{ padding: "0 2px", fontSize: 11 }}
-                        title={`Отчёт по позиции: ${r.position}`}
+                        title={`Отчёт по позиции: ${reportRowTitle(r)}`}
                         onClick={() => setSelectedLineId(r.task_line_id)}
                       >
-                        +{r2(availableForReport(r))}
+                        Отчитаться · {r2(availableForReport(r))}
                       </Button>
                     )}
                   </div>
@@ -416,6 +416,9 @@ export default function BatchQuickReport({
         </div>
       </div>
 
+      {inputPreview.isPending && lineIds.length > 0 && <Alert type="info" showIcon message="Проверяем доступные партии ПФ" />}
+      {inputPreview.isError && <Alert type="error" showIcon message="Не удалось проверить доступность ПФ"
+        action={<Button onClick={() => inputPreview.refetch()}>Повторить</Button>} />}
       {/* Быстрое внесение всей суммы */}
       {totalLeft <= 0 ? (
         <Alert type="success" showIcon message="Все позиции этой операции полностью выполнены!" style={{ fontSize: 12 }} />
@@ -473,9 +476,9 @@ export default function BatchQuickReport({
             >
               Сохранить всё ({good ?? 0} шт)
             </Button>
-            {totalLeft > 0 && (
-              <Button size="small" type="link" style={{ padding: 0 }} onClick={() => setGood(totalLeft)}>
-                сдать всё ({totalLeft} шт)
+            {totalAvailable > 0 && (
+              <Button size="small" type="link" style={{ padding: 0 }} onClick={() => setGood(totalAvailable)}>
+                Подставить доступное ({totalAvailable} шт)
               </Button>
             )}
           </div>

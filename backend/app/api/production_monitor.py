@@ -22,7 +22,7 @@ from app.models.production import PlanSlot, ProductionTask, ProductionTaskLine, 
 from app.models.production_orders import ORDER_RELEASED, ProductionOrder, ProductionOrderLine
 from app.models.sites import Site
 from app.schemas.production import RouteDependency
-from app.services.route_dependencies import route_links
+from app.services.route_dependencies import completed_preparation_quantity, route_links
 from app.services.route_snapshot import operation_site, stage_for_line, task_site
 from app.services.door_cols import door_cols
 from app.services.item_attrs import effective_direction
@@ -111,6 +111,7 @@ class MonitorRow(BaseModel):
     route_dependencies: list[RouteDependency] | None = None
     operation_role: str | None = None
     route_terminal: bool | None = None
+    prepared_pieces: float | None = None
     part_id: int | None = None
     task_name: str | None = None
     quick: bool = False
@@ -393,6 +394,9 @@ def production_monitor(include_done: bool = False, db: Session = Depends(get_db)
                 op_seq=op_sequence,
                 route_dependencies=routes[ln.id].previous if ln.id in routes else None,
                 route_terminal=routes[ln.id].terminal if ln.id in routes else None,
+                prepared_pieces=completed_preparation_quantity(
+                    routes.get(ln.id), float(ln.quantity_pieces), g + sum(credits.get(ln.id, {}).values()),
+                ),
                 operation_role=stage_obj.role if stage_obj else None,
                 part_id=ln.part_id, task_name=t.name,
                 film_deficit_m=round(deficit_aggregates.get(ln.id, 0.0) * float(ln.length_m), 2) if ln.material_id and float(ln.length_m) > 0 else 0.0,

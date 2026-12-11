@@ -56,7 +56,7 @@ export function buildLines(rows: MonitorRow[], orders: MonitorOrder[], areas: Mo
   for (const r of rows) {
     if (r.part_id != null && r.order_id != null) {
       const opLow = (r.operation || "").toLowerCase();
-      if (r.area === "frezerovka_laminirovannykh_paneley" || opLow.includes("фрезер")) {
+      if (r.area === "frezerovka_laminirovannykh_paneley" || /фрезер.*(после ламинац|ламинированн)/.test(opLow)) {
         const sOrders = r.source_orders?.length
           ? r.source_orders
           : r.order_line_id != null
@@ -108,13 +108,13 @@ export function buildLines(rows: MonitorRow[], orders: MonitorOrder[], areas: Mo
         // Для каркаса: сборка каркаса (или если другой нет)
         // Для панели: если в маршруте есть фрезеровка ламинированных панелей — то фрезеровка;
         //             если нет (глухая панель, напр. Щ-12) — то ламинация!
-        const isFinalFrame = isFrame && (opLow.includes("сборка") || !opLow.includes("распил"));
+        const isFinalFrame = isFrame && (r.route_terminal ?? (opLow.includes("сборка") || !opLow.includes("распил")));
         const needsMilling = doorHasMilling.has(key);
-        const isFinalPanel = isPanel && (
+        const isFinalPanel = isPanel && (r.route_terminal ?? (
           needsMilling
-            ? (r.area === "frezerovka_laminirovannykh_paneley" || opLow.includes("фрезер"))
+            ? (r.area === "frezerovka_laminirovannykh_paneley" || /фрезер.*(после ламинац|ламинированн)/.test(opLow))
             : (opLow.includes("ламинац") || opLow.includes("окутк") || r.area === "fabrika" || r.area === "uchastok_membranno_vakuumnykh_pressov")
-        );
+        ));
 
         if (isFrame && isFinalFrame) {
           p.framesPlan += source.qty;

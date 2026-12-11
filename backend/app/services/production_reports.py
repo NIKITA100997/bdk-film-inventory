@@ -191,7 +191,7 @@ def _build_operation_report(
                     user_id=user.id, occurred_at=datetime.now(timezone.utc),
                     starts_part_after_blank=line.starts_part_after_blank or bool(input_stage and input_stage.sequence_order == 1),
                     skip_stage_id=output_skip_id,
-                    route=frozen_stages(line),
+                    route=frozen_stages(line), task_line_id=line.id,
                 )
             # Комплектующие, которые по составу расходуются на этой операции
             # (единая модель, п.4): и на годные, и на брак.
@@ -537,16 +537,20 @@ def record_task_line_reports(
     check_previous_stage_confirmation(db, line_id, payloads)
     if adjust_extra_rolls:
         _adjust_primary_film_for_extra_rolls(db, line_id, payloads)
+    from app.services.production_trace import attach_movements, collect_movements
+
     reports: list[ProductionTaskLineReport] = []
     with db.begin_nested():
         for payload in payloads:
             if payload.close_previous_stages and float(payload.good_pieces or 0) > 0:
                 close_previous_stages(db, line_id, float(payload.good_pieces), user)
-            built = build_task_line_report(task_id, line_id, payload, db, user)
-            _stamp_report_line(db, task_id, payload, built)
-            _stamp_report_film(payload, built)
+            with collect_movements(db) as movements:
+                built = build_task_line_report(task_id, line_id, payload, db, user)
+                _stamp_report_line(db, task_id, payload, built)
+                _stamp_report_film(payload, built)
+                db.flush()
+                _close_used_up(db, payload, user)
+            attach_movements(db, built, movements)
             reports.extend(built)
-            db.flush()
-            _close_used_up(db, payload, user)
         close_exhausted(db, [report.part_unit_id for report in reports], user.id)
     return reports

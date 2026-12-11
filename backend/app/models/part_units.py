@@ -183,6 +183,11 @@ class PartUnitEvent(Base):
         ForeignKey("part_units.id", ondelete="SET NULL"), nullable=True
     )
 
+    source_part_unit_id: Mapped[int | None] = mapped_column(ForeignKey("part_units.id", ondelete="SET NULL"), index=True)
+    moved_pieces: Mapped[float | None] = mapped_column(Numeric(12, 2))
+    from_area: Mapped[str | None] = mapped_column(String(128))
+    to_area: Mapped[str | None] = mapped_column(String(128))
+
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
     note: Mapped[str | None] = mapped_column(String(255), nullable=True)

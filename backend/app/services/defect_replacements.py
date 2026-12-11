@@ -294,7 +294,7 @@ def pending_origins_for_line(db: Session, line_id: int) -> dict[int, set[int]]:
     return dict(origins)
 
 
-def defect_hub_rows(db: Session, order_id: int | None, can_view_task) -> list[dict]:
+def defect_hub_rows(db: Session, order_id: int | None, can_view_task, *, related_task_id: int | None = None) -> list[dict]:
     """Defect reports with linked replacement steps and their actual returned output."""
     from app.models.dictionaries import PartStage
     from app.services.route_snapshot import stage_for_line
@@ -307,6 +307,14 @@ def defect_hub_rows(db: Session, order_id: int | None, can_view_task) -> list[di
     ).filter(report_model.counts_toward_line.is_(True), report_model.defect_pieces > 0)
     if order_id is not None:
         q = q.filter(ProductionOrder.id == order_id)
+    if related_task_id is not None:
+        from sqlalchemy import or_
+        linked = db.query(DefectReplacement.report_id).join(
+            DefectReplacementStep, DefectReplacementStep.replacement_id == DefectReplacement.id,
+        ).join(ProductionTaskLine, ProductionTaskLine.id == DefectReplacementStep.line_id).filter(
+            ProductionTaskLine.task_id == related_task_id,
+        )
+        q = q.filter(or_(ProductionTask.id == related_task_id, report_model.id.in_(linked)))
     origins = [(r, line, task, order) for r, line, task, order in
                q.order_by(report_model.reported_at.desc(), report_model.id.desc()).all() if can_view_task(task)]
     if not origins:
@@ -336,14 +344,22 @@ def defect_hub_rows(db: Session, order_id: int | None, can_view_task) -> list[di
     for step, line, task in steps:
         good, defects = facts.get(line.id, (0, 0))
         steps_by_case[step.replacement_id].append({
-            "task_id": task.id, "area": task.area, "operation": operation(line, task),
+            "task_id": task.id, "line_id": line.id, "previous_line_id": step.previous_line_id,
+            "position": line.part_name or "", "area": task.area, "operation": operation(line, task),
             "plan": float(line.quantity_pieces), "good": good, "defects": defects,
         })
+
+    source_ids = {case.order_line_id for case in cases}
+    sources = {source.id: source for source in db.query(ProductionOrderLine).filter(
+        ProductionOrderLine.id.in_(source_ids),
+    )} if source_ids else {}
 
     result = []
     for report, line, task, order in origins:
         replacements = [{
             "id": case.id, "quantity": case.quantity,
+            "source_line_id": case.order_line_id,
+            "invoice_no": sources[case.order_line_id].invoice_no if case.order_line_id in sources else None,
             "returned": min(case.quantity, facts.get(case.final_line_id, (0, 0))[0]),
             "steps": steps_by_case[case.id],
         } for case in cases_by_report[report.id]]
