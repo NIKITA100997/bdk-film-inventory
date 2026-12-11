@@ -9,6 +9,7 @@ import DefectReports from "./DefectReports";
 import BatchQuickReport from "./BatchQuickReport";
 import OrderFlowMap from "./OrderFlowMap";
 import { computeFlow, FlowStrip, opIncludes } from "./flow";
+import { orderIdsForFlow } from "./orderFlowScope";
 
 const r2 = (v: number) => Math.round(v * 100) / 100;
 const dm = (s: string | null | undefined) => (s ? dayjs(s).format("DD.MM") : "");
@@ -384,6 +385,7 @@ export function OpGroupCell({ ls, op, onOpenTask }: { ls: LineRec[]; op: string;
  * упаковать», п/ф под дверь сводкой. Группировка: заказ → счёт. */
 export default function OrdersView({
   rows,
+  orderRows,
   orders,
   areas,
   hideDone,
@@ -391,6 +393,7 @@ export default function OrdersView({
   filterBar,
 }: {
   rows: MonitorRow[];
+  orderRows: MonitorRow[];
   orders: MonitorOrder[];
   areas: MonitorArea[];
   hideDone: boolean;
@@ -398,7 +401,11 @@ export default function OrdersView({
   filterBar?: React.ReactNode;
 }) {
   const { lines, ops } = useMemo(() => buildLines(rows, orders, areas), [rows, orders, areas]);
-  const flow = useMemo(() => computeFlow(lines, ops), [lines, ops]);
+  const flow = useMemo(() => {
+    if (!hideDone) return computeFlow(lines, ops);
+    const openOrders = orderIdsForFlow(orderRows, true);
+    return computeFlow(lines.filter((line) => line.order_id == null ? line.left > 0 : openOrders.has(line.order_id)), ops);
+  }, [lines, ops, orderRows, hideDone]);
   const [stage, setStage] = useState<string | null>(null);
   const stageOn = stage && ops.includes(stage) ? stage : null;
   const [flowMapOrders, setFlowMapOrders] = useState<Set<number>>(new Set());

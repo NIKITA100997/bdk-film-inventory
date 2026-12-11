@@ -4,6 +4,7 @@ import type { MonitorArea, MonitorOrder, MonitorRow } from "../../../../api/prod
 import GroupedTable, { type GroupColumn } from "../../../../components/GroupedTable";
 import { OpCell, OpGroupCell, type LineRec } from "./OrdersView";
 import { computeFlow, FlowStrip } from "./flow";
+import { orderIdsForFlow } from "./orderFlowScope";
 
 const r2 = (v: number) => Math.round(v * 100) / 100;
 
@@ -45,21 +46,20 @@ function FilmCell({ rs }: { rs: MonitorRow[] }) {
 
 /** Этапы до склейки щитов по ходу работ (23.10). */
 function stageOf(r: MonitorRow, areaName: Map<string, string>): { label: string; seq: number } {
-  if (r.route_dependencies != null && r.operation) {
-    return { label: r.operation, seq: r.op_seq ?? 90 };
-  }
+  const label = (fallback: string) => r.route_dependencies != null && r.operation ? r.operation : fallback;
   const op = (r.operation ?? "").toLowerCase();
-  if (op.includes("сборка каркас")) return { label: "Сборка каркаса", seq: 10 };
-  if (op.includes("распил")) return { label: "Распил заготовок", seq: 20 };
-  if (op.includes("шлифов")) return { label: "Шлифовка", seq: 40 };
-  if (op.includes("ламинац") || op.includes("окутк") || r.area === "fabrika" || r.area === "uchastok_membranno_vakuumnykh_pressov") {
-    return r.area === "fabrika" ? { label: "Ламинация (Фабрика)", seq: 51 } : { label: "Ламинация (прессы)", seq: 50 };
-  }
+  if (op.includes("сборка каркас")) return { label: label("Сборка каркаса"), seq: 10 };
+  if (op.includes("распил")) return { label: label("Распил заготовок"), seq: 20 };
+  if (op.includes("шлифов")) return { label: label("Шлифовка"), seq: 40 };
   if (op.includes("фрезер")) {
-    return r.area === "frezerovka_laminirovannykh_paneley"
-      ? { label: "Фрезеровка ламинир.", seq: 60 }
-      : { label: "Фрезеровка", seq: 30 };
+    return (r.area === "frezerovka_laminirovannykh_paneley" || /после\s+ламинац|ламинированн/.test(op))
+      ? { label: label("Фрезеровка ламинир."), seq: 60 }
+      : { label: label("Фрезеровка"), seq: 30 };
   }
+  if (op.includes("ламинац") || op.includes("окутк")) {
+    return r.area === "fabrika" ? { label: label("Ламинация (Фабрика)"), seq: 51 } : { label: label("Ламинация (прессы)"), seq: 50 };
+  }
+  if (!op && (r.area === "fabrika" || r.area === "uchastok_membranno_vakuumnykh_pressov")) { return r.area === "fabrika" ? { label: "Ламинация (Фабрика)", seq: 51 } : { label: "Ламинация (прессы)", seq: 50 }; }
   return { label: r.operation ?? areaName.get(r.area) ?? r.area, seq: 90 };
 }
 
@@ -172,19 +172,7 @@ export default function PrepView({
   const { lines, ops, colorsOf } = useMemo(() => {
     const areaName = new Map(areas.map((a) => [a.code, a.name]));
     const orderBy = new Map(orders.map((o) => [o.id, o]));
-    // Учитываем последнее назначенное действие изделия по каждой строке заказа.
-    // Предыдущие этапы могут остаться открытыми после завершения упаковки.
-    const lastByLine = new Map<string, { orderId: number; sequence: number; open: boolean }>();
-    for (const r of orderRows) {
-      if (r.order_id == null || r.part_id != null || r.direction !== "shield") continue;
-      const key = JSON.stringify([r.order_id, r.order_line_id ?? [r.invoice_no, r.series, r.size, r.source]]);
-      const sequence = r.op_seq ?? 0;
-      const open = !r.closed && r.good < r.plan;
-      const prev = lastByLine.get(key);
-      if (!prev || sequence > prev.sequence) lastByLine.set(key, { orderId: r.order_id, sequence, open });
-      else if (sequence === prev.sequence) prev.open ||= open;
-    }
-    const shieldOrders = new Set([...lastByLine.values()].filter((r) => !hideDone || r.open).map((r) => r.orderId));
+    const shieldOrders = orderIdsForFlow(orderRows, hideDone, "shield");
     const map = new Map<string, LineRec>();
     const seqOf = new Map<string, number>();
     const colors = new Map<string, Set<string>>();
@@ -216,14 +204,14 @@ export default function PrepView({
         };
         map.set(key, l);
       }
-      (l.ops[st.label] ??= []).push({ ...r, op_seq: st.seq });
+      (l.ops[st.label] ??= []).push(r.route_dependencies != null ? r : { ...r, op_seq: st.seq });
       if (/панел|накладк|заготовк|мдф|скин/i.test(r.position)) {
         const c = r.position.match(/\(([^)]*)\)/)?.[1] || r.film || r.color;
         if (c) (colors.get(key) ?? colors.set(key, new Set()).get(key)!).add(c);
       }
     }
 
-    const opsList = [...seqOf.entries()].sort((a, b) => a[1] - b[1]).map(([k]) => k);
+    const opsList = [...seqOf.entries()].sort((a, b) => a[1] - b[1] || a[0].localeCompare(b[0], "ru")).map(([k]) => k);
     for (const l of map.values()) {
       const firstOp = opsList.find((op) => l.ops[op]?.length);
       l.qty = firstOp ? l.ops[firstOp].reduce((s, r) => s + r.plan, 0) : 0;
