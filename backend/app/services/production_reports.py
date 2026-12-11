@@ -195,20 +195,32 @@ def _build_operation_report(
             from app.services.production_orders import operation_component_groups
 
             linked = links_lamination_output(order, line)
+            groups = operation_component_groups(db, stage, input_stage.id if input_stage else None, line.component_snapshot)
+            single_input = (
+                len(groups) == 1 and len(groups[0]) == 1
+                and float(groups[0][0].qty_per_unit) == 1
+                and not groups[0][0].from_defect
+            )
             source_lots = None
-            if linked:
-                groups = operation_component_groups(db, stage, None, line.component_snapshot)
-                if len(groups) != 1 or len(groups[0]) != 1 or float(groups[0][0].qty_per_unit) != 1:
-                    raise ValueError("Для ламинации нужна одна исходная заготовка на панель")
-                # Lock before the legacy FIFO query so two lamination reports cannot use the same lots.
+            input_part = None
+            if single_input and stage.part is not None:
                 from app.models.dictionaries import Part
+                input_part = db.query(Part).filter_by(item_id=groups[0][0].component_item_id).first()
+            operations = frozen_stages(line) or stage.part.stages if stage.part is not None else ()
+            creates_new_part = bool(operations) and (
+                stage.id == min(operations, key=lambda operation: operation.sequence_order).id
+                or line.starts_part_after_blank or bool(input_stage and input_stage.sequence_order == 1)
+            )
+            trace_conversion = bool(input_part and input_part.id != stage.part_id and creates_new_part)
+            if linked and not trace_conversion:
+                raise ValueError("Для ламинации нужна одна исходная заготовка на панель")
+            if trace_conversion:
                 from app.models.part_units import PartUnit
-                input_part = db.query(Part).filter_by(item_id=groups[0][0].component_item_id).one()
                 db.query(PartUnit.id).filter_by(part_id=input_part.id).order_by(PartUnit.id).with_for_update().all()
                 consumed = consume()
-                if abs(sum(qty for _, qty in consumed) - float(payload.good_pieces + payload.defect_pieces)) > 1e-8:
+                if linked and abs(sum(qty for _, qty in consumed) - float(payload.good_pieces + payload.defect_pieces)) > 1e-8:
                     raise ValueError("Недостаточно партий заготовок для ламинации")
-                source_lots = []
+                source_lots = [] if consumed else None
                 remaining = float(payload.good_pieces)
                 for unit, quantity in consumed:
                     good = min(quantity, remaining)
@@ -226,7 +238,7 @@ def _build_operation_report(
                     skip_stage_id=output_skip_id,
                     route=frozen_stages(line), task_line_id=line.id, source_lots=source_lots,
                 )
-            if not linked:
+            if not trace_conversion:
                 consume()
         except ValueError as e:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e)) from e
