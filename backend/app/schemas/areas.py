@@ -9,6 +9,7 @@ FilmStockSource = Literal["area", "area_and_home"]
 
 
 class AreaFilmHandling(BaseModel):
+    film_issue_from_home: bool = False
     film_basket_accounting: bool = False
     film_issue_width_tolerance_mm: float | None = Field(default=None, ge=0, le=99999999.99)
     film_return_requires_report: bool | None = None
@@ -82,6 +83,7 @@ class AreaCreate(AreaFilmHandling):
 
 
 class AreaUpdate(AreaFilmHandling):
+    film_issue_from_home: bool | None = None
     film_basket_accounting: bool | None = None
     film_report_mode: FilmReportSetting | None = None
     film_stage_mode: FilmStageSetting | None = None

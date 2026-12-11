@@ -257,9 +257,10 @@ def _area_shortfalls(db: Session, area: str, pool: dict) -> dict[int, float]:
 def film_line_states(
     db: Session,
     tasks: list[ProductionTask],
-    site_of,
     include_closed: bool = False,
     include_assignments: bool = False,
+    *,
+    area_profiles: dict[str, Area] | None = None,
 ):
     """Быстрый общий расчёт для выдачи плёнки и монитора.
 
@@ -269,6 +270,10 @@ def film_line_states(
     хотя доске выдачи нужна лишь короткая сводка.
     """
     begin_read_cache(db)
+    if area_profiles is None:
+        area_profiles = {
+            area.code: area for area in db.query(Area).filter(Area.code.in_({task.area for task in tasks}))
+        }
     task_lines = [
         line for task in tasks for line in task.lines if line.material_id is not None
     ]
@@ -282,13 +287,14 @@ def film_line_states(
     pool_by_area: dict[str, dict] = {}
     shortfalls_by_area: dict[str, dict[int, float]] = {}
     basket_issued_by_area: dict[str, dict[int, float]] = {}
-    from app.services.film_baskets import area_baskets, basket_accounting_enabled
+    from app.services.film_baskets import area_baskets
 
     for task in tasks:
         if task.area not in pool_by_area:
             pool = area_roll_pool(db, task.area)
             pool_by_area[task.area] = pool
-            if basket_accounting_enabled(db, task.area):
+            profile = area_profiles.get(task.area)
+            if profile and profile.film_basket_accounting:
                 # Корзинный учёт (09.12.2026): спрос и предложение участка
                 # считаются корзинами, а не построчно.
                 baskets = area_baskets(db, task.area, pool=pool)
@@ -321,9 +327,9 @@ def film_line_states(
         for line in db.query(ProductionLine).filter(ProductionLine.id.in_(assignment_line_ids)).all()
     } if assignment_line_ids else {}
 
-    site_cache: dict[str, str | None] = {}
     for task in tasks:
-        from_site_stock = site_cache.setdefault(task.area, site_of(task.area)) == "Фабрика"
+        profile = area_profiles.get(task.area)
+        from_site_stock = bool(profile and profile.film_issue_from_home and profile.site_id is not None)
         task_out = SimpleNamespace(
             name=task.name,
             product_model_name=model_names.get(task.product_model_id),
@@ -437,13 +443,6 @@ def film_issue_mobile_queue(
     order_names = {
         row.id: row.name for row in db.query(ProductionOrder).filter(ProductionOrder.id.in_(order_ids)).all()
     } if order_ids else {}
-    site_by_area = dict(
-        db.query(Area.code, Site.name)
-        .join(Site, Area.site_id == Site.id)
-        .filter(Area.code.in_({task.area for task in tasks}))
-        .all()
-    )
-
     output = {
         task.id: FilmIssueQueueTaskOut(
             id=task.id,
@@ -458,7 +457,7 @@ def film_issue_mobile_queue(
     }
 
     for task, _task_out, line, line_out, _state in film_line_states(
-        db, tasks, lambda area: site_by_area.get(area), include_closed=True, include_assignments=True
+        db, tasks, include_closed=True, include_assignments=True
     ):
         output[task.id].lines.append(
             FilmIssueQueueLineOut(
@@ -533,7 +532,7 @@ def film_issue_board(db: Session = Depends(get_db), user: User = Depends(view)) 
 
     reserve_on = film_reserve.enabled(db)
     by_area: dict[str, list[FilmIssueLineOut]] = defaultdict(list)
-    for t, out, l, lo, fs in film_line_states(db, tasks, site_of):
+    for t, out, l, lo, fs in film_line_states(db, tasks, area_profiles=areas):
         need, issued, covered, to_issue, sw, status = fs.need_m, fs.issued_m, fs.covered_m, fs.to_issue_m, fs.strip_width_mm, fs.status
         by_area[t.area].append(FilmIssueLineOut(
             task_id=t.id, task_name=out.name or out.product_model_name or f"Задание №{t.id}", order_name=out.production_order_name,
@@ -596,12 +595,14 @@ def film_issue_board(db: Session = Depends(get_db), user: User = Depends(view)) 
 
     # Фабрика: что ещё выдать её участкам против свободного остатка её склада
     fabrika: list[SiteStockOut] = []
-    fab = next((s for s in sites.values() if s.name == "Фабрика"), None)
+    factory_profile = areas.get("fabrika")
+    fab = sites.get(factory_profile.site_id) if factory_profile else None
     if fab is not None:
         need_m2: dict[str, float] = defaultdict(float)
         labels: dict[str, str] = {}
         for a in area_rows:
-            if a.site == fab.name:
+            profile = areas.get(a.area)
+            if profile and profile.film_issue_from_home and profile.site_id == fab.id:
                 for r in a.lines:
                     need_m2[r.spec_key] += r.to_issue_m2
                     labels[r.spec_key] = r.film

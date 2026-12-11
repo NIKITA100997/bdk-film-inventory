@@ -75,6 +75,7 @@ export default function AreaAdmin() {
     film_report_mode?: Area["film_report_mode"];
     film_stage_mode?: Area["film_stage_mode"];
     film_stock_source?: Area["film_stock_source"];
+    film_issue_from_home?: boolean;
     film_basket_accounting?: boolean;
     film_issue_width_tolerance_mm?: number | null;
     film_return_rule?: "inherit" | "report" | "free";
@@ -172,6 +173,7 @@ export default function AreaAdmin() {
       film_report_mode?: Area["film_report_mode"];
       film_stage_mode?: Area["film_stage_mode"];
       film_stock_source?: Area["film_stock_source"];
+      film_issue_from_home?: boolean;
       film_basket_accounting?: boolean;
       film_issue_width_tolerance_mm?: number | null;
       film_return_rule?: "inherit" | "report" | "free";
@@ -222,6 +224,7 @@ export default function AreaAdmin() {
         film_report_mode: v.film_report_mode ?? null,
         film_stage_mode: v.film_stage_mode,
         film_stock_source: v.film_stock_source,
+        film_issue_from_home: v.film_issue_from_home,
         film_basket_accounting: v.film_basket_accounting,
         film_issue_width_tolerance_mm: v.film_issue_width_tolerance_mm ?? null,
         film_return_requires_report: v.film_return_rule === "report" ? true : v.film_return_rule === "free" ? false : null,
@@ -457,6 +460,7 @@ export default function AreaAdmin() {
                         film_report_mode: a.film_report_mode,
                         film_stage_mode: a.film_stage_mode,
                         film_stock_source: a.film_stock_source,
+                        film_issue_from_home: a.film_issue_from_home,
                         film_basket_accounting: a.film_basket_accounting,
                         film_issue_width_tolerance_mm: a.film_issue_width_tolerance_mm,
                         film_return_rule: a.film_return_requires_report == null
@@ -645,6 +649,10 @@ export default function AreaAdmin() {
           </Form.Item>
           <Form.Item name="film_stock_source" label="Источники остатка для FIFO">
             <Select options={FILM_SOURCE_OPTIONS} />
+          </Form.Item>
+          <Form.Item name="film_issue_from_home" valuePropName="checked"
+            extra="Для расчёта обеспечения нужен домашний склад площадки. Способ списания в отчёте задаётся отдельно.">
+            <Checkbox>Обеспечивать потребность со склада площадки</Checkbox>
           </Form.Item>
           <Form.Item name="film_basket_accounting" valuePropName="checked"
             extra="Фактическую выдачу можно привязать к строке. При расчёте потребности плёнка покрывает подходящие задания участка.">

@@ -122,6 +122,32 @@ def setup_pogonazh_data():
         connection.close()
 
 
+def test_home_warehouse_issue_follows_profile_after_site_rename(setup_pogonazh_data):
+    from app.api.film_issue import film_line_states
+    from app.models.areas import Area
+    from app.models.sites import Site
+
+    db, task, line = (setup_pogonazh_data[key] for key in ("db", "task", "line"))
+    profile = db.get(Area, task.area)
+    assert profile.film_issue_from_home
+    site = db.get(Site, profile.site_id)
+    assert site is not None
+
+    def issue():
+        return next(state for _, _, row, _, state in film_line_states(db, [task]) if row.id == line.id)
+
+    assert issue().status == "site_stock"
+    assert issue().to_issue_m == pytest.approx(200.0)
+    site.name = f"{site.name} (QA)"
+    db.flush()
+    assert issue().status == "site_stock"
+    assert issue().to_issue_m == pytest.approx(200.0)
+
+    profile.film_issue_from_home = False
+    db.flush()
+    assert issue().status != "site_stock"
+
+
 def test_factory_warehouse_fifo_and_operator_cut_are_separate(setup_pogonazh_data, monkeypatch):
     from datetime import datetime, timedelta
     from zoneinfo import ZoneInfo

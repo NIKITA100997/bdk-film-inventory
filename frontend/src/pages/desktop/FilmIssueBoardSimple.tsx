@@ -492,7 +492,7 @@ export default function FilmIssueBoardSimple() {
       align: "right" as const,
       render: (_: unknown, r: Row) =>
         r.status === "site_stock" ? (
-          <Tag color="purple">со склада Фабрики</Tag>
+          <Tag color="purple">со склада площадки</Tag>
         ) : r.to_issue_m > 0 ? (
           canIssue ? (
             <Button

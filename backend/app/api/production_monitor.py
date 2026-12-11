@@ -415,10 +415,8 @@ def production_monitor(include_done: bool = False, db: Session = Depends(get_db)
     if film_tasks:
         from app.api.film_issue import film_line_states
 
-        area_site = {a.code: a.site_id for a in db.query(Area)}
-        site_names = {s.id: s.name for s in db.query(Site)}
         by_line = {r.task_line_id: r for r in rows}
-        for _t, _out, ln, _lo, fs in film_line_states(db, list(film_tasks.values()), lambda code: site_names.get(area_site.get(code))):
+        for _t, _out, ln, _lo, fs in film_line_states(db, list(film_tasks.values()), area_profiles=area_by_code):
             r = by_line.get(ln.id)
             if r is not None:
                 r.film_status, r.film_need_m, r.film_to_issue_m = fs.status, fs.need_m, fs.to_issue_m

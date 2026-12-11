@@ -45,6 +45,7 @@ def create_area(payload: AreaCreate, db: Session = Depends(get_db), user=Depends
         film_report_mode=payload.film_report_mode,
         film_stage_mode=payload.film_stage_mode,
         film_stock_source=payload.film_stock_source,
+        film_issue_from_home=payload.film_issue_from_home,
         film_basket_accounting=payload.film_basket_accounting,
         film_issue_width_tolerance_mm=payload.film_issue_width_tolerance_mm,
         film_return_requires_report=payload.film_return_requires_report,
@@ -87,6 +88,8 @@ def update_area(code: str, payload: AreaUpdate, db: Session = Depends(get_db), u
         area.film_stage_mode = payload.film_stage_mode
     if payload.film_stock_source is not None:
         area.film_stock_source = payload.film_stock_source
+    if payload.film_issue_from_home is not None:
+        area.film_issue_from_home = payload.film_issue_from_home
     if payload.film_basket_accounting is not None:
         area.film_basket_accounting = payload.film_basket_accounting
     if "film_issue_width_tolerance_mm" in payload.model_fields_set:

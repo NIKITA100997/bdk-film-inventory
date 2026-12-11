@@ -48,6 +48,8 @@ class Area(Base):
     film_stock_source: Mapped[str] = mapped_column(String(24), default="area", server_default="area")
     # Потребность корзины, допуск выдачи и условие возврата на склад.
     # NULL допуска использует общее значение. NULL условия сохраняет связь с отчётом.
+    # Потребность выдачи обеспечивается со склада площадки участка.
+    film_issue_from_home: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     film_basket_accounting: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     film_issue_width_tolerance_mm: Mapped[float | None] = mapped_column(Numeric(10, 2))
     film_return_requires_report: Mapped[bool | None] = mapped_column(Boolean)

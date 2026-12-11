@@ -17,7 +17,7 @@ const STATUS: Record<FilmIssueStatus, { label: string; color: string; bg: string
   partial: { label: "выдано частично", color: "#d46b08", bg: "#fff7e6", border: "#ffd591" },
   covered: { label: "покрыто остатком", color: "#0958d9", bg: "#e6f4ff", border: "#91caff" },
   issued: { label: "выдано", color: "#389e0d", bg: "#f6ffed", border: "#b7eb8f" },
-  site_stock: { label: "со склада Фабрики", color: "#722ed1", bg: "#f9f0ff", border: "#d3adf7" },
+  site_stock: { label: "со склада площадки", color: "#722ed1", bg: "#f9f0ff", border: "#d3adf7" },
 };
 const r1 = (n: number) => Math.round(n * 10) / 10;
 const fmtD = (d: string | null) => (d ? dayjs(d).format("DD.MM") : "—");
@@ -106,7 +106,7 @@ export default function FilmIssueBoardLegacy() {
                         <Typography.Text type="secondary"> · {a.site ?? "—"}</Typography.Text>
                       </div>
                       <Space size={20} style={{ marginTop: 6 }} wrap>
-                        {a.site === "Фабрика" ? (
+                        {a.lines.some((line) => line.status === "site_stock") ? (
                           <Statistic title="нужно, м²" value={r1(a.toIssue)} styles={{ content: { fontSize: 18 } }} />
                         ) : (
                           <>
