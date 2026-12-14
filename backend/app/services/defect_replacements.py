@@ -69,9 +69,10 @@ def origin_replacement_quantities(db: Session, ids: set[int]) -> dict[int, tuple
 
 
 def check_capacity(
-    db: Session, line: ProductionTaskLine, quantity: float, *, close: bool = False, synthetic: bool = False,
+    db: Session, line: ProductionTaskLine, quantity: float, *, close: bool = False, synthetic: bool = False, lock: bool = True,
 ) -> None:
-    lock_lines(db, {line.id})
+    if lock:
+        lock_lines(db, {line.id})
     step = db.get(DefectReplacementStep, line.id)
     held = held_quantities(db, {line.id}).get(line.id, 0)
     committed, outstanding = origin_replacement_quantities(db, {line.id}).get(line.id, (0, 0))

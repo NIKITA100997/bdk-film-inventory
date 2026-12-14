@@ -43,7 +43,7 @@ export default function ReportMovements({ id, onClose, onOpenReport }: {
     queryFn: async ({ signal }) => (await apiClient.get<Trace>(`/production-reports/${id}/movements`, { signal })).data,
   });
   const row = query.data;
-  const partRow = (m: PartMovement) => (
+  const partRow = (m: PartMovement, fromReport: boolean) => (
     <div key={m.id}>
       <b>{kindLabel(m.kind)}</b> · {fmtDateTime(m.occurred_at)} · {amount(m.moved_pieces ?? m.quantity)} шт.
       {m.moved_pieces != null && Number(m.quantity) !== 0 && ` · изменение остатка ${amount(m.quantity)} шт.`}
@@ -52,6 +52,9 @@ export default function ReportMovements({ id, onClose, onOpenReport }: {
         ПФ №{m.result_unit_id}
         {m.from_area && ` · из ${row?.area_names[m.from_area] ?? m.from_area}`}{m.to_area && ` · в ${row?.area_names[m.to_area] ?? m.to_area}`}
         {!m.from_area && !m.to_area && m.area && ` · ${row?.area_names[m.area] ?? m.area}`}
+        {!m.from_area && !m.to_area && !m.area && fromReport && row?.area && (
+          <span> · Участок отчёта: {row.area_names[row.area] ?? row.area}</span>
+        )}
         {m.from_cell && ` · с адреса ${m.from_cell}`}{m.to_cell && ` · на адрес ${m.to_cell}`}
       </div>
     </div>
@@ -85,8 +88,8 @@ export default function ReportMovements({ id, onClose, onOpenReport }: {
             {kindLabel(m.kind)} · единица №{m.unit_id}{m.parent_unit_id && ` из №${m.parent_unit_id}`} · {amount(m.quantity_m)} м
           </div>)}
         </section>}
-        {row.part_movements.length > 0 && <section><h4>Партии ПФ в этом отчёте</h4>{row.part_movements.map(partRow)}</section>}
-        {row.part_history.length > 0 && <section><h4>Связанные перемещения и возвраты ПФ</h4>{row.part_history.map(partRow)}</section>}
+        {row.part_movements.length > 0 && <section><h4>Партии ПФ в этом отчёте</h4>{row.part_movements.map((movement) => partRow(movement, true))}</section>}
+        {row.part_history.length > 0 && <section><h4>Связанные перемещения и возвраты ПФ</h4>{row.part_history.map((movement) => partRow(movement, false))}</section>}
         {row.related_report_ids.length > 0 && <Space wrap>
           Ранее по этим партиям
           {row.related_report_ids.map((ref) => <Button key={ref} onClick={() => onOpenReport(ref)}>Отчёт №{ref}</Button>)}

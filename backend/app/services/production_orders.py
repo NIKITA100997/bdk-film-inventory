@@ -8,7 +8,9 @@
 (consume_components_at_operation). Комплектующие обеспечиваются через
 «Потребность п/ф» (заказ × состав, services/pf_demand.py)."""
 
+from collections import defaultdict
 from datetime import datetime, timezone
+from decimal import Decimal, ROUND_HALF_UP
 
 from sqlalchemy import false, func
 from sqlalchemy.orm import Session
@@ -18,13 +20,13 @@ from app.models.areas import Area
 from app.models.dictionaries import Part, PartStage
 from app.models.items import Item, ItemComponent
 from app.models.part_units import PartUnit, PartUnitStatus
-from app.models.production import REPORT_CLOSE, ProductionTask, ProductionTaskLine
+from app.models.production import ProductionTask, ProductionTaskLine
 from app.models.production_orders import ORDER_CLOSED, ORDER_DRAFT, ORDER_RELEASED, ProductionOrder, ProductionOrderLine
 from app.services.component_snapshot import ComponentUse, capture_components, operation_components
 from app.services.components import live_item_names
 from app.services.shield_sanding import WITHOUT_SANDING_REPORT, sanding_successors
-from app.services.part_units import mint_part_unit, write_off_part_unit
-from app.services.materials import KIND_MATERIAL
+from app.services.part_units import lock_part_lots, mint_part_unit, reported_good_pieces_by_unit, write_off_part_unit
+from app.services.materials import KIND_MATERIAL, balances as material_balances, lock_material_items
 from app.services.materials import consume as consume_material
 from app.services.pf_demand import check_foreign_reserve
 from app.services.lot_cost import note_component_cost
@@ -158,19 +160,12 @@ def sync_task_order(db: Session, order_id: int | None) -> None:
 COMPLETE_NOTE = "Закрыто: сделано полностью, без отчёта (плёнка списывается метражом)"
 
 
-def complete_tasks(db: Session, tasks: list[ProductionTask], user_id: int) -> int:
-    """«Закрыть: всё сделано» — там, где по заданию не отчитываются
-    (Фабрика: плёнку списывают метражом): остаток плана каждой строки
-    засчитывается служебным отчётом без рулона — плёнку и партии п/ф он не
-    трогает, — строки закрываются, задания уходят в архив. Без commit.
-    Возвращает, сколько строк досчитано."""
-    completed = 0
+def complete_tasks(db: Session, tasks: list[ProductionTask]) -> None:
     for task in tasks:
         for line in task.lines:
-            completed += close_line_done(db, line, float(line.quantity_pieces), user_id)
+            administratively_close_line(db, line)
         task.is_active = False
     db.flush()
-    return completed
 
 
 def line_done_pieces(db: Session, line_id: int) -> float:
@@ -186,47 +181,20 @@ def line_done_pieces(db: Session, line_id: int) -> float:
     )
 
 
-def close_line_done(db: Session, line, done_total: float, user_id: int, close: bool = True) -> int:
-    """Строка сделана на done_total шт всего: недостающее до этого числа
-    засчитывается служебным отчётом без рулона (плёнку и партии п/ф не
-    трогает — так закрывают и старые задания, по которым не внесли отчёты,
-    а детали ушли до учёта п/ф, 21.10; последняя операция изделия — на
-    склад готовой продукции), строка
-    закрывается (close). Уже засчитано больше — ничего не списывает назад.
-    Возвращает 1, если добавлен отчёт."""
-    from app.models.production import ProductionTaskLineReport
-
-    left = round(done_total - line_done_pieces(db, line.id), 2)
+def administratively_close_line(db: Session, line: ProductionTaskLine) -> None:
+    """Stop work on the line without changing production or stock."""
     from app.services.defect_replacements import check_capacity
 
-    check_capacity(db, line, max(0, left), close=close, synthetic=True)
-    added = 0
-    if left > 0:
-        report = ProductionTaskLineReport(
-            task_line_id=line.id, good_pieces=left, defect_pieces=0, material_unit_id=None,
-            counts_toward_line=True, note=COMPLETE_NOTE, kind=REPORT_CLOSE, reported_by=user_id,
-        )
-        db.add(report)
-        added = 1
-        # последняя операция изделия (ламинированный погонаж Фабрики —
-        # готов к продаже, 06.10) — на склад готовой продукции
-        stage = db.get(PartStage, line.part_stage_id) if line.part_stage_id else None
-        if stage is not None:
-            from app.services.finished_goods import receive_from_report
-
-            db.flush()
-            receive_from_report(db, line=line, stage=stage, report=report, user_id=user_id)
-    if close:
-        line.production_closed = True
-        line.is_closed = True
-    return added
+    check_capacity(db, line, 0, close=True)
+    line.production_closed = True
+    line.is_closed = True
 
 
 def mark_line_ready(db: Session, order: ProductionOrder, line: ProductionOrderLine, qty: float, site_id: int | None, user_id: int):
     """«Готово» по строке изделия без этапов (16.10): приход на склад готовой
     продукции — дальше заказ клиента «готов» и отгрузка, как у всех."""
     from app.models.finished_goods import FG_RECEIPT, FgMove
-    from app.services.finished_goods import totals_by_order_line
+    from app.services.finished_goods import lock_fg_items, totals_by_order_line
 
     if order.status != ORDER_RELEASED:
         raise OrderError("Отметить готовность можно только в запущенном заказе")
@@ -234,6 +202,7 @@ def mark_line_ready(db: Session, order: ProductionOrder, line: ProductionOrderLi
         raise OrderError("Строка не из этого заказа")
     if not without_route(db.get(Item, line.item_id)):
         raise OrderError("У позиции есть маршрут — готовность считается по отчётам участков")
+    lock_fg_items(db, [line.item_id])
     done = totals_by_order_line(db, [line.id]).get(line.id, {}).get("received", 0.0)
     left = round(float(line.quantity) - done, 2)
     if qty <= 0 or qty > left + 1e-9:
@@ -310,12 +279,10 @@ def recycle_to_detail(
     if not stage.area:
         raise ValueError(f"У операции «{stage.name}» детали «{part.name}» не указан участок")
     need = round(per_unit * quantity_pieces, 4)
-    candidates = (
-        db.query(PartUnit)
-        .filter(PartUnit.part_id == source.id, PartUnit.area == area, PartUnit.status == PartUnitStatus.V_PERERABOTKU)
-        .order_by(PartUnit.manufactured_at.asc(), PartUnit.id.asc())
-        .all()
-    )
+    db.flush()
+    candidates = lock_part_lots(db.query(PartUnit).filter(
+        PartUnit.part_id == source.id, PartUnit.area == area, PartUnit.status == PartUnitStatus.V_PERERABOTKU,
+    ))
     available = sum(float(c.quantity_pieces) for c in candidates)
     if available + 1e-9 < need:
         raise ValueError(f"В переработке «{source.name}» {available:g} шт, а на {quantity_pieces:g} шт «{part.name}» нужно {need:g}")
@@ -388,14 +355,17 @@ def make_detail_from_unit(
 
 
 
-def component_input_units(db: Session, part: Part, area: str, from_defect: bool):
+def component_input_units(db: Session, part: Part, area: str, from_defect: bool, *, lock: bool = False):
+    def read(query):
+        if lock:
+            db.flush()
+            return lock_part_lots(query)
+        return query.order_by(PartUnit.manufactured_at.asc(), PartUnit.id.asc()).all()
+
     if from_defect:
-        units = (
-            db.query(PartUnit)
-            .filter(PartUnit.part_id == part.id, PartUnit.status == PartUnitStatus.V_PERERABOTKU)
-            .order_by(PartUnit.manufactured_at.asc(), PartUnit.id.asc())
-            .all()
-        )
+        units = read(db.query(PartUnit).filter(
+            PartUnit.part_id == part.id, PartUnit.status == PartUnitStatus.V_PERERABOTKU,
+        ))
         return units, "брака в переработке"
     if db.query(PartUnit.id).filter(PartUnit.part_id == part.id).first() is None:
         return None
@@ -417,7 +387,7 @@ def component_input_units(db: Session, part: Part, area: str, from_defect: bool)
     )
     if not anywhere:
         q = q.filter(PartUnit.area == area)
-    units = q.order_by(PartUnit.manufactured_at.asc(), PartUnit.id.asc()).all()
+    units = read(q)
     return units, "готовых" if anywhere else "готовых на участке"
 
 
@@ -458,100 +428,130 @@ def operation_component_groups(db, stage, input_stage_id, component_snapshot):
     return groups
 
 
+def component_planner(
+    db: Session, *, stage: PartStage, area: str, task_id: int | None = None,
+    input_stage_id: int | None = None, component_snapshot: list[dict] | None = None,
+    lock: bool = False,
+):
+    """Prepare a BOM allocator for reporting or read-only previews."""
+    if lock:
+        db.flush()
+    groups = operation_component_groups(db, stage, input_stage_id, component_snapshot)
+    items = {c.component_item_id: db.get(Item, c.component_item_id) for group in groups for c in group}
+    material_ids = [id_ for id_, item in items.items() if item is not None and item.kind.code == KIND_MATERIAL]
+    if lock:
+        lock_material_items(db, material_ids)
+    raw_stock = {id_: Decimal(str(qty)) for id_, qty in material_balances(db, material_ids).items()}
+    lot_stock: dict[int, Decimal] = {}
+    lot_pools = {}
+    for group in groups:
+        for comp in group:
+            item = items[comp.component_item_id]
+            if item is None:
+                raise ValueError(f"Компонент состава №{comp.component_item_id} не найден")
+            if float(comp.qty_per_unit) <= 0:
+                raise ValueError(f"«{item.name}»: норма расхода должна быть больше нуля")
+            if item.kind.code == KIND_MATERIAL:
+                if comp.from_defect:
+                    raise ValueError(f"«{item.name}»: для сырья не задан учёт партий брака")
+                continue
+            key = (item.id, bool(comp.from_defect))
+            if key in lot_pools:
+                continue
+            part = db.query(Part).filter(Part.item_id == item.id).first()
+            if part is None:
+                raise ValueError(f"«{item.name}»: для компонента состава не настроен учёт партий П/Ф")
+            units, _ = component_input_units(db, part, area, comp.from_defect, lock=lock) or ([], "")
+            reported = reported_good_pieces_by_unit(db, [u.id for u in units]) if not comp.from_defect else {}
+            for unit in units:
+                lot_stock.setdefault(unit.id, max(Decimal(0), Decimal(str(unit.quantity_pieces))
+                                                   - Decimal(str(reported.get(unit.id, 0)))))
+            lot_pools[key] = part, units
+
+    def allocate(quantity, *, used_raw=None, used_lots=None, used_parts=None):
+        used_raw, used_lots, used_parts = used_raw or {}, used_lots or {}, used_parts or {}
+        raw_free = {id_: qty - used_raw.get(id_, 0) for id_, qty in raw_stock.items()}
+        lot_free = {id_: max(Decimal(0), qty - used_lots.get(id_, 0)) for id_, qty in lot_stock.items()}
+        ordinary_totals = defaultdict(float)
+        raw_plan = defaultdict(Decimal)
+        lot_plan = []
+        qty = Decimal(str(quantity))
+        # Satisfy required inputs before flexible groups use the same stock.
+        for group in sorted(groups, key=lambda options: len(options) > 1):
+            left = qty
+            variants = []
+            for comp in group:
+                item = items[comp.component_item_id]
+                per = Decimal(str(comp.qty_per_unit))
+                if item.kind.code == KIND_MATERIAL:
+                    available = max(Decimal(0), raw_free.get(item.id, Decimal(0)))
+                    candidates = None
+                    quantum = Decimal("0.0001")
+                else:
+                    key = (item.id, bool(comp.from_defect))
+                    part, candidates = lot_pools[key]
+                    available = sum((lot_free[u.id] for u in candidates), Decimal(0))
+                    quantum = Decimal("0.01")
+                variants.append(f"«{item.name}»: доступно {available:g} {item.unit or 'ед'}, "
+                                f"требуется {(left * per).quantize(quantum, rounding=ROUND_HALF_UP):g}")
+                needed = (left * per).quantize(quantum, rounding=ROUND_HALF_UP)
+                take = min(needed, available)
+                if take > 0:
+                    if candidates is None:
+                        raw_plan[item.id] += take
+                        raw_free[item.id] -= take
+                    else:
+                        if not comp.from_defect:
+                            ordinary_totals[part.id] += float(take)
+                        remaining = take
+                        for unit in candidates:
+                            from_lot = min(remaining, lot_free[unit.id])
+                            if from_lot > 0:
+                                lot_free[unit.id] -= from_lot
+                                lot_plan.append((comp, unit, from_lot))
+                                remaining -= from_lot
+                            if remaining <= 0:
+                                break
+                if take == needed:
+                    left = Decimal(0)
+                    break
+                left -= take / per
+            if left > 0:
+                raise ValueError(f"Не хватает компонентов для операции «{stage.name}» — " + "; ".join(variants))
+
+        for part_id, needed in ordinary_totals.items():
+            check_foreign_reserve(db, part_id=part_id, quantity=needed + used_parts.get(part_id, 0), task_id=task_id)
+        return raw_plan, lot_plan, ordinary_totals
+
+    return items, bool(groups), allocate
+
+
 def consume_components_at_operation(
     db: Session, *, stage: PartStage, area: str, quantity: float, user_id: int, note: str | None = None,
     task_id: int | None = None, task_line_id: int | None = None,
     input_stage_id: int | None = None,
     component_snapshot: list[dict] | None = None,
 ) -> list[tuple[PartUnit, float]]:
-    """Списать в производство комплектующие п/ф, которые по составу позиции
-    расходуются на этой операции: состав × quantity, FIFO по дате
-    изготовления, из готовых партий (последний этап детали) на участке
-    операции. Не хватает — ValueError, ничего не списано (решение 24.09:
-    отчёт не принимается). Деталь, по которой партии вообще не ведутся, —
-    не списывается (учёт по ней не ведут)."""
+    """Plan all BOM withdrawals against locked stock, then apply the plan."""
     if quantity <= 0:
         return []
+    items, _, allocate = component_planner(
+        db, stage=stage, area=area, task_id=task_id, input_stage_id=input_stage_id,
+        component_snapshot=component_snapshot, lock=True,
+    )
+    raw_plan, lot_plan, _ = allocate(quantity)
+    for item_id, needed in raw_plan.items():
+        consume_material(db, item=items[item_id], qty=float(needed), user_id=user_id, task_line_id=task_line_id,
+                         note=note or f"В производство: {stage.name}")
     written: list[tuple[PartUnit, float]] = []
-    groups = operation_component_groups(db, stage, input_stage_id, component_snapshot)
-    for group in groups:
-        first_item = db.get(Item, group[0].component_item_id)
-        if len(group) == 1 and first_item is not None and first_item.kind.code == KIND_MATERIAL:
-            # Материал — без партий: расход пишется всегда, в минус тоже.
-            consume_material(
-                db, item=first_item, qty=round(float(group[0].qty_per_unit) * quantity, 4), user_id=user_id,
-                task_line_id=task_line_id, note=note or f"В производство: {stage.name}",
-            )
-            continue
-        # Варианты группы: (строка состава, деталь, партии FIFO, «откуда»).
-        options = []
-        for comp in group:
-            part = db.query(Part).filter(Part.item_id == comp.component_item_id).first()
-            if part is None:
-                continue
-            pool = component_input_units(db, part, area, comp.from_defect)
-            if pool is not None:
-                options.append((comp, part, *pool))
-        if not options:
-            continue  # ни по одному варианту партии не ведутся
-        # Сколько штук позиции покрывает каждый вариант; не хватает всего —
-        # отчёт не принимается, ничего не списано (решение 24.09).
-        left = quantity
-        plan: list[tuple] = []
-        for comp, part, units, where in options:
-            if left <= 1e-9:
-                break
-            per = float(comp.qty_per_unit)
-            available = sum(float(u.quantity_pieces) for u in units)
-            covers = min(left, available / per) if per > 0 else left
-            if covers > 1e-9:
-                plan.append((comp, part, units, round(covers * per, 4)))
-                left -= covers
-        if left > 1e-6:
-            variants = []
-            for comp, part, units, where in options:
-                detail = f"«{part.name}»{' (брак)' if comp.from_defect else ''}: {where} {sum(float(u.quantity_pieces) for u in units):g} шт"
-                final = None if comp.from_defect else _final_stage(part)
-                if final is not None:
-                    pending = (
-                        db.query(PartStage.name, func.sum(PartUnit.quantity_pieces))
-                        .join(PartStage, PartStage.id == PartUnit.stage_id)
-                        .filter(
-                            PartUnit.part_id == part.id,
-                            PartUnit.status.in_([PartUnitStatus.VYDAN_UCHASTKU, PartUnitStatus.NA_KHRANENII]),
-                            PartUnit.stage_id != final.id,
-                            PartUnit.quantity_pieces > 0,
-                        )
-                        .group_by(PartStage.name)
-                        .order_by(PartStage.name)
-                        .all()
-                    )
-                    if pending:
-                        stages = ", ".join(f"«{name}» — {float(qty):g} шт" for name, qty in pending)
-                        detail += f"; в работе по этапам: {stages}"
-                variants.append(detail)
-            need_first = round(float(options[0][0].qty_per_unit) * quantity, 4)
-            raise ValueError(
-                f"Не хватает для операции «{stage.name}» (нужно {need_first:g} шт"
-                f"{' по основному варианту' if len(options) > 1 else ''}) — есть {'; '.join(variants)}"
-            )
-        for comp, part, units, need in plan:
-            if not comp.from_defect:
-                # Резерв этой детали под другие задания цеха не расходуется.
-                check_foreign_reserve(db, part_id=part.id, quantity=need, task_id=task_id)
-            remaining = need
-            for unit in units:
-                if remaining <= 1e-9:
-                    break
-                take = min(remaining, float(unit.quantity_pieces))
-                written_unit = write_off_part_unit(
-                    db, unit=unit, quantity_pieces=take, reason=PART_UNIT_AUTO_WRITE_OFF_REASON_CODE, user_id=user_id,
-                    note=note or (f"Из брака в производство: {stage.name}" if comp.from_defect else f"В производство: {stage.name}"),
-                    task_line_id=task_line_id,
-                )
-                written.append((written_unit, take))
-                # себестоимость комплектующих — отчёту этой строки (lot_cost)
-                note_component_cost(db, task_line_id, take, unit.unit_cost_rub)
-                remaining -= take
-        db.flush()
+    for comp, unit, needed in lot_plan:
+        take = float(needed)
+        written_unit = write_off_part_unit(
+            db, unit=unit, quantity_pieces=take, reason=PART_UNIT_AUTO_WRITE_OFF_REASON_CODE, user_id=user_id,
+            note=note or (f"Из брака в производство: {stage.name}" if comp.from_defect else f"В производство: {stage.name}"),
+            task_line_id=task_line_id,
+        )
+        written.append((written_unit, take))
+        note_component_cost(db, task_line_id, take, unit.unit_cost_rub)
+    db.flush()
     return written

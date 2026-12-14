@@ -15,9 +15,9 @@ class _FakeSession:
         return self.line if line_id == self.line.id else None
 
 
-def test_later_stage_report_asks_before_filling_previous_stage(monkeypatch):
+def test_later_stage_report_requires_actual_previous_stage_production(monkeypatch):
     line = SimpleNamespace(id=101)
-    previous = SimpleNamespace(id=202, part_name="Сборка каркаса")
+    previous = SimpleNamespace(id=202, task_id=42, part_stage_id=None, part_name="Сборка каркаса")
     monkeypatch.setattr(
         production,
         "previous_stage_gaps",
@@ -29,25 +29,21 @@ def test_later_stage_report_asks_before_filling_previous_stage(monkeypatch):
         production.check_previous_stage_confirmation(_FakeSession(line), line.id, [payload])
 
     assert exc.value.status_code == 409
-    assert exc.value.detail["confirm"] == "close_previous_stages"
-    assert "Сборка каркаса" in exc.value.detail["message"]
-    assert "7 шт" in exc.value.detail["message"]
+    assert "Сборка каркаса" in exc.value.detail
+    assert "7 шт" in exc.value.detail
 
 
-def test_confirmed_previous_stage_close_skips_second_prompt(monkeypatch):
+def test_legacy_confirmation_does_not_bypass_previous_stage_check(monkeypatch):
     line = SimpleNamespace(id=101)
+    previous = SimpleNamespace(id=202, task_id=42, part_stage_id=None, part_name="Сборка каркаса")
+    monkeypatch.setattr(production, "previous_stage_gaps", lambda *_: [(previous, 7)])
+    payload = ProductionTaskLineReportCreate(good_pieces=0, defect_pieces=7, close_previous_stages=True)
 
-    def unexpected_query(*args):
-        raise AssertionError("confirmed report must not ask again")
+    with pytest.raises(HTTPException) as exc:
+        production.check_previous_stage_confirmation(_FakeSession(line), line.id, [payload])
 
-    monkeypatch.setattr(production, "previous_stage_gaps", unexpected_query)
-    payload = ProductionTaskLineReportCreate(
-        good_pieces=7,
-        defect_pieces=0,
-        close_previous_stages=True,
-    )
-
-    production.check_previous_stage_confirmation(_FakeSession(line), line.id, [payload])
+    assert exc.value.status_code == 409
+    assert "7 шт" in exc.value.detail
 
 
 def test_non_production_payload_does_not_ask_to_close_previous_stage(monkeypatch):

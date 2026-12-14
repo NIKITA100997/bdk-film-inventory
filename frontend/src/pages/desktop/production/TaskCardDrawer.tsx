@@ -165,10 +165,10 @@ function TaskCardBody({
     qc.invalidateQueries({ queryKey: ["production-orders"] });
   };
   const completeMutation = useMutation({
-    mutationFn: () => sendReportWithConfirm((_, closePreviousStages) => completeProductionTask(id, closePreviousStages)),
+    mutationFn: () => completeProductionTask(id),
     onSuccess: () => {
       invalidate();
-      message.success("Задание закрыто: всё сделано");
+      message.success("Задание закрыто без выпуска");
     },
     onError: (e) => (e instanceof ReportCancelled ? message.info("Закрытие задания отменено") : message.error(apiErrorMessage(e, "Не удалось закрыть задание"))),
   });
@@ -215,7 +215,7 @@ function TaskCardBody({
     ...(canManage && t.is_active && t.lines.some((l) => l.part_name && !l.operation_name)
       ? [{ key: "supply", label: "Обеспечение п/ф…" }]
       : []),
-    ...(canManage && t.is_active ? [{ key: "complete", label: "Закрыть: всё сделано" }] : []),
+    ...(canManage && t.is_active ? [{ key: "complete", label: "Закрыть без выпуска" }] : []),
     ...(canManage && t.is_active && t.lines.some((l) => !l.is_closed) ? [{ key: "complete-lines", label: "Закрыть по позициям…" }] : []),
     ...(canManage ? [{ key: "archive", label: t.is_active ? "В архив" : "Вернуть из архива" }] : []),
     { key: "job-card", label: "📄 Маршрутная карта (Job Card)" },
@@ -226,8 +226,8 @@ function TaskCardBody({
   const onMore = (key: string) => {
     if (key === "complete")
       Modal.confirm({
-        title: "Закрыть: всё сделано?",
-        content: "Все строки будут отмечены сделанными полностью — без отчёта и без списания плёнки. Задание уйдёт в архив.",
+        title: "Закрыть без выпуска?",
+        content: "Задание уйдёт в архив. Уже сданное количество сохранится. Выпуск и расход не изменятся.",
         okText: "Закрыть",
         cancelText: "Отмена",
         onOk: () => completeMutation.mutateAsync(),
@@ -956,7 +956,7 @@ function LinesTab({
           type="info"
           showIcon
           message={`Участок «${areaName}»`}
-          description="Сдача фиксируется в штуках (кнопки «Всё (N)» / «Сдать…» или «⚡ Быстрый отчёт за смену»). Также доступно «Ещё → Закрыть: всё сделано» для закрытия задания целиком без отчётов."
+          description="Сдача фиксируется в штуках (кнопки «Всё (N)» / «Сдать…» или «⚡ Быстрый отчёт за смену»). Также доступно «Ещё → Закрыть без выпуска» для закрытия задания целиком без отчётов."
         />
       )}
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>

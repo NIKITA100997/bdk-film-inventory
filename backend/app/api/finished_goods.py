@@ -24,7 +24,7 @@ from app.models.items import Item
 from app.models.production_orders import ORDER_DRAFT, ProductionOrder, ProductionOrderLine
 from app.models.sites import Site
 from app.models.users import User
-from app.services.finished_goods import balances, totals_by_order_line
+from app.services.finished_goods import balances, lock_fg_items, totals_by_order_line
 
 router = APIRouter(prefix="/finished-goods", tags=["finished-goods"])
 ship_fg = require_permission("fg.ship")
@@ -259,6 +259,9 @@ def ship(payload: ShipmentIn, db: Session = Depends(get_db), user: User = Depend
     лежит, — нельзя (одна транзакция на всю отгрузку)."""
     if not payload.lines:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Нечего отгружать")
+    line_ids = [ln.order_line_id for ln in payload.lines]
+    lock_fg_items(db, (item_id for (item_id,) in db.query(ProductionOrderLine.item_id)
+                       .filter(ProductionOrderLine.id.in_(line_ids)).all()))
     sh = FgShipment(invoice_no=payload.invoice_no, customer=payload.customer, note=payload.note, status=SHIP_DONE, created_by=user.id)
     db.add(sh)
     db.flush()
@@ -310,14 +313,16 @@ def list_shipments(db: Session = Depends(get_db), user: User = Depends(view_invo
 def cancel_shipment(shipment_id: int, db: Session = Depends(get_db), user: User = Depends(ship_fg)) -> ShipmentOut:
     """Отменить отгрузку целиком — двери возвращаются на склад (запись
     «отгрузка отменена», история не переписывается)."""
-    sh = db.get(FgShipment, shipment_id)
+    sh = db.get(FgShipment, shipment_id, populate_existing=True, with_for_update=True)
     if sh is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Отгрузка не найдена")
     if sh.status == SHIP_CANCELLED:
         raise HTTPException(status.HTTP_409_CONFLICT, "Отгрузка уже отменена")
     # то, что клиент уже вернул, на склад второй раз не возвращаем
+    shipped_moves = db.query(FgMove).filter(FgMove.shipment_id == sh.id, FgMove.kind == FG_SHIPMENT).all()
+    lock_fg_items(db, (m.item_id for m in shipped_moves))
     returned = dict(_returned_by_line(db, sh.id))
-    for m in db.query(FgMove).filter(FgMove.shipment_id == sh.id, FgMove.kind == FG_SHIPMENT).all():
+    for m in shipped_moves:
         qty = -float(m.qty)
         back = min(qty, returned.get(m.order_line_id, 0.0))
         returned[m.order_line_id] = returned.get(m.order_line_id, 0.0) - back
@@ -353,7 +358,7 @@ def return_from_customer(shipment_id: int, payload: ReturnIn, db: Session = Depe
     """Возврат от клиента (06.10): часть отгруженного вернулась — снова на
     склад площадки под тот же заказ и счёт, с причиной. Больше, чем
     отгружено этой отгрузкой за вычетом прошлых возвратов, — нельзя."""
-    sh = db.get(FgShipment, shipment_id)
+    sh = db.get(FgShipment, shipment_id, populate_existing=True, with_for_update=True)
     if sh is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Отгрузка не найдена")
     if sh.status == SHIP_CANCELLED:
@@ -368,6 +373,7 @@ def return_from_customer(shipment_id: int, payload: ReturnIn, db: Session = Depe
     for m in db.query(FgMove).filter(FgMove.shipment_id == sh.id, FgMove.kind == FG_SHIPMENT):
         prev = shipped.get(m.order_line_id)
         shipped[m.order_line_id] = ((prev[0] if prev else 0.0) - float(m.qty), m)
+    lock_fg_items(db, (m.item_id for _, m in shipped.values()))
     returned = _returned_by_line(db, sh.id)
     for ln in payload.lines:
         if ln.order_line_id not in shipped:
@@ -407,6 +413,7 @@ def transfer(payload: TransferIn, db: Session = Depends(get_db), user: User = De
     to_site = db.get(Site, payload.to_site_id)
     if to_site is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Площадка не найдена")
+    lock_fg_items(db, [payload.item_id])
     have = sum(
         b.qty
         for b in balances(db, item_ids=[payload.item_id])
@@ -449,6 +456,7 @@ def adjust(payload: AdjustIn, db: Session = Depends(get_db), user: User = Depend
     ol = db.get(ProductionOrderLine, payload.order_line_id) if payload.order_line_id else None
     if payload.order_line_id and (ol is None or ol.item_id != payload.item_id):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Строка заказа другой позиции")
+    lock_fg_items(db, [payload.item_id])
     cur = sum(
         b.qty for b in balances(db, item_ids=[payload.item_id]) if b.site_id == payload.site_id and b.order_line_id == payload.order_line_id
     )
@@ -481,7 +489,12 @@ class CountIn(BaseModel):
 def count_fg(payload: CountIn, db: Session = Depends(get_db), user: User = Depends(ship_fg)) -> dict:
     """Факт по строкам склада ГП (позиция × площадка × строка заказа) —
     разница записью «корректировка» с одним документом."""
-    bals = balances(db, item_ids=list({ln.item_id for ln in payload.lines}))
+    ids = {ln.item_id for ln in payload.lines}
+    keys = {(ln.item_id, ln.site_id, ln.order_line_id) for ln in payload.lines}
+    if len(keys) != len(payload.lines):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "В документе повторяется строка инвентаризации")
+    lock_fg_items(db, ids)
+    bals = balances(db, item_ids=list(ids))
     changed = 0
     for ln in payload.lines:
         cur = sum(b.qty for b in bals if b.item_id == ln.item_id and b.site_id == ln.site_id and b.order_line_id == ln.order_line_id)

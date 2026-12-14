@@ -99,7 +99,7 @@ def test_release_freezes_operation_order_component_dependencies_and_site():
             with pytest.raises(HTTPException) as error:
                 check_previous_stage_confirmation(db, current.id, [ProductionTaskLineReportCreate(good_pieces=1, defect_pieces=0)])
             assert error.value.status_code == 409
-            assert predecessor_label in error.value.detail["message"]
+            assert predecessor_label in error.value.detail
             return row.operation
 
         assert surfaces(old_last, old_first, old_part, "First", "Part", site_b.name) == "Last"

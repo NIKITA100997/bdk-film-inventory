@@ -403,7 +403,7 @@ export function OrderView({
     mutationFn: (id: number) => completeProductionOrder(id),
     onSuccess: () => {
       invalidate();
-      message.success("Заказ закрыт: всё сделано");
+      message.success("Заказ закрыт без выпуска");
     },
     onError: (e) => message.error(apiErrorMessage(e, "Не удалось закрыть заказ")),
   });
@@ -469,7 +469,7 @@ export function OrderView({
                       { key: "reduce", label: "Уменьшить количество…" },
                       { key: "cancel", label: "Отменить заказ…", danger: true },
                       { type: "divider" },
-                      { key: "complete", label: "Закрыть: всё сделано" },
+                      { key: "complete", label: "Закрыть без выпуска" },
                       { key: "close", label: "Закрыть заказ" },
                     ],
                     onClick: ({ key }) => {
@@ -479,9 +479,9 @@ export function OrderView({
                       else if (key === "cancel") cancelOrder();
                       else if (key === "complete")
                         Modal.confirm({
-                          title: "Закрыть: всё сделано?",
+                          title: "Закрыть без выпуска?",
                           content:
-                            "Все строки будут отмечены сделанными полностью — без отчёта и без списания плёнки (она списывается метражом отдельно). Задания уйдут в архив.",
+                            "Задания уйдут в архив. Уже сданное количество сохранится. Выпуск и расход не изменятся.",
                           okText: "Закрыть",
                           cancelText: "Отмена",
                           onOk: () => completeMutation.mutateAsync(order.id),
@@ -517,7 +517,7 @@ export function OrderView({
                 : { tone: "wait", title: "Черновик — ждёт запуска производством" }
               : qty > 0 && done >= qty - 0.001
                 ? canManage
-                  ? { tone: "action", title: "Всё сделано — закройте заказ", text: `Сделано ${done} из ${qty} шт.`, actionLabel: "Закрыть: всё сделано", onAction: () => completeMutation.mutate(order.id), loading: completeMutation.isPending }
+                  ? { tone: "action", title: "Всё сделано — закройте заказ", text: `Сделано ${done} из ${qty} шт.`, actionLabel: "Закрыть без выпуска", onAction: () => completeMutation.mutate(order.id), loading: completeMutation.isPending }
                   : { tone: "done", title: `Всё сделано: ${done} из ${qty} шт` }
                 : { tone: "wait", title: `В производстве — сделано ${done} из ${qty} шт`, text: "Мастера отчитываются в «Заданиях цеха»; ход по участкам — на вкладке «Ход» ниже." };
         return <div style={{ marginBottom: 12 }}><NextStep {...step} /></div>;

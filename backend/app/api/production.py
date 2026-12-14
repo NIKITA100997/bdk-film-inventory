@@ -82,12 +82,6 @@ from app.services.plan_fact import (
 from app.services.width_analogs import effective_strip_width, equivalent_widths, report_strip_over_mm, strip_width_fits
 
 from app.services.production_reports import get_task_line, record_task_line_reports, require_task_access
-from app.services.production_report_stages import (
-    close_previous_stages,
-    previous_stage_gaps,
-    raise_previous_stage_confirmation,
-    task_previous_stage_gaps,
-)
 
 router = APIRouter(tags=["production"])
 
@@ -1607,6 +1601,9 @@ def create_task_line_reports_batch(
     db.commit()
     for r in reports:
         db.refresh(r)
+    from app.services.realtime import publish_event
+
+    publish_event("tasks", {"task_id": task_id, "line_id": line_id})
     return reports
 
 
@@ -1623,15 +1620,11 @@ def create_production_quick_reports(
     if not entries or len(entries) > 500 or len({entry.line_id for entry in entries}) != len(entries):
         raise HTTPException(422, "Передайте от 1 до 500 разных строк")
     if len(entries) > 1:
-        from app.services.production_report_stages import previous_stage_gaps
-
         for entry in entries:
             line = db.get(ProductionTaskLine, entry.line_id)
             if line is None or line.task_id != entry.task_id:
                 raise HTTPException(404, "Строка задания не найдена")
             require_task_access(user, line.task)
-            if entry.report.close_previous_stages or previous_stage_gaps(db, line, entry.report.good_pieces):
-                raise HTTPException(422, f"№{entry.task_id}: проверьте предыдущие этапы в отчёте по отдельной строке")
     reports = []
     with db.begin_nested():
         for entry in entries:
@@ -1985,22 +1978,15 @@ def archive_production_task(
 @router.post("/production-tasks/{task_id}/complete", response_model=ProductionTaskOut)
 def complete_production_task(
     task_id: int,
-    close_previous_stages: bool = Query(default=False),
     db: Session = Depends(get_db),
     user: User = Depends(manage_production),
 ) -> ProductionTaskOut:
-    """«Закрыть: всё сделано» для одного задания (см. complete_tasks):
-    остаток строк засчитывается без рулона, задание в архив."""
+    """Административно закрыть задание без выпуска."""
     _guard_task(db, user, task_id)  # только свой участок без «Задания всех участков» (14.10)
     task = db.get(ProductionTask, task_id)
     if task is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Задание не найдено")
-    if not close_previous_stages:
-        raise_previous_stage_confirmation(task_previous_stage_gaps(db, task.lines))
-    complete_tasks(db, [task], user.id)
-    if close_previous_stages:
-        for line in task.lines:
-            close_previous_stages(db, line.id, float(line.quantity_pieces or 0), user)
+    complete_tasks(db, [task])
     from app.services import film_reserve
 
     film_reserve.release_task(db, task, user.id, "задание закрыто")
@@ -2012,50 +1998,35 @@ def complete_production_task(
 
 class CompleteLineIn(BaseModel):
     line_id: int
-    done_pieces: float = Field(ge=0)  # сделано всего по строке
+    done_pieces: float | None = Field(default=None, ge=0)  # старые клиенты
     close: bool = True
 
 
 class CompleteLinesIn(BaseModel):
     lines: list[CompleteLineIn] = Field(min_length=1)
-    close_previous_stages: bool = False
 
 
 @router.post("/production-tasks/{task_id}/complete-lines", response_model=ProductionTaskOut)
 def complete_production_task_lines(
     task_id: int, payload: CompleteLinesIn, db: Session = Depends(get_db), user: User = Depends(manage_production)
 ) -> ProductionTaskOut:
-    """«Закрыть по позициям» (15.10): у каждой строки — сколько сделано всего;
-    недостающее засчитывается без рулона, как «всё сделано» (плёнку и п/ф не
-    трогает), строка закрывается. Закрыты все строки — задание в архив."""
+    """Административно закрыть выбранные строки задания."""
     from app.services import film_reserve
-    from app.services.production_orders import close_line_done
+    from app.services.production_orders import administratively_close_line, line_done_pieces
 
     _guard_task(db, user, task_id)
     task = db.get(ProductionTask, task_id)
     if task is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Задание не найдено")
     by_id = {l.id: l for l in task.lines}
-    if not payload.close_previous_stages:
-        previous_gaps: dict[int, tuple[ProductionTaskLine, float]] = {}
-        for item in payload.lines:
-            line = by_id.get(item.line_id)
-            if line is None:
-                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Строка {item.line_id} не из этого задания")
-            if item.close:
-                for previous, missing in previous_stage_gaps(db, line, item.done_pieces):
-                    old = previous_gaps.get(previous.id)
-                    previous_gaps[previous.id] = (previous, max(old[1] if old else 0.0, missing))
-        raise_previous_stage_confirmation(previous_gaps)
     for item in payload.lines:
         line = by_id.get(item.line_id)
         if line is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Строка {item.line_id} не из этого задания")
-        close_line_done(db, line, item.done_pieces, user.id, close=item.close)
-        if item.close and payload.close_previous_stages:
-            db.flush()
-            close_previous_stages(db, line.id, item.done_pieces, user)
+            raise HTTPException(status.HTTP_404_NOT_FOUND, f"Строка {item.line_id} не из этого задания")
+        if item.done_pieces is not None and item.done_pieces > line_done_pieces(db, line.id) + 1e-9:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Для увеличения выпуска сдайте производственный отчёт")
         if item.close:
+            administratively_close_line(db, line)
             film_reserve.release_lines(db, [line.id], user.id, "строка закрыта")
     if all(l.is_closed for l in task.lines):
         task.is_active = False

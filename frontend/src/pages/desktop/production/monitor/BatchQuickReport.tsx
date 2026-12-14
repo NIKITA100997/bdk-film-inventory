@@ -12,12 +12,7 @@ import { reportRowDetails, reportRowTitle } from "./reportRowDetails";
 import QuickReport from "./QuickReport";
 import DecorThumbnail from "../../../../components/DecorThumbnail";
 
-type InputPreview = {
-  remaining: number;
-  available: number;
-  previous: { operation: string; site: string | null; good: number }[];
-  previous_warning: boolean;
-};
+import ReportInputDetails, { type InputPreview } from "./ReportInputDetails";
 
 const r2 = (v: number) => Math.round(v * 100) / 100;
 
@@ -86,7 +81,7 @@ export default function BatchQuickReport({
   const openRows = useMemo(() => rows.filter((r) => !r.closed && r.plan - r.good > 0), [rows]);
   const laminationAreas = new Set(rows.flatMap((r) => r.lamination_area_name ? [r.lamination_area_name] : []));
   const totalPlan = r2(rows.reduce((s, r) => s + r.plan, 0));
-  const totalGood = r2(rows.reduce((s, r) => s + (r.closed ? r.plan : Math.min(r.good, r.plan)), 0));
+  const totalGood = r2(rows.reduce((s, r) => s + (Math.min(r.good, r.plan)), 0));
   const totalLeft = r2(Math.max(0, totalPlan - totalGood));
 
   const [selectedLineId, setSelectedLineId] = useState<number | null>(null);
@@ -115,11 +110,7 @@ export default function BatchQuickReport({
   });
   const availableForReport = (row: MonitorRow) => {
     if (row.closed || (lineIds.length && !inputPreview.isSuccess)) return 0;
-    const blocked = row.blocked_pieces ?? 0;
-    const remaining = Math.max(0, row.plan - row.good -
-      Math.max(row.rework_pending_pieces ?? 0, blocked ? row.defect + blocked : 0));
-    const preview = inputPreview.data?.[row.task_line_id];
-    return Math.min(remaining, preview?.available ?? remaining);
+    return inputPreview.data?.[row.task_line_id]?.available ?? 0;
   };
   const totalAvailable = r2(openRows.reduce((n, row) => n + availableForReport(row), 0));
 
@@ -142,7 +133,7 @@ export default function BatchQuickReport({
       }
       g.rows.push(r);
       g.plan += r.plan;
-      const done = r.closed ? r.plan : Math.min(r.good, r.plan);
+      const done = Math.min(r.good, r.plan);
       g.good += done;
       g.left += availableForReport(r);
     }
@@ -291,19 +282,33 @@ export default function BatchQuickReport({
     },
   });
 
+  const singleInputDetails = (row: MonitorRow) => {
+    if (inputPreview.isError) return <Alert type="error" showIcon title="Не удалось проверить доступность ПФ"
+      action={<Button onClick={() => void inputPreview.refetch()}>Повторить</Button>} />;
+    if (lineIds.length > 0 && inputPreview.isPending) return <Alert type="info" showIcon title="Проверяем доступные партии ПФ" />;
+    const details = inputPreview.data?.[row.task_line_id];
+    return details ? <ReportInputDetails preview={details} /> : null;
+  };
+
   const selectedRow = rows.find((row) => row.task_line_id === selectedLineId);
   if (selectedRow) {
     return (
       <div style={{ display: "grid", gap: 12, justifyItems: "start" }}>
         <Button type="link" onClick={() => setSelectedLineId(null)}>← К списку позиций</Button>
+        {singleInputDetails(selectedRow)}
         <QuickReport key={selectedRow.task_line_id} row={selectedRow}
-          initialGood={r2(availableForReport(selectedRow))} onDone={onDone} />
+          initialGood={r2(availableForReport(selectedRow))} available={availableForReport(selectedRow)} onDone={onDone} />
       </div>
     );
   }
 
   if (rows.length === 1) {
-    return <QuickReport row={rows[0]} onDone={onDone} />;
+    return (
+      <Space orientation="vertical" size={8} style={{ width: "100%" }}>
+        {singleInputDetails(rows[0])}
+        <QuickReport row={rows[0]} available={availableForReport(rows[0])} onDone={onDone} />
+      </Space>
+    );
   }
 
   const validTotal = (good ?? 0) + (defect ?? 0) <= totalAvailable && ((good ?? 0) > 0 || (defect ?? 0) > 0) && (!(defect ?? 0) || !!reason);
@@ -325,6 +330,14 @@ export default function BatchQuickReport({
           description={`После этой операции детали направляются на разные участки: ${[...laminationAreas].join(", ")}.`} />
       )}
 
+      {inputPreview.isError && (
+        <Alert type="error" showIcon title="Не удалось проверить доступность"
+          action={<Button onClick={() => void inputPreview.refetch()}>Повторить</Button>} />
+      )}
+      {inputPreview.isPending && lineIds.length > 0 && (
+        <Typography.Text type="secondary">Проверяем остатки и предыдущие этапы…</Typography.Text>
+      )}
+
       {/* Список конкретных позиций: что сдано и что осталось */}
       <div style={{ border: "1px solid #e8e8e8", borderRadius: 6, padding: "8px 10px", background: "#ffffff" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6, gap: 6, flexWrap: "wrap" }}>
@@ -338,7 +351,7 @@ export default function BatchQuickReport({
             options={[
               { label: `Все (${rows.length})`, value: "all" },
               { label: `В работе (${openRows.length})`, value: "open" },
-              { label: `Сдано (${doneRows.length})`, value: "done" },
+              { label: `Завершено (${doneRows.length})`, value: "done" },
             ]}
           />
         </div>
@@ -346,10 +359,11 @@ export default function BatchQuickReport({
         <div style={{ maxHeight: "min(420px, 45dvh)", overflowY: "auto", display: "grid", gap: 4 }}>
           {displayedRows.length === 0 ? (
             <div style={{ fontSize: 11, color: "#8c8c8c", padding: "8px 0", textAlign: "center" }}>
-              {filterTab === "done" ? "Пока ничего не сдано" : "Все позиции полностью выполнены!"}
+              {filterTab === "done" ? "Пока ничего не сдано" : "Нет открытых позиций"}
             </div>
           ) : (
             displayedRows.map((r) => {
+              const closedShort = r.closed && r.good < r.plan;
               const isDone = r.closed || r.good >= r.plan;
               const isPart = !isDone && r.good > 0;
               const rem = r2(Math.max(0, r.plan - r.good));
@@ -381,12 +395,9 @@ export default function BatchQuickReport({
                     </div>
                     {sub && <div style={{ fontSize: 12, color: "#595959" }}>{sub}</div>}
                     {!isDone && inputPreview.data?.[r.task_line_id] && <div>
-                      {inputPreview.data[r.task_line_id].previous.map((dep, index) => (
-                        <div key={index}>{dep.operation}{dep.site ? ` · ${dep.site}` : ""} · сдано {dep.good} шт</div>
-                      ))}
-                      {inputPreview.data[r.task_line_id].previous_warning && <Tag color="warning">Проверьте предыдущий этап</Tag>}
+                      <ReportInputDetails preview={inputPreview.data[r.task_line_id]} />
                       <Tag color={availableForReport(r) < rem ? "warning" : "success"}>
-                        ПФ доступно {availableForReport(r)} из {rem} шт
+                        Можно сдать {availableForReport(r)} из {rem} шт
                       </Tag>
                       {!!(r.rework_pending_pieces || r.blocked_pieces) &&
                         <Tag color="processing">В замене {r.rework_pending_pieces || r.blocked_pieces} шт</Tag>}
@@ -394,20 +405,21 @@ export default function BatchQuickReport({
                   </div>
                   <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
                     <Tag
-                      color={isDone ? "green" : isPart ? "orange" : "default"}
+                      color={closedShort ? "default" : isDone ? "green" : isPart ? "orange" : "default"}
                       style={{ margin: 0, fontSize: 11, fontVariantNumeric: "tabular-nums" }}
                     >
-                      {isDone ? `✓ Сдано ${r2(Math.min(r.good, r.plan))}/${r2(r.plan)}` : `${r2(r.good)}/${r2(r.plan)} (ост. ${rem})`}
+                      {closedShort ? `Закрыто · сдано ${r2(r.good)}/${r2(r.plan)}` : isDone ? `✓ Сдано ${r2(Math.min(r.good, r.plan))}/${r2(r.plan)}` : `${r2(r.good)}/${r2(r.plan)} (ост. ${rem})`}
                     </Tag>
-                    {!isDone && !hasPanelSides && availableForReport(r) > 0 && (
+                    {!isDone && (!hasPanelSides || availableForReport(r) === 0) && (
                       <Button
                         size="small"
                         type="link"
                         style={{ padding: "0 2px", fontSize: 11 }}
+                        aria-label={availableForReport(r) > 0 ? undefined : `Недостача по позиции: ${reportRowTitle(r)}`}
                         title={`Отчёт по позиции: ${reportRowTitle(r)}`}
                         onClick={() => setSelectedLineId(r.task_line_id)}
                       >
-                        Отчитаться · {r2(availableForReport(r))}
+                        {availableForReport(r) > 0 ? `Отчитаться · ${r2(availableForReport(r))}` : "Недостача"}
                       </Button>
                     )}
                   </div>

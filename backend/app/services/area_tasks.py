@@ -52,12 +52,12 @@ def validate_line_stage(db: Session, *, task_area: str, part_stage_id: int) -> P
     return stage
 
 
-def _units_at_stage(db: Session, stage: PartStage, area: str, route_stage: RouteStage | None) -> list[tuple[PartUnit, float]]:
+def _units_at_stage(db: Session, stage: PartStage, area: str, route_stage: RouteStage | None, *, lock: bool = False) -> list[tuple[PartUnit, float]]:
     # Операция на другой площадке, чем у этапа по маршруту (ламинация панелей
     # крупной партией — окутка на Фабрике вместо прессов): партии этапа
     # лежат на участке этапа — их и берём, физически их туда и везут.
     areas = {area, route_stage.area if route_stage else stage.area} - {None}
-    candidates = (
+    query = (
         db.query(PartUnit)
         .filter(
             PartUnit.part_id == stage.part_id,
@@ -65,15 +65,25 @@ def _units_at_stage(db: Session, stage: PartStage, area: str, route_stage: Route
             PartUnit.area.in_(areas),
             PartUnit.status == PartUnitStatus.VYDAN_UCHASTKU,
         )
-        .order_by(PartUnit.manufactured_at.asc(), PartUnit.id.asc())
-        .all()
     )
+    if lock:
+        from app.services.part_units import lock_part_lots
+
+        db.flush()
+        candidates = lock_part_lots(query)
+    else:
+        candidates = query.order_by(PartUnit.manufactured_at.asc(), PartUnit.id.asc()).all()
     reported = reported_good_pieces_by_unit(db, [c.id for c in candidates])
     return [(c, float(c.quantity_pieces) - reported.get(c.id, 0.0)) for c in candidates]
 
 
 def _take_fifo(db: Session, stage: PartStage, area: str, quantity: float, what: str, route_stage: RouteStage | None) -> list[tuple[PartUnit, float]]:
-    units = [(u, free) for u, free in _units_at_stage(db, stage, area, route_stage) if free > 0]
+    units = _units_at_stage(db, stage, area, route_stage, lock=True)
+    return plan_stage_inputs(units, stage, quantity, what)
+
+
+def plan_stage_inputs(units, stage: PartStage, quantity: float, what: str):
+    units = [(unit, free) for unit, free in units if free > 0]
     available = sum(free for _, free in units)
     if available + 1e-9 < quantity:
         raise ValueError(

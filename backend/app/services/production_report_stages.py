@@ -1,4 +1,4 @@
-"""Подтверждение и закрытие предшественников производственного отчёта."""
+"""Проверка обеспеченности выпуском предыдущих этапов."""
 
 from fastapi import HTTPException, status
 from sqlalchemy import func, or_
@@ -6,13 +6,11 @@ from sqlalchemy.orm import Session
 
 from app.models.dictionaries import PartStage
 from app.models.production import (
-    AUTO_CLOSE_PREVIOUS_NOTE,
     ProductionTask,
     ProductionTaskLine,
     ProductionTaskLineReport,
     ProductionTaskLineSource,
 )
-from app.models.users import User
 from app.schemas.production import ProductionTaskLineReportCreate
 from app.services.route_snapshot import operation_site, stage_for_line
 from app.models.production_orders import ProductionOrder
@@ -26,45 +24,6 @@ def _line_op_seq(db: Session, line: ProductionTaskLine, area: str | None) -> int
     from app.services.operation_sequence import area_operation_sequence
 
     return area_operation_sequence(area or "", line.part_name)
-
-
-def close_previous_stages(
-    db: Session, line_id: int, good_pieces: float, user: User
-) -> None:
-    """Дозакрывает предыдущие незакрытые этапы той же исходной строки заказа."""
-    line = db.get(ProductionTaskLine, line_id)
-    if not line or good_pieces <= 0:
-        return
-    from app.services.defect_replacements import check_capacity, replacement_credits
-
-    gaps = previous_stage_gaps(db, line, good_pieces)
-    credits = replacement_credits(db, {previous.id for previous, _ in gaps})
-    for prev_line, missing in gaps:
-        reported_good = float(
-            db.query(func.coalesce(func.sum(ProductionTaskLineReport.good_pieces), 0.0))
-            .filter(
-                ProductionTaskLineReport.task_line_id == prev_line.id,
-                ProductionTaskLineReport.counts_toward_line.is_(True),
-            )
-            .scalar()
-            or 0.0
-        )
-        target_qty = float(prev_line.quantity_pieces or 0.0)
-        if missing > 0:
-            check_capacity(db, prev_line, missing, synthetic=True)
-
-            db.add(
-                ProductionTaskLineReport(
-                    task_line_id=prev_line.id,
-                    good_pieces=missing,
-                    defect_pieces=0.0,
-                    reported_by=user.id,
-                    counts_toward_line=True,
-                    note=AUTO_CLOSE_PREVIOUS_NOTE,
-                )
-            )
-            if reported_good + missing + sum(credits.get(prev_line.id, {}).values()) >= target_qty:
-                prev_line.is_closed = True
 
 
 def _shared_part_pool_gaps(db, chains, line, source_ids, requested) -> list[tuple[ProductionTaskLine, float]] | None:
@@ -96,7 +55,7 @@ def _shared_part_pool_gaps(db, chains, line, source_ids, requested) -> list[tupl
     produced += sum(replacement_credits(db, {previous_id}).get(previous_id, {}).values())
     consumed = sum(sum(totals.get(candidate, (0, 0))) for candidate in successors)
     missing = _pool_shortfall(requested, produced, consumed)
-    if (previous.is_closed or previous.production_closed) or missing <= 0:
+    if missing <= 0:
         return []
     remaining = max(0.0, float(previous.quantity_pieces) - produced)
     return [(previous, min(remaining, missing))] if remaining > 0 else []
@@ -142,26 +101,25 @@ def previous_stage_gaps(
 
     from app.services.shield_sanding import skipped_sanding_lines
 
-    skipped = skipped_sanding_lines(db.get(ProductionOrder, task.production_order_id)) if task.production_order_id else set()
+    order = db.get(ProductionOrder, task.production_order_id) if task.production_order_id else None
+    skipped = skipped_sanding_lines(order)
     routed_sources = None
-    if task.production_order_id and line.part_stage_id:
+    if order is not None and line.part_stage_id:
         from app.services.planning import order_chains, previous_order_line_sources
 
-        order = db.get(ProductionOrder, task.production_order_id)
-        if order is not None:
-            if chains_by_order is None:
-                chains = order_chains(db, order)
-            else:
-                if order.id not in chains_by_order:
-                    chains_by_order[order.id] = order_chains(db, order)
-                chains = chains_by_order[order.id]
-            if line.id in chains.stage_of:
-                pooled = _shared_part_pool_gaps(db, chains, line, order_line_ids, good_pieces)
-                if pooled is not None:
-                    return pooled
-            routed_sources = previous_order_line_sources(chains, line.id, order_line_ids)
-            if not routed_sources:
-                return []
+        if chains_by_order is None:
+            chains = order_chains(db, order)
+        else:
+            if order.id not in chains_by_order:
+                chains_by_order[order.id] = order_chains(db, order)
+            chains = chains_by_order[order.id]
+        if line.id in chains.stage_of:
+            pooled = _shared_part_pool_gaps(db, chains, line, order_line_ids, good_pieces)
+            if pooled is not None:
+                return pooled
+        routed_sources = previous_order_line_sources(chains, line.id, order_line_ids)
+        if not routed_sources:
+            return []
 
 
     source_line_ids = db.query(ProductionTaskLineSource.task_line_id).filter(
@@ -171,8 +129,6 @@ def previous_stage_gaps(
         db.query(ProductionTaskLine)
         .filter(
             ProductionTaskLine.id != line.id,
-            ProductionTaskLine.is_closed.is_(False),
-            ProductionTaskLine.production_closed.is_(False),
             or_(
                 ProductionTaskLine.order_line_id.in_(order_line_ids),
                 ProductionTaskLine.id.in_(source_line_ids),
@@ -239,7 +195,7 @@ def previous_stage_gaps(
             )
             for source_id in shared_sources
         )
-        if missing > 1e-9:
+        if missing > 0:
             out.append((prev_line, missing))
     return out
 
@@ -247,62 +203,44 @@ def previous_stage_gaps(
 def check_previous_stage_confirmation(
     db: Session, line_id: int, payloads: list[ProductionTaskLineReportCreate]
 ) -> None:
-    """Ask before a later-stage report fills unfinished earlier stages."""
-    if any(payload.close_previous_stages for payload in payloads):
-        return
+    """Require actual production at missing predecessor stages."""
     line = db.get(ProductionTaskLine, line_id)
     if line is None:
         return
     good = sum(
-        float(payload.good_pieces or 0)
+        float(payload.good_pieces or 0) + float(payload.defect_pieces or 0)
         for payload in payloads
         if payload.counts_toward_line and payload.kind is None
     )
     if good <= 0:
         return
     gaps = previous_stage_gaps(db, line, good)
-    raise_previous_stage_confirmation({previous.id: (previous, missing) for previous, missing in gaps})
-
-
-def task_previous_stage_gaps(db: Session, lines: list[ProductionTaskLine]) -> dict[int, tuple[ProductionTaskLine, float]]:
-    gaps: dict[int, tuple[ProductionTaskLine, float]] = {}
-    for line in lines:
-        for previous, missing in previous_stage_gaps(db, line, float(line.quantity_pieces or 0)):
-            old = gaps.get(previous.id)
-            gaps[previous.id] = (previous, max(old[1] if old else 0.0, missing))
-    return gaps
-
-
-def raise_previous_stage_confirmation(gaps: dict[int, tuple[ProductionTaskLine, float]]) -> None:
-    if not gaps:
-        return
-    names = set()
-    for line, _ in gaps.values():
-        stage = stage_for_line(line, None)
-        label = line.part_name or "этап участка"
-        names.add(f"{label} · {stage.name}" if stage else label)
-    names = sorted(names)
-    preview = ", ".join(names[:4]) + (f" и ещё {len(names) - 4}" if len(names) > 4 else "")
-    total = sum(missing for _, missing in gaps.values())
-    raise HTTPException(
-        status.HTTP_409_CONFLICT,
-        detail={
-            "confirm": "close_previous_stages",
-            "message": f"Есть незакрытые предыдущие этапы ({preview}). Закрыть их автоматически на {total:g} шт вместе с закрытием? Подтвердите только если детали фактически изготовлены.",
-        },
-    )
+    raise_previous_stage_confirmation(db, gaps)
 
 
 def describe_stage_gaps(db: Session, gaps):
-    details = []
+    rows = []
     for line, missing in gaps:
         stage = stage_for_line(line, db.get(PartStage, line.part_stage_id) if line.part_stage_id else None)
         task = db.get(ProductionTask, line.task_id)
-        details.append(dict(
-            line_id=line.id,
-            operation=stage.name if stage else (line.part_name or "Этап участка"),
-            site=(operation_site(task, db=db) or None) if task else None,
-            position=line.part_name,
-            missing=missing,
-        ))
-    return details
+        site = operation_site(task, db=db) if task else None
+        rows.append(dict(line_id=line.id, position=line.part_name, operation=stage.name if stage else (line.part_name or "Этап участка"),
+                         site=site or None, missing=missing))
+    return rows
+
+
+def raise_previous_stage_confirmation(db: Session, gaps) -> None:
+    if not gaps:
+        return
+    rows = describe_stage_gaps(db, gaps)
+    detail = "; ".join(
+        f"{row['operation']}"
+        + (f" · {row['position']}" if row['position'] and row['position'] != row['operation'] else "")
+        + (f" ({row['site']})" if row['site'] else "")
+        + f" — {row['missing']:g} шт."
+        for row in rows
+    )
+    raise HTTPException(
+        status.HTTP_409_CONFLICT,
+        detail=f"Не хватает выпуска по этапам: {detail} Сначала сдайте фактический выпуск на этих этапах.",
+    )

@@ -13,6 +13,7 @@ from app.models.production_orders import ORDER_RELEASED, ProductionOrder, Produc
 from app.models.sites import Site
 from app.models.users import User
 from app.schemas.production import ProductionTaskLineReportCreate
+from app.services import materials
 from app.services.part_units import issue_part_unit, place_part_unit, return_part_unit
 from app.services.production_reports import record_task_line_reports
 
@@ -72,6 +73,7 @@ def test_report_trace_from_material_to_finished_goods_and_back_to_stock(monkeypa
             db.flush()
             return result
 
+        materials.manual_move(db, item=raw, kind="receipt", qty=6, user_id=user.id)
         sawn = report(saw_line, 3)
         trace = production_report_movements(sawn.id, db, user)
         assert (trace["order_id"], trace["task_id"], trace["task_line_id"], trace["area"]) == (
@@ -94,6 +96,8 @@ def test_report_trace_from_material_to_finished_goods_and_back_to_stock(monkeypa
         assert {m["source_unit_id"] for m in movements} == {root.id, issued.id}
         assert sum(float(m["quantity"]) for m in movements) == -2
         assert all(m["task_line_id"] == pack_line.id for m in movements)
+        source_cells = {m["source_unit_id"]: m["from_cell"] for m in movements}
+        assert source_cells == {root.id: "QA-01", issued.id: None}
         child = next(m["result_unit_id"] for m in movements if m["source_unit_id"] == issued.id)
         assert db.get(PartUnit, child).parent_id == issued.id
         history = {m["kind"]: m for m in trace["part_history"]}

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 
-from sqlalchemy import func, or_
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.models.dictionaries import Part, PartStage
@@ -335,6 +335,13 @@ LAMIS_COLLECTION = "ламис"
 PET_RESTRICTION = "pet"
 
 
+def lock_part_lots(query, *, order_by_date=PartUnit.manufactured_at):
+    # All writers lock in the same ID order. Process the locked rows in FIFO
+    # order separately, including when the units were already in the session.
+    rows = query.order_by(None).order_by(PartUnit.id).populate_existing().with_for_update(of=PartUnit).all()
+    return sorted(rows, key=lambda unit: (getattr(unit, order_by_date.key), unit.id))
+
+
 def _fifo_candidates(
     db: Session, *, part_id: int, area: str, lamis_ok: bool | None = None, is_pet: bool | None = None
 ) -> tuple[list[PartUnit], float]:
@@ -344,12 +351,10 @@ def _fifo_candidates(
     is_pet=None — порядок изготовления сохраняется;
     is_pet=True — мягкий приоритет: сначала партии с пометкой ПЭТ, затем стандартные;
     is_pet=False — мягкий приоритет: сначала стандартные партии (без пометки ПЭТ), затем ПЭТ (сберегая ПЭТ под ПЭТ-задания)."""
-    units = (
-        db.query(PartUnit)
-        .filter(PartUnit.part_id == part_id, PartUnit.area == area, PartUnit.status == PartUnitStatus.VYDAN_UCHASTKU)
-        .order_by(PartUnit.manufactured_at.asc(), PartUnit.id.asc())
-        .all()
-    )
+    db.flush()
+    units = lock_part_lots(db.query(PartUnit).filter(
+        PartUnit.part_id == part_id, PartUnit.area == area, PartUnit.status == PartUnitStatus.VYDAN_UCHASTKU,
+    ))
     if lamis_ok is None:
         pool = units
         held = 0.0
@@ -638,12 +643,10 @@ def recycle_part_units_fifo(
     if not okutka_stage.area:
         raise ValueError(f"У операции «{okutka_stage.name}» детали «{target_part.name}» не указан участок — настройте маршрут детали")
 
-    candidates = (
-        db.query(PartUnit)
-        .filter(PartUnit.part_id == source_part_id, PartUnit.area == area, PartUnit.status == PartUnitStatus.V_PERERABOTKU)
-        .order_by(PartUnit.manufactured_at.asc(), PartUnit.id.asc())
-        .all()
-    )
+    db.flush()
+    candidates = lock_part_lots(db.query(PartUnit).filter(
+        PartUnit.part_id == source_part_id, PartUnit.area == area, PartUnit.status == PartUnitStatus.V_PERERABOTKU,
+    ))
     available = sum(float(c.quantity_pieces) for c in candidates)
     if available < quantity_pieces:
         part_name = candidates[0].part.name if candidates else db.get(Part, source_part_id).name
@@ -757,6 +760,7 @@ def write_off_part_unit(
         user_id=user_id,
         quantity_delta=-quantity_pieces,
         from_stage_id=from_stage_id,
+        from_cell=unit.location_code,
         write_off_reason=reason,
         write_off_note=note,
         note=note,
@@ -961,7 +965,7 @@ def write_off_part_fifo(
         q = q.filter(PartUnit.area == area)
     if stage_id is not None:
         q = q.filter(PartUnit.stage_id == stage_id)
-    units = q.order_by(PartUnit.manufactured_at.asc(), PartUnit.id.asc()).all()
+    units = lock_part_lots(q)
     reported = reported_good_pieces_by_unit(db, [u.id for u in units])
     free = {u.id: round(float(u.quantity_pieces) - reported.get(u.id, 0.0), 2) for u in units}
     total = round(sum(max(0.0, v) for v in free.values()), 2)
@@ -993,12 +997,9 @@ def write_off_fifo_at_area(db: Session, *, part_id: int, area: str, quantity_pie
     from app.core.constants import PART_UNIT_AUTO_WRITE_OFF_REASON_CODE
 
     db.flush()
-    units = (
-        db.query(PartUnit)
-        .filter(PartUnit.part_id == part_id, PartUnit.area == area, PartUnit.status == PartUnitStatus.VYDAN_UCHASTKU)
-        .order_by(PartUnit.created_at, PartUnit.id)
-        .all()
-    )
+    units = lock_part_lots(db.query(PartUnit).filter(
+        PartUnit.part_id == part_id, PartUnit.area == area, PartUnit.status == PartUnitStatus.VYDAN_UCHASTKU,
+    ), order_by_date=PartUnit.created_at)
     reported = reported_good_pieces_by_unit(db, [u.id for u in units])
     left, done = float(quantity_pieces), 0.0
     for u in units:
@@ -1027,51 +1028,16 @@ def transfer_part_units_to_area(
 ) -> list[PartUnit]:
     """Переместить N шт деталей со склада (На_хранении) или участка ПФ на целевой участок цеха по FIFO."""
     db.flush()
-    # 1. Сначала берём партии со склада (На_хранении) без привязки к участку или с других участков
-    q_storage = (
-        db.query(PartUnit)
-        .filter(
-            PartUnit.part_id == part_id,
-            PartUnit.status == PartUnitStatus.NA_KHRANENII,
-            or_(PartUnit.area.is_(None), PartUnit.area != target_area),
-        )
-        .order_by(PartUnit.manufactured_at.asc(), PartUnit.id.asc())
-        .all()
-    )
-    # 2. Если на центральном складе не хватает, берём партии на хранении целевого участка
-    q_storage_target = (
-        db.query(PartUnit)
-        .filter(
-            PartUnit.part_id == part_id,
-            PartUnit.status == PartUnitStatus.NA_KHRANENII,
-            PartUnit.area == target_area,
-        )
-        .order_by(PartUnit.manufactured_at.asc(), PartUnit.id.asc())
-        .all()
-    )
-    # 3. Берём партии с участков производства ПФ и других участков (где area != target_area)
-    q_other = (
-        db.query(PartUnit)
-        .filter(
-            PartUnit.part_id == part_id,
-            PartUnit.status == PartUnitStatus.VYDAN_UCHASTKU,
-            PartUnit.area != target_area,
-        )
-        .order_by(PartUnit.manufactured_at.asc(), PartUnit.id.asc())
-        .all()
-    )
-    # 4. Если требуется подтвердить/оформить выдачу партий, переведённых на этап целевого участка
-    # (например, переведённых с участка склейки/производства ПФ через advance_part_unit)
-    q_same_area = (
-        db.query(PartUnit)
-        .filter(
-            PartUnit.part_id == part_id,
-            PartUnit.status == PartUnitStatus.VYDAN_UCHASTKU,
-            PartUnit.area == target_area,
-        )
-        .order_by(PartUnit.manufactured_at.asc(), PartUnit.id.asc())
-        .all()
-    )
+    locked = lock_part_lots(db.query(PartUnit).filter(
+        PartUnit.part_id == part_id,
+        PartUnit.status.in_([PartUnitStatus.NA_KHRANENII, PartUnitStatus.VYDAN_UCHASTKU]),
+    ))
+    # Keep the existing source priority and FIFO within each group. Read from
+    # the locked result so a lot committed concurrently cannot slip in unlocked.
+    q_storage = [u for u in locked if u.status == PartUnitStatus.NA_KHRANENII and u.area != target_area]
+    q_storage_target = [u for u in locked if u.status == PartUnitStatus.NA_KHRANENII and u.area == target_area]
+    q_other = [u for u in locked if u.status == PartUnitStatus.VYDAN_UCHASTKU and u.area is not None and u.area != target_area]
+    q_same_area = [u for u in locked if u.status == PartUnitStatus.VYDAN_UCHASTKU and u.area == target_area]
     candidate_units = q_storage + q_storage_target + q_other + q_same_area
     reported = reported_good_pieces_by_unit(db, [u.id for u in candidate_units])
     free = {u.id: round(float(u.quantity_pieces) - reported.get(u.id, 0.0), 2) for u in candidate_units}

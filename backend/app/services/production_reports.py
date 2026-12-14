@@ -31,7 +31,7 @@ from app.services.finished_goods import receive_from_report
 from app.services.part_units import close_exhausted
 from app.services.production_report_parts import build_part_reports
 from app.services.route_snapshot import frozen_stages, stage_for_line
-from app.services.production_report_stages import check_previous_stage_confirmation, close_previous_stages
+from app.services.production_report_stages import check_previous_stage_confirmation
 
 
 def require_task_access(user: User, task: ProductionTask) -> None:
@@ -214,6 +214,8 @@ def _build_operation_report(
             trace_conversion = bool(input_part and input_part.id != stage.part_id and creates_new_part)
             if linked and not trace_conversion:
                 raise ValueError("Для ламинации нужна одна исходная заготовка на панель")
+            if not trace_conversion:
+                consume()
             if trace_conversion:
                 from app.models.part_units import PartUnit
                 db.query(PartUnit.id).filter_by(part_id=input_part.id).order_by(PartUnit.id).with_for_update().all()
@@ -238,8 +240,6 @@ def _build_operation_report(
                     skip_stage_id=output_skip_id,
                     route=frozen_stages(line), task_line_id=line.id, source_lots=source_lots,
                 )
-            if not trace_conversion:
-                consume()
         except ValueError as e:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e)) from e
     from app.services.film_pool import FilmStripAllocation, consume_film_strips_fifo
@@ -288,10 +288,15 @@ def build_task_line_report(
     """Провести одну запись отчёта в транзакции вызывающего кода."""
     line = get_task_line(db, task_id, line_id)
     require_task_access(user, line.task)  # отчёт — только по своему участку (14.10)
+    if payload.kind == "remainder" and payload.counts_toward_line:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Остаток плёнки нельзя засчитать как выпуск")
     if payload.counts_toward_line and payload.kind is None:
         from app.services.defect_replacements import check_capacity
 
         check_capacity(db, line, float(payload.good_pieces + payload.defect_pieces))
+        closed = db.query(ProductionTaskLine.production_closed).filter_by(id=line.id).scalar()
+        if closed:
+            raise HTTPException(status.HTTP_409_CONFLICT, "Этап закрыт. Возобновите его перед сдачей выпуска.")
 
     area = db.get(Area, line.task.area)
     requires_daily_plan = area is None or area.requires_daily_plan
@@ -574,15 +579,13 @@ def record_task_line_reports(
     """Провести пачку целиком. Внешняя транзакция принадлежит вызывающему коду."""
     _check_report_sanity(db, line_id, payloads, user)
     check_previous_stage_confirmation(db, line_id, payloads)
-    if adjust_extra_rolls:
-        _adjust_primary_film_for_extra_rolls(db, line_id, payloads)
     from app.services.production_trace import attach_movements, collect_movements
 
     reports: list[ProductionTaskLineReport] = []
     with db.begin_nested():
+        if adjust_extra_rolls:
+            _adjust_primary_film_for_extra_rolls(db, line_id, payloads)
         for payload in payloads:
-            if payload.close_previous_stages and float(payload.good_pieces or 0) > 0:
-                close_previous_stages(db, line_id, float(payload.good_pieces), user)
             with collect_movements(db) as movements:
                 built = build_task_line_report(task_id, line_id, payload, db, user)
                 _stamp_report_line(db, task_id, payload, built)

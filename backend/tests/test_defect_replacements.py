@@ -4,7 +4,7 @@ from fastapi import HTTPException
 from app.services.production_reports import build_task_line_report
 from app.services.production_report_stages import previous_stage_gaps
 from app.schemas.production import ProductionTaskLineReportCreate
-from app.services.production_orders import close_line_done
+from app.services.production_orders import administratively_close_line
 from app.db.session import SessionLocal
 from app.models.dictionaries import PartStage
 from app.models.items import Item
@@ -76,7 +76,7 @@ def test_replacement_is_linked_and_releases_held_quantity_as_good_parts_are_repo
                 ProductionTaskLineReportCreate(good_pieces=8, defect_pieces=0), db, user,
             )
         with pytest.raises(HTTPException, match="Ожидается замена"):
-            close_line_done(db, downstream, 10, user.id)
+            administratively_close_line(db, downstream)
         with pytest.raises(HTTPException, match="доступно 0"):
             check_capacity(db, final, 1)
         with pytest.raises(HTTPException, match="фактический выпуск"):
@@ -262,6 +262,24 @@ def test_replacement_report_flow_moves_panels_and_updates_monitor(monkeypatch):
         success(send(downstream, 1))
         assert monitor_row(downstream)["good"] == 10
         assert monitor_row(downstream)["prepared_pieces"] == 10
+        def preparation_row():
+            response = success(client.get("/api/production-monitor?prep=true"))
+            return next(row for row in response["rows"] if row["task_line_id"] == downstream.id)
+
+        assert preparation_row()["glue_available_pieces"] == 10
+        from app.services.part_units import write_off_part_unit
+
+        stock = db.query(PartUnit).filter_by(
+            part_id=part.id, stage_id=stages[-1].id, status=PartUnitStatus.VYDAN_UCHASTKU,
+        ).all()
+        assert sum(float(lot.quantity_pieces) for lot in stock) == 10
+        for lot in stock:
+            write_off_part_unit(db, unit=lot, quantity_pieces=float(lot.quantity_pieces),
+                                reason=reason.code, user_id=user.id)
+        db.flush()
+        row = preparation_row()
+        assert row["glue_available_pieces"] == 0
+        assert row["prepared_pieces"] == row["good"] == 10
         db.rollback()
 
 

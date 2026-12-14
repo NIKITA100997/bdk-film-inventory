@@ -6,6 +6,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.models.areas import Area
+from app.models.items import Item
 from app.models.dictionaries import PartStage
 from app.models.finished_goods import FG_RECEIPT, FgMove
 from app.models.production import DefectReplacement, DefectReplacementStep, ProductionTaskLine, ProductionTaskLineReport
@@ -45,6 +46,7 @@ def receive_from_report(db: Session, *, line: ProductionTaskLine, stage: PartSta
     if ol is None:
         return None
     area = db.get(Area, line.task.area)
+    lock_fg_items(db, [ol.item_id])
     move = FgMove(
         item_id=ol.item_id, qty=float(report.good_pieces), kind=FG_RECEIPT, site_id=(line.task.site_snapshot["physical_id"] if line.task.site_snapshot is not None else area.site_id if area else None),
         order_line_id=ol.id, invoice_no=ol.invoice_no, report_id=report.id, user_id=user_id,
@@ -75,6 +77,14 @@ class Balance:
     site_id: int | None
     order_line_id: int | None
     qty: float
+
+
+def lock_fg_items(db: Session, item_ids) -> None:
+    # A balance is a sum over a ledger, including keys without any rows yet.
+    # Use the item row as the common lock for all sites and allocations.
+    ids = sorted(set(item_ids))
+    if ids:
+        db.query(Item.id).filter(Item.id.in_(ids)).order_by(Item.id).with_for_update(key_share=True).all()
 
 
 def balances(db: Session, *, item_ids: list[int] | None = None, order_line_ids: list[int] | None = None) -> list[Balance]:

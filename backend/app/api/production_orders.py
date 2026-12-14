@@ -1572,12 +1572,11 @@ def reschedule(order_id: int, db: Session = Depends(get_db), user: User = Depend
 
 @router.post("/production-orders/{order_id}/complete", response_model=OrderOut)
 def complete(order_id: int, db: Session = Depends(get_db), user: User = Depends(manage_orders)) -> OrderOut:
-    """Закрыть заказ как сделанный полностью, без отчётов: остаток всех строк
-    его заданий засчитывается без рулона (плёнку не трогает), заказ закрыт."""
+    """Административно закрыть заказ и задания без выпуска."""
     order = _get_order(db, order_id)
     try:
         tasks = db.query(ProductionTask).filter(ProductionTask.production_order_id == order.id).all()
-        complete_tasks(db, tasks, user.id)
+        complete_tasks(db, tasks)
         close_order(db, order)
     except OrderError as e:
         db.rollback()

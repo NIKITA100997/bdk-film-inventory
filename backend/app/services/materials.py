@@ -1,7 +1,7 @@
 """Материалы (вид «Материал»): остаток одним числом на склад — сумма
 движений (MaterialMove). Приход, списание и инвентаризация — вручную;
 расход — сам, по отчёту операции, на которой материал по составу нужен
-(production_orders.consume_components_at_operation), и в минус тоже."""
+(production_orders.consume_components_at_operation)."""
 
 from collections import defaultdict
 from datetime import datetime
@@ -19,6 +19,12 @@ from app.models.items import (
 )
 
 KIND_MATERIAL = "material"
+
+
+def lock_material_items(db: Session, item_ids) -> None:
+    ids = sorted(set(item_ids))
+    if ids:
+        db.query(Item.id).filter(Item.id.in_(ids)).order_by(Item.id).with_for_update(key_share=True).all()
 
 
 def balances(db: Session, item_ids: list[int] | None = None) -> dict[int, float]:
@@ -57,6 +63,7 @@ def manual_move(
     инвентаризация (qty — фактический остаток: пишется разница)."""
     if item.kind.code != KIND_MATERIAL:
         raise ValueError("Движения — только у позиций вида «Материал»")
+    lock_material_items(db, [item.id])
     if kind == MOVE_RECEIPT:
         if qty <= 0:
             raise ValueError("Приход — больше нуля")
@@ -88,9 +95,13 @@ def manual_move(
 def consume(
     db: Session, *, item: Item, qty: float, user_id: int, task_line_id: int | None, note: str | None
 ) -> MaterialMove | None:
-    """Расход в производство по отчёту операции (в минус тоже)."""
+    """Расход в производство по отчёту операции."""
     if qty <= 0:
         return None
+    lock_material_items(db, [item.id])
+    available = balances(db, [item.id])[item.id]
+    if round(qty, 4) > round(available, 4):
+        raise ValueError(f"«{item.name}»: доступно {available:g} {item.unit or 'ед'}, требуется {qty:g}")
     return record(db, item=item, kind=MOVE_CONSUMPTION, qty=-qty, user_id=user_id, task_line_id=task_line_id, note=note)
 
 
@@ -172,6 +183,7 @@ def regrade(db: Session, *, src: Item, dst: Item, qty: float, user_id: int, reas
         raise ValueError("Количество — больше нуля")
     if not (reason or "").strip():
         raise ValueError("Укажите причину пересорта")
+    lock_material_items(db, [src.id, dst.id])
     cur_src = balances(db, [src.id])[src.id]
     if qty > cur_src + 1e-9:
         raise ValueError(

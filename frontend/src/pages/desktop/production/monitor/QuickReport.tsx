@@ -16,13 +16,13 @@ const r2 = (v: number) => Math.round(v * 100) / 100;
  * кромка, упаковка, п/ф). Тот же отчёт, что у мастера: переспрос сверх
  * плана и повтора, ключ операции от двойного нажатия. compact — в строку
  * таблицы, иначе — столбиком (во всплывающем окне). */
-export default function QuickReport({ row, compact = false, initialGood = null, onDone }: {
-  row: MonitorRow; compact?: boolean; initialGood?: number | null; onDone?: () => void;
+export default function QuickReport({ row, compact = false, initialGood = null, available, onDone }: {
+  row: MonitorRow; compact?: boolean; initialGood?: number | null; available?: number; onDone?: () => void;
 }) {
   const qc = useQueryClient();
   const details = reportRowDetails(row);
   const blocked = row.blocked_pieces ?? 0;
-  const left = r2(Math.max(0, row.plan - row.good - (blocked ? row.defect + blocked : 0)));
+  const left = r2(available ?? Math.max(0, row.plan - row.good - (blocked ? row.defect + blocked : 0)));
   const [good, setGood] = useState<number | null>(initialGood);
   const [defect, setDefect] = useState<number | null>(null);
   const [reason, setReason] = useState<string | undefined>();
@@ -46,6 +46,7 @@ export default function QuickReport({ row, compact = false, initialGood = null, 
       setReason(undefined);
       setOpKey(newOpKey()); // следующий отчёт — новая операция
       qc.invalidateQueries({ queryKey: ["production-monitor"] });
+      qc.invalidateQueries({ queryKey: ["production-report-input-preview"] });
       onDone?.();
     },
     onError: (e) => {
@@ -53,7 +54,7 @@ export default function QuickReport({ row, compact = false, initialGood = null, 
       message.error(apiErrorMessage(e, "Отчёт не сохранён"));
     },
   });
-  const withinAvailable = !blocked || (good ?? 0) + (defect ?? 0) <= left;
+  const withinAvailable = (available === undefined && !blocked) || (good ?? 0) + (defect ?? 0) <= left;
   const valid = withinAvailable && ((good ?? 0) > 0 || (defect ?? 0) > 0) && (!(defect ?? 0) || !!reason);
   const fields = (
     <>
@@ -101,6 +102,8 @@ export default function QuickReport({ row, compact = false, initialGood = null, 
         <b>{r2(row.good)}</b> из {r2(row.plan)} шт.
         {blocked > 0 ? (
           <Tag color="orange" style={{ marginLeft: 6 }}>Доступно {left} шт · в замене {blocked} шт</Tag>
+        ) : available !== undefined ? (
+          <Tag color={left ? "green" : "default"} style={{ marginLeft: 6 }}>Доступно {left} шт</Tag>
         ) : left <= 0 ? (
           <Tag color="green" style={{ marginLeft: 6 }}>✓ закрыто</Tag>
         ) : (
