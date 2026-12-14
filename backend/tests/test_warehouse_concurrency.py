@@ -351,3 +351,61 @@ def test_close_selected_line_via_api_without_movements(warehouse, monkeypatch):
         assert db.query(MaterialMove).count() == 0
         assert db.query(FgMove).count() == 1
         assert float(db.get(PartUnit, lot_id).quantity_pieces) == 10
+
+
+def test_glue_preview_reports_both_foam_norms_and_other_components(warehouse):
+    from app.services.report_input_preview import report_input_preview
+
+    session, (user_id, item_id, order_line_id, panel_id, lot_id) = warehouse
+    with session() as db:
+        area = Area(code="skleyka_shchitov", name="QA glue", requires_daily_plan=False)
+        raw_kind = ItemKind(code="material", name="QA material", unit="m2")
+        db.add_all([area, raw_kind])
+        db.flush()
+        raw_type = ItemType(name="QA materials", kind_id=raw_kind.id)
+        db.add(raw_type)
+        db.flush()
+        foam = Item(name="QA foam 23 mm", kind_id=raw_kind.id, type_id=raw_type.id)
+        stage = PartStage(name="QA glue", code="qa-glue", item_id=item_id, area=area.code, sequence_order=1)
+        task = ProductionTask(area=area.code, created_by=user_id)
+        db.add_all([foam, stage, task])
+        db.flush()
+        line = ProductionTaskLine(
+            task=task, part_stage_id=stage.id, order_line_id=order_line_id, part_name="QA 563 / 187877",
+            width_mm=800, length_m=2, quantity_pieces=20,
+        )
+        panel = db.get(Part, panel_id)
+        db.add_all([
+            line,
+            ItemComponent(parent_item_id=item_id, component_item_id=panel.item_id, stage_id=stage.id, qty_per_unit=2),
+            ItemComponent(parent_item_id=item_id, component_item_id=foam.id, stage_id=stage.id, qty_per_unit=0.57),
+            ItemComponent(parent_item_id=item_id, component_item_id=foam.id, stage_id=stage.id, qty_per_unit=0.475),
+        ])
+        db.flush()
+
+        preview = report_input_preview(db, [line])[line.id]
+        assert preview["remaining"] == 20 and preview["available"] == 0
+        assert len(preview["input_shortages"]) == 2
+        assert any("20.9" in reason and "0.57 + 0.475" in reason for reason in preview["input_shortages"])
+        assert any("QA panel" in reason and "40" in reason for reason in preview["input_shortages"])
+        assert float(db.get(PartUnit, lot_id).quantity_pieces) == 10
+        assert materials.balances(db, [foam.id])[foam.id] == 0
+        assert db.query(ProductionTaskLineReport).count() == 0
+
+        line.quantity_pieces = 3
+        second = ProductionTaskLine(
+            task=task, part_stage_id=stage.id, order_line_id=order_line_id, part_name="QA 563 second",
+            width_mm=800, length_m=2, quantity_pieces=20,
+        )
+        db.add(second)
+        materials.manual_move(db, item=foam, kind="receipt", qty=30, user_id=user_id)
+        db.flush()
+
+        shared = report_input_preview(db, [line, second])
+        assert [shared[row.id]["available"] for row in (line, second)] == [3, 2]
+        assert not shared[line.id]["input_shortages"]
+        assert len(shared[second.id]["input_shortages"]) == 1
+        assert "QA panel" in shared[second.id]["input_shortages"][0]
+        assert float(db.get(PartUnit, lot_id).quantity_pieces) == 10
+        assert materials.balances(db, [foam.id])[foam.id] == 30
+        assert db.query(ProductionTaskLineReport).count() == 0

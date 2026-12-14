@@ -468,7 +468,7 @@ def component_planner(
                                                    - Decimal(str(reported.get(unit.id, 0)))))
             lot_pools[key] = part, units
 
-    def allocate(quantity, *, used_raw=None, used_lots=None, used_parts=None):
+    def allocate(quantity, *, used_raw=None, used_lots=None, used_parts=None, shortages: list[str] | None = None):
         used_raw, used_lots, used_parts = used_raw or {}, used_lots or {}, used_parts or {}
         raw_free = {id_: qty - used_raw.get(id_, 0) for id_, qty in raw_stock.items()}
         lot_free = {id_: max(Decimal(0), qty - used_lots.get(id_, 0)) for id_, qty in lot_stock.items()}
@@ -476,6 +476,24 @@ def component_planner(
         raw_plan = defaultdict(Decimal)
         lot_plan = []
         qty = Decimal(str(quantity))
+        if shortages is not None:
+            mandatory_raw = defaultdict(list)
+            for options in groups:
+                if len(options) == 1:
+                    comp = options[0]
+                    if items[comp.component_item_id].kind.code == KIND_MATERIAL:
+                        mandatory_raw[comp.component_item_id].append(Decimal(str(comp.qty_per_unit)))
+            for item_id, rates in mandatory_raw.items():
+                item = items[item_id]
+                available = max(Decimal(0), raw_free.get(item_id, Decimal(0)))
+                unit = item.unit or item.kind.unit or 'ед'
+                required = sum((qty * rate).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP) for rate in rates)
+                if required > available:
+                    norm = " + ".join(f"{rate.normalize():f}" for rate in rates)
+                    shortages.append(
+                        f"«{item.name}»: доступно {available.normalize():f} {unit}, "
+                        f"требуется {required.normalize():f} {unit} (норма на изделие: {norm} {unit})"
+                    )
         # Satisfy required inputs before flexible groups use the same stock.
         for group in sorted(groups, key=lambda options: len(options) > 1):
             left = qty
@@ -517,10 +535,19 @@ def component_planner(
                     break
                 left -= take / per
             if left > 0:
-                raise ValueError(f"Не хватает компонентов для операции «{stage.name}» — " + "; ".join(variants))
+                message = f"Не хватает компонентов для операции «{stage.name}» — " + "; ".join(variants)
+                if shortages is None:
+                    raise ValueError(message)
+                if len(group) != 1 or items[group[0].component_item_id].kind.code != KIND_MATERIAL:
+                    shortages.append(message)
 
         for part_id, needed in ordinary_totals.items():
-            check_foreign_reserve(db, part_id=part_id, quantity=needed + used_parts.get(part_id, 0), task_id=task_id)
+            try:
+                check_foreign_reserve(db, part_id=part_id, quantity=needed + used_parts.get(part_id, 0), task_id=task_id)
+            except ValueError as error:
+                if shortages is None:
+                    raise
+                shortages.append(str(error))
         return raw_plan, lot_plan, ordinary_totals
 
     return items, bool(groups), allocate

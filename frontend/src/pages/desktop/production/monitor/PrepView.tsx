@@ -422,13 +422,13 @@ export default function PrepView({
         >
           <div>
             <Typography.Text strong style={{ fontSize: 13, color: "#237804" }}>
-              {hideDone ? "Готовность к склейке по заказам в работе" : "Готовность к склейке, включая готовые заказы"}
+              {hideDone ? "Выпуск и остатки ПФ по заказам в работе" : "Выпуск и остатки ПФ по всем выбранным заказам"}
             </Typography.Text>
 
           </div>
           <div style={{ fontSize: 12, color: "#595959", display: "flex", gap: 16 }}>
-            <span>• Каркасы (доступно): <b>{r2(orderSummary.framesReady)}</b> из {r2(orderSummary.framesPlan)} шт</span>
-            <span>• Облицовочные панели: <b>{r2(orderSummary.panelsReady)}</b> из {r2(orderSummary.panelsPlan)} шт</span>
+            <span>Каркасы в наличии: <b>{r2(orderSummary.framesReady)}</b> из {r2(orderSummary.framesPlan)} шт</span>
+            <span>Облицовочные панели в наличии: <b>{r2(orderSummary.panelsReady)}</b> из {r2(orderSummary.panelsPlan)} шт</span>
           </div>
         </div>
       )}
@@ -436,19 +436,24 @@ export default function PrepView({
       {glueIds.length > 0 && glueIds.length <= 500 && (
         <Space wrap>
           <Button onClick={() => gluePreview.refetch()} loading={gluePreview.isFetching}>
-            Проверить комплекты к склейке по партиям
+            Обновить расчёт склейки
           </Button>
-          {gluePreview.isError && <Typography.Text type="danger">Не удалось проверить партии ПФ</Typography.Text>}
-          {gluePreview.isSuccess && <b>Комплектов по партиям: {glueReady} шт.</b>}
-          {gluePreview.isSuccess && blockedGlueChecks.length > 0 && (
+          {gluePreview.isError && <Typography.Text type="danger">Не удалось рассчитать доступность склейки</Typography.Text>}
+          {gluePreview.isSuccess && <b>Можно склеить: {r2(glueReady)} шт.</b>}
+          {gluePreview.isSuccess && glueChecks.length > 0 && (
             <details>
-              <summary>Позиции с недостачей или неполными данными ({blockedGlueChecks.length})</summary>
+              <summary>Расшифровка по позициям ({blockedGlueChecks.length} с недостачей или неполными данными)</summary>
               <ul>
-                {blockedGlueChecks.map(({ line, preview, pendingInputs }) => (
+                {glueChecks.map(({ line, preview, pendingInputs }) => (
                   <li key={line.task_line_id}>
                     <Typography.Text strong>№{line.order_id} · {line.position}</Typography.Text>
-                    {preview?.tracks_input && <div>Доступно {preview.available} из {preview.remaining} шт.</div>}
-                    {preview && <ReportInputDetails preview={{ ...preview, previous: [] }} />}
+                    {preview && (
+                      <>
+                        <div><b>Можно склеить:</b> {preview.tracks_input ? `${preview.available} из ${preview.remaining} шт.` : "не подтверждено"}</div>
+                        {preview.previous.length > 0 && <div><b>Выпуск предыдущих этапов</b></div>}
+                        <ReportInputDetails preview={preview} />
+                      </>
+                    )}
                     {!preview?.tracks_input && !preview?.stage_shortages?.length && !preview?.input_shortage
                       && (pendingInputs.length ? pendingInputs.map(({ dependency, source }) => (
                         <div key={dependency.line_id}>

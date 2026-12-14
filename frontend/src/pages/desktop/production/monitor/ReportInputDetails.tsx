@@ -6,11 +6,13 @@ export type InputPreview = {
   previous: { operation: string; site: string | null; good: number }[];
   stage_shortages: { line_id: number; operation: string; site: string | null; position: string | null; missing: number }[];
   input_shortage: string | null;
+  input_shortages?: string[];
 };
 
 const r2 = (v: number) => Math.round(v * 100) / 100;
 
 export default function ReportInputDetails({ preview }: { preview: InputPreview }) {
+  const inputShortages = preview.input_shortages?.length ? preview.input_shortages : [preview.input_shortage].filter(Boolean);
   return (
     <div>
       {preview.previous.map((dep, index) => (
@@ -23,9 +25,9 @@ export default function ReportInputDetails({ preview }: { preview: InputPreview 
           {dep.position && dep.position !== dep.operation ? ` · ${dep.position}` : ""}
         </div>
       ))}
-      {preview.input_shortage && (
-        <Typography.Text type="warning">{preview.input_shortage}</Typography.Text>
-      )}
+      {inputShortages.map((shortage, index) => (
+        <div key={index}><Typography.Text type="warning">{shortage}</Typography.Text></div>
+      ))}
     </div>
   );
 }

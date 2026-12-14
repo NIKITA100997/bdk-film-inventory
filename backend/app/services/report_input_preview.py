@@ -52,7 +52,7 @@ def report_input_preview(db, lines):
             for dep in links[line.id].previous
         ] if line.id in links else []
         row = dict(remaining=remaining, available=0, previous=previous, previous_warning=False,
-                   tracks_input=False, stage_shortages=[], input_shortage=None)
+                   tracks_input=False, stage_shortages=[], input_shortage=None, input_shortages=[])
         result[line.id] = row
         if remaining <= 0:
             if line.production_closed:
@@ -138,6 +138,11 @@ def report_input_preview(db, lines):
                 row["input_shortage"] = str(error)
             except HTTPException as error:
                 row["input_shortage"] = str(error.detail)
+        if lo < limit and allocate_components is not None:
+            shortages: list[str] = row["input_shortages"]
+            allocate_components(
+                limit, used_raw=spent_raw, used_lots=spent_lots, used_parts=spent_parts, shortages=shortages,
+            )
         if plan is not None:
             for tracked, spent in zip(plan, (spent_raw, spent_lots, spent_parts)):
                 for id_, qty in tracked.items():
