@@ -11,7 +11,7 @@ from app.services.defect_replacements import (
 from app.services.pf_demand import check_foreign_reserve
 from app.services.production_orders import component_input_units, operation_component_groups
 from app.services.route_dependencies import route_links
-from app.services.production_report_stages import previous_stage_gaps
+from app.services.production_report_stages import describe_stage_gaps, previous_stage_gaps
 from app.services.route_snapshot import frozen_stages, stage_for_line
 from app.services.shield_sanding import untracked_sanding
 
@@ -122,7 +122,8 @@ def report_input_preview(db, lines):
                     return None
             return usage, by_part
 
-        lo, hi = 0, floor(remaining + 1e-8)
+        # An untracked required component cannot confirm a complete kit.
+        lo, hi = 0, 0 if untracked_components else floor(remaining + 1e-8)
         while lo < hi:
             mid = (lo + hi + 1) // 2
             if allocate(mid) is None:
@@ -137,6 +138,7 @@ def report_input_preview(db, lines):
         result[line.id] = dict(
             remaining=remaining, available=lo, previous=previous,
             previous_warning=bool(gaps),
+            stage_shortages=describe_stage_gaps(db, gaps) if gaps else [],
             tracks_input=bool(pools) and not untracked_components,
         )
     return result

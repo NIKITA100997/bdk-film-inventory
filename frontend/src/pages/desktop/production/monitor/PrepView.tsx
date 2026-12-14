@@ -6,6 +6,7 @@ import type { MonitorArea, MonitorOrder, MonitorRow } from "../../../../api/prod
 import GroupedTable, { type GroupColumn } from "../../../../components/GroupedTable";
 import { OpCell, OpGroupCell, type LineRec } from "./OrdersView";
 import { computeFlow, FlowStrip } from "./flow";
+import ReportInputDetails, { type InputPreview } from "./ReportInputDetails";
 import { orderIdsForFlow } from "./orderFlowScope";
 
 const r2 = (v: number) => Math.round(v * 100) / 100;
@@ -236,17 +237,24 @@ export default function PrepView({
   const glueIds = glueLines.map((row) => row.task_line_id);
   const gluePreview = useQuery({
     queryKey: ["production-report-input-preview", glueIds, "glue"],
-    queryFn: async ({ signal }) => (await apiClient.post<Record<number, {
-      available: number; tracks_input: boolean;
-    }>>("/production-report-input-preview", glueIds, { signal })).data,
+    queryFn: async ({ signal }) => (await apiClient.post<Record<number, InputPreview & { tracks_input: boolean }>>("/production-report-input-preview", glueIds, { signal })).data,
     enabled: glueIds.length > 0 && glueIds.length <= 500,
   });
-  const allGlueInputsTracked = gluePreview.data != null && glueIds.every((id) => gluePreview.data[id]?.tracks_input);
-  const glueReady = glueIds.reduce((sum, id) => {
-    const input = gluePreview.data?.[id];
-    return sum + (input?.available ?? 0);
-  }, 0);
-
+  const rowsById = new Map(orderRows.map((row) => [row.task_line_id, row]));
+  const glueChecks = glueLines.map((line) => {
+    const preview = gluePreview.data?.[line.task_line_id];
+    const pendingInputs = (line.route_dependencies ?? []).flatMap((dependency) => {
+      const source = rowsById.get(dependency.line_id);
+      return source && source.part_id != null && source.order_id === line.order_id
+        && !source.closed && source.good === 0 && source.plan > 0
+        ? [{ dependency, source }] : [];
+    });
+    return { line, preview, pendingInputs };
+  });
+  const glueReady = glueChecks.reduce((sum, { preview }) =>
+    sum + (preview?.tracks_input ? preview.available : 0), 0);
+  const blockedGlueChecks = glueChecks.filter(({ preview }) =>
+    !preview?.tracks_input || preview.available < preview.remaining);
 
   if (!lines.length)
     return <>{filterBar}<Alert type="info" showIcon title="Нет заданий на каркасы и панели под щитовые двери по выбранным фильтрам" /></>;
@@ -432,9 +440,28 @@ export default function PrepView({
             Проверить комплекты к склейке по партиям
           </Button>
           {gluePreview.isError && <Typography.Text type="danger">Не удалось проверить партии ПФ</Typography.Text>}
-          {gluePreview.isSuccess && (allGlueInputsTracked
-            ? <b>Сейчас можно склеить {glueReady} шт. по показанным запускам</b>
-            : <Typography.Text type="secondary">Часть комплектующих не учитывается партиями. Точный итог недоступен.</Typography.Text>)}
+          {gluePreview.isSuccess && <b>Подтверждено по партиям: {glueReady} шт.</b>}
+          {gluePreview.isSuccess && blockedGlueChecks.length > 0 && (
+            <details>
+              <summary>Позиции с недостачей или неполными данными ({blockedGlueChecks.length})</summary>
+              <ul>
+                {blockedGlueChecks.map(({ line, preview, pendingInputs }) => (
+                  <li key={line.task_line_id}>
+                    <Typography.Text strong>№{line.order_id} · {line.position}</Typography.Text>
+                    {preview?.tracks_input && <div>Доступно {preview.available} из {preview.remaining} шт.</div>}
+                    {preview && <ReportInputDetails preview={{ ...preview, previous: [] }} />}
+                    {!preview?.tracks_input && !preview?.stage_shortages?.length && !preview?.input_shortage
+                      && (pendingInputs.length ? pendingInputs.map(({ dependency, source }) => (
+                        <div key={dependency.line_id}>
+                          Ожидается выпуск · {dependency.operation}{dependency.site ? ` · ${dependency.site}` : ""}
+                          {" · "}{source.position} · выпущено 0 из {r2(source.plan)} шт.
+                        </div>
+                      )) : <div>Доступность по партиям не подтверждена.</div>)}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
         </Space>
       )}
 

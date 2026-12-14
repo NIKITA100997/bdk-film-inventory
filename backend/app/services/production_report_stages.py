@@ -14,7 +14,7 @@ from app.models.production import (
 )
 from app.models.users import User
 from app.schemas.production import ProductionTaskLineReportCreate
-from app.services.route_snapshot import stage_for_line
+from app.services.route_snapshot import operation_site, stage_for_line
 from app.models.production_orders import ProductionOrder
 
 
@@ -291,3 +291,18 @@ def raise_previous_stage_confirmation(gaps: dict[int, tuple[ProductionTaskLine, 
             "message": f"Есть незакрытые предыдущие этапы ({preview}). Закрыть их автоматически на {total:g} шт вместе с закрытием? Подтвердите только если детали фактически изготовлены.",
         },
     )
+
+
+def describe_stage_gaps(db: Session, gaps):
+    details = []
+    for line, missing in gaps:
+        stage = stage_for_line(line, db.get(PartStage, line.part_stage_id) if line.part_stage_id else None)
+        task = db.get(ProductionTask, line.task_id)
+        details.append(dict(
+            line_id=line.id,
+            operation=stage.name if stage else (line.part_name or "Этап участка"),
+            site=(operation_site(task, db=db) or None) if task else None,
+            position=line.part_name,
+            missing=missing,
+        ))
+    return details
