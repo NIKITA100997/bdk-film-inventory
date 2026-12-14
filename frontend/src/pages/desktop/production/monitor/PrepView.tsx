@@ -83,7 +83,7 @@ function getReadyToGlue(l: LineRec): {
   formula: string;
   laminatedPcs: number;
 } {
-  const isPanel = /панел|накладк|заготовк|мдф|скин/i.test(l.invoice) || /панел|накладк|заготовк|мдф|скин/i.test(l.source);
+  const isPanel = l.invoice === "Панели";
   const rows = Object.values(l.ops).flat();
   const known = rows.filter((row) => row.glue_available_pieces != null);
   const readyPcs = known.reduce((sum, row) => sum + (row.glue_available_pieces ?? 0), 0);
@@ -223,7 +223,7 @@ export default function PrepView({
       if (isPanel) {
         panelsReady += readyPcs;
         panelsPlan += l.qty;
-      } else {
+      } else if (l.invoice === "Каркасы") {
         framesReady += readyPcs;
         framesPlan += l.qty;
       }
@@ -286,8 +286,8 @@ export default function PrepView({
       align: "right",
       sortValue: (l) => l.qty,
       render: (_, l) => {
-        const isPanel = /панел|накладк|заготовк|мдф|скин/i.test(l.invoice) || /панел|накладк|заготовк|мдф|скин/i.test(l.source);
-        const tip = isPanel ? `План: ${r2(l.qty)} панелей (на ${r2(Math.floor(l.qty / 2))} дверей)` : `План: ${r2(l.qty)} каркасов`;
+        const isPanel = l.invoice === "Панели";
+        const tip = isPanel ? `План: ${r2(l.qty)} панелей (на ${r2(Math.floor(l.qty / 2))} дверей)` : `План: ${r2(l.qty)} шт.`;
         return (
           <b title={tip} style={{ cursor: "default" }}>
             {r2(l.qty)}
@@ -338,12 +338,12 @@ export default function PrepView({
     ),
     {
       key: "toglue",
-      title: <span style={{ whiteSpace: "normal", fontSize: 12 }}>ПФ завершили подготовку</span>,
+      title: <span style={{ whiteSpace: "normal", fontSize: 12 }}>ПФ на завершающих этапах</span>,
       width: 150,
       align: "right",
       render: (_, l) => {
         const { readyPcs, isPanel, formula, laminatedPcs } = getReadyToGlue(l);
-        const isFrame = /каркас/i.test(l.invoice) || /каркас/i.test(l.source);
+        const isFrame = l.invoice === "Каркасы";
         if (readyPcs <= 0 && (!isPanel || !laminatedPcs)) return <span style={{ color: "#bfbfbf" }}>0</span>;
         const isFull = readyPcs >= l.qty - 1e-6;
         return (
@@ -365,7 +365,7 @@ export default function PrepView({
               <span>К: <b>{r2(readyPcs)}</b>/{r2(l.qty)}</span>
             ) : (
               <span>
-                П: <b>{r2(readyPcs)}</b>/{r2(l.qty)} шт.
+                {isPanel ? "П: " : ""}<b>{r2(readyPcs)}</b>/{r2(l.qty)} шт.
                 {laminatedPcs > readyPcs && (
                   <span style={{ fontSize: 10, opacity: 0.85, marginLeft: 2 }}>[лам:{r2(laminatedPcs)}]</span>
                 )}
@@ -379,28 +379,27 @@ export default function PrepView({
         let fPlan = 0;
         let pReady = 0;
         let pPlan = 0;
+        let otherReady = 0;
+        let otherPlan = 0;
         for (const l of ls) {
           const { readyPcs, isPanel } = getReadyToGlue(l);
           if (isPanel) {
             pReady += readyPcs;
             pPlan += l.qty;
-          } else {
+          } else if (l.invoice === "Каркасы") {
             fReady += readyPcs;
             fPlan += l.qty;
+          } else {
+            otherReady += readyPcs;
+            otherPlan += l.qty;
           }
         }
-        if (fPlan > 0 && pPlan === 0) {
-          return <b>К: {r2(fReady)}/{r2(fPlan)}</b>;
-        }
-        if (pPlan > 0 && fPlan === 0) {
-          return <b>П: {r2(pReady)}/{r2(pPlan)} шт.</b>;
-        }
-        return (
-          <div style={{ fontVariantNumeric: "tabular-nums", fontSize: 11, lineHeight: 1.2 }}>
-            <span>К: <b>{r2(fReady)}</b>/{r2(fPlan)}</span> · <span>П: <b>{r2(pReady)}</b>/{r2(pPlan)}</span>
-
-          </div>
-        );
+        const totals = [
+          fPlan > 0 && `К: ${r2(fReady)}/${r2(fPlan)}`,
+          pPlan > 0 && `П: ${r2(pReady)}/${r2(pPlan)} шт.`,
+          otherPlan > 0 && `Прочие ПФ: ${r2(otherReady)}/${r2(otherPlan)} шт.`,
+        ].filter(Boolean);
+        return <b>{totals.join(" · ")}</b>;
       },
     },
   ];
@@ -440,7 +439,7 @@ export default function PrepView({
             Проверить комплекты к склейке по партиям
           </Button>
           {gluePreview.isError && <Typography.Text type="danger">Не удалось проверить партии ПФ</Typography.Text>}
-          {gluePreview.isSuccess && <b>Подтверждено по партиям: {glueReady} шт.</b>}
+          {gluePreview.isSuccess && <b>Комплектов по партиям: {glueReady} шт.</b>}
           {gluePreview.isSuccess && blockedGlueChecks.length > 0 && (
             <details>
               <summary>Позиции с недостачей или неполными данными ({blockedGlueChecks.length})</summary>
