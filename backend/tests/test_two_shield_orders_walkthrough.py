@@ -119,24 +119,20 @@ def test_two_shield_orders_share_panel_fifo_and_keep_door_shipments_separate(mon
         }
         assert "QA panel" in entry["input_shortage"]
         initial_saw = ok(client.post("/api/production-report-input-preview", json=[a[saw.id].id]))
-        assert initial_saw[str(a[saw.id].id)]["available"] == 0
-        assert "QA MDF" in initial_saw[str(a[saw.id].id)]["input_shortage"]
+        assert initial_saw[str(a[saw.id].id)]["available"] == 2
+        assert initial_saw[str(a[saw.id].id)]["input_shortage"] is None
         denied_glue = submit(a[glue.id], 2)
         assert denied_glue.status_code == 409, denied_glue.text
         detail = denied_glue.json()["detail"]
         assert "Распил" in detail and "Ламинация" in detail
         assert detail.count("— 2 шт.") == 2 and "4 шт." not in detail
-        denied = submit(a[saw.id], 2)
-        assert denied.status_code == 422 and "QA MDF" in denied.text
         assert db.query(PartUnit).filter_by(part_id=panel.id).count() == 0
 
-        materials.manual_move(db, item=raw, kind="receipt", qty=6, user_id=user.id)
         request_ids = [a[saw.id].id, b[saw.id].id]
         shared = ok(client.post("/api/production-report-input-preview", json=request_ids))
-        assert [shared[str(id_)]["available"] for id_ in request_ids] == [2, 1]
-        assert materials.balances(db, [raw.id])[raw.id] == 6
+        assert [shared[str(id_)]["available"] for id_ in request_ids] == [2, 2]
+        assert materials.balances(db, [raw.id])[raw.id] == 0
         assert db.query(PartUnit).filter_by(part_id=panel.id).count() == 0
-        materials.manual_move(db, item=raw, kind="receipt", qty=4, user_id=user.id)
         raw_lots = {}
         for label, lines in (("A", a), ("B", b)):
             trace = journal(report(lines[saw.id], 2))
@@ -205,5 +201,5 @@ def test_two_shield_orders_share_panel_fifo_and_keep_door_shipments_separate(mon
             fg = journal(packed)["finished_goods"]
             assert {m["order_line_id"] for m in fg} == {orders[label][1].id}
             assert sum(float(m["quantity"]) for m in fg) == 0
-        assert materials.balances(db, [raw.id])[raw.id] == 0
+        assert materials.balances(db, [raw.id])[raw.id] == -10
         db.rollback()

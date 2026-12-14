@@ -24,7 +24,7 @@ def report_input_preview(db, lines):
     ids = {line.id for line in lines}
     holds, totals, credits = held_quantities(db, ids), line_totals(db, ids), replacement_credits(db, ids)
     origin_holds = origin_replacement_quantities(db, ids)
-    spent_lots, spent_raw = defaultdict(Decimal), defaultdict(Decimal)
+    spent_lots = defaultdict(Decimal)
     spent_parts = defaultdict(float)
     result = {}
     chains_by_order = {}
@@ -90,8 +90,8 @@ def report_input_preview(db, lines):
 
         def allocate(quantity):
             check_capacity(db, line, quantity, lock=False)
-            raw_plan, lots, parts = (
-                allocate_components(quantity, used_raw=spent_raw, used_lots=spent_lots, used_parts=spent_parts)
+            _, lots, parts = (
+                allocate_components(quantity, used_lots=spent_lots, used_parts=spent_parts)
                 if allocate_components else ({}, [], {})
             )
             use_lots = defaultdict(Decimal)
@@ -101,7 +101,7 @@ def report_input_preview(db, lines):
                 inputs = ((unit, free - float(spent_lots[unit.id] + use_lots[unit.id])) for unit, free in own)
                 for unit, take in plan_stage_inputs(inputs, stage, quantity, "отчёта"):
                     use_lots[unit.id] += Decimal(str(take))
-            return raw_plan, use_lots, parts
+            return use_lots, parts
 
         def try_quantity(quantity):
             try:
@@ -141,10 +141,10 @@ def report_input_preview(db, lines):
         if lo < limit and allocate_components is not None:
             shortages: list[str] = row["input_shortages"]
             allocate_components(
-                limit, used_raw=spent_raw, used_lots=spent_lots, used_parts=spent_parts, shortages=shortages,
+                limit, used_lots=spent_lots, used_parts=spent_parts, shortages=shortages,
             )
         if plan is not None:
-            for tracked, spent in zip(plan, (spent_raw, spent_lots, spent_parts)):
+            for tracked, spent in zip(plan, (spent_lots, spent_parts)):
                 for id_, qty in tracked.items():
                     spent[id_] += qty
     return result

@@ -172,7 +172,7 @@ def test_reject_duplicate_fg_count_rows(warehouse):
         assert fg.balances(db, item_ids=[item])[0].qty == 10
 
 
-def test_admin_close_and_report_bom_shortage(warehouse):
+def test_admin_close_and_report_with_untracked_material(warehouse):
     session, (user, item, line, part, lot) = warehouse
     with session() as db:
         area = Area(code="qa", name="QA", requires_daily_plan=False)
@@ -213,21 +213,13 @@ def test_admin_close_and_report_bom_shortage(warehouse):
         task_line.is_closed = task_line.production_closed = False
         db.flush()
 
-        with pytest.raises(HTTPException, match="QA MDF") as err:
-            report()
-        assert err.value.status_code == 422
-        assert materials.balances(db, [raw.id]).get(raw.id, 0) == 0
-        assert float(db.get(PartUnit, lot).quantity_pieces) == 10
-        assert db.query(ProductionTaskLineReport).count() == 0
-
-        # Missing any lot for a required PF component still means zero.
-        materials.manual_move(db, item=raw, kind="receipt", qty=6, user_id=user)
+        # Raw material is not stocked, but a missing PF lot must still block.
         db.delete(db.get(PartUnit, lot))
         db.flush()
         with pytest.raises(HTTPException, match="QA panel") as err:
             report()
         assert err.value.status_code == 422
-        assert materials.balances(db, [raw.id])[raw.id] == 6
+        assert materials.balances(db, [raw.id])[raw.id] == 0
         assert db.query(ProductionTaskLineReport).count() == 0
         assert db.query(PartUnitEvent).count() == 0
         assert db.query(FgMove).count() == 1
@@ -239,12 +231,12 @@ def test_admin_close_and_report_bom_shortage(warehouse):
         db.flush()
         [produced] = report()
         assert float(produced.good_pieces) == 3
-        assert materials.balances(db, [raw.id])[raw.id] == 0
+        assert materials.balances(db, [raw.id])[raw.id] == -6
         assert db.query(FgMove).filter_by(report_id=produced.id).one().qty == 3
         assert db.query(PartUnitEvent).count() == 1
 
 
-def test_bom_alternatives_share_stock_without_double_counting(warehouse):
+def test_untracked_bom_alternatives_follow_component_order(warehouse):
     session, (user, item, _, _, _) = warehouse
     with session() as db:
         kind = ItemKind(code="material", name="QA raw", unit="m2")
@@ -268,18 +260,8 @@ def test_bom_alternatives_share_stock_without_double_counting(warehouse):
         materials.manual_move(db, item=first, kind="receipt", qty=2, user_id=user)
         materials.manual_move(db, item=second, kind="receipt", qty=3, user_id=user)
 
-        def consume():
-            production_orders.consume_components_at_operation(db, stage=stage, area="qa", quantity=2, user_id=user)
-
-        with pytest.raises(ValueError, match="QA A"):
-            consume()
-        assert materials.balances(db, [first.id, second.id]) == {first.id: 2, second.id: 3}
-
-        # First option satisfies one unit; second option satisfies the other.
-        # The extra required group consumes another two from the first item.
-        materials.manual_move(db, item=first, kind="receipt", qty=2, user_id=user)
-        consume()
-        assert materials.balances(db, [first.id, second.id]) == {first.id: 0, second.id: 0}
+        production_orders.consume_components_at_operation(db, stage=stage, area="qa", quantity=2, user_id=user)
+        assert materials.balances(db, [first.id, second.id]) == {first.id: -4, second.id: 3}
 
 
 def test_close_selected_line_via_api_without_movements(warehouse, monkeypatch):
@@ -353,7 +335,7 @@ def test_close_selected_line_via_api_without_movements(warehouse, monkeypatch):
         assert float(db.get(PartUnit, lot_id).quantity_pieces) == 10
 
 
-def test_glue_preview_reports_both_foam_norms_and_other_components(warehouse):
+def test_glue_ignores_foam_balance_but_limits_shared_panels(warehouse):
     from app.services.report_input_preview import report_input_preview
 
     session, (user_id, item_id, order_line_id, panel_id, lot_id) = warehouse
@@ -384,9 +366,8 @@ def test_glue_preview_reports_both_foam_norms_and_other_components(warehouse):
         db.flush()
 
         preview = report_input_preview(db, [line])[line.id]
-        assert preview["remaining"] == 20 and preview["available"] == 0
-        assert len(preview["input_shortages"]) == 2
-        assert any("20.9" in reason and "0.57 + 0.475" in reason for reason in preview["input_shortages"])
+        assert preview["remaining"] == 20 and preview["available"] == 5
+        assert len(preview["input_shortages"]) == 1
         assert any("QA panel" in reason and "40" in reason for reason in preview["input_shortages"])
         assert float(db.get(PartUnit, lot_id).quantity_pieces) == 10
         assert materials.balances(db, [foam.id])[foam.id] == 0
@@ -398,7 +379,6 @@ def test_glue_preview_reports_both_foam_norms_and_other_components(warehouse):
             width_mm=800, length_m=2, quantity_pieces=20,
         )
         db.add(second)
-        materials.manual_move(db, item=foam, kind="receipt", qty=30, user_id=user_id)
         db.flush()
 
         shared = report_input_preview(db, [line, second])
@@ -407,5 +387,13 @@ def test_glue_preview_reports_both_foam_norms_and_other_components(warehouse):
         assert len(shared[second.id]["input_shortages"]) == 1
         assert "QA panel" in shared[second.id]["input_shortages"][0]
         assert float(db.get(PartUnit, lot_id).quantity_pieces) == 10
-        assert materials.balances(db, [foam.id])[foam.id] == 30
+        assert materials.balances(db, [foam.id])[foam.id] == 0
         assert db.query(ProductionTaskLineReport).count() == 0
+
+        db.add(WriteOffReasonEntry(code=production_orders.PART_UNIT_AUTO_WRITE_OFF_REASON_CODE, name="Production"))
+        db.flush()
+        production_orders.consume_components_at_operation(
+            db, stage=stage, area=area.code, quantity=3, user_id=user_id, task_id=task.id,
+        )
+        assert materials.balances(db, [foam.id])[foam.id] == pytest.approx(-3 * (0.57 + 0.475))
+        assert float(db.get(PartUnit, lot_id).quantity_pieces) == 4

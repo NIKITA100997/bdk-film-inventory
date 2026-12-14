@@ -26,7 +26,7 @@ from app.services.component_snapshot import ComponentUse, capture_components, op
 from app.services.components import live_item_names
 from app.services.shield_sanding import WITHOUT_SANDING_REPORT, sanding_successors
 from app.services.part_units import lock_part_lots, mint_part_unit, reported_good_pieces_by_unit, write_off_part_unit
-from app.services.materials import KIND_MATERIAL, balances as material_balances, lock_material_items
+from app.services.materials import KIND_MATERIAL
 from app.services.materials import consume as consume_material
 from app.services.pf_demand import check_foreign_reserve
 from app.services.lot_cost import note_component_cost
@@ -438,10 +438,6 @@ def component_planner(
         db.flush()
     groups = operation_component_groups(db, stage, input_stage_id, component_snapshot)
     items = {c.component_item_id: db.get(Item, c.component_item_id) for group in groups for c in group}
-    material_ids = [id_ for id_, item in items.items() if item is not None and item.kind.code == KIND_MATERIAL]
-    if lock:
-        lock_material_items(db, material_ids)
-    raw_stock = {id_: Decimal(str(qty)) for id_, qty in material_balances(db, material_ids).items()}
     lot_stock: dict[int, Decimal] = {}
     lot_pools = {}
     for group in groups:
@@ -468,32 +464,13 @@ def component_planner(
                                                    - Decimal(str(reported.get(unit.id, 0)))))
             lot_pools[key] = part, units
 
-    def allocate(quantity, *, used_raw=None, used_lots=None, used_parts=None, shortages: list[str] | None = None):
-        used_raw, used_lots, used_parts = used_raw or {}, used_lots or {}, used_parts or {}
-        raw_free = {id_: qty - used_raw.get(id_, 0) for id_, qty in raw_stock.items()}
+    def allocate(quantity, *, used_lots=None, used_parts=None, shortages: list[str] | None = None):
+        used_lots, used_parts = used_lots or {}, used_parts or {}
         lot_free = {id_: max(Decimal(0), qty - used_lots.get(id_, 0)) for id_, qty in lot_stock.items()}
         ordinary_totals = defaultdict(float)
         raw_plan = defaultdict(Decimal)
         lot_plan = []
         qty = Decimal(str(quantity))
-        if shortages is not None:
-            mandatory_raw = defaultdict(list)
-            for options in groups:
-                if len(options) == 1:
-                    comp = options[0]
-                    if items[comp.component_item_id].kind.code == KIND_MATERIAL:
-                        mandatory_raw[comp.component_item_id].append(Decimal(str(comp.qty_per_unit)))
-            for item_id, rates in mandatory_raw.items():
-                item = items[item_id]
-                available = max(Decimal(0), raw_free.get(item_id, Decimal(0)))
-                unit = item.unit or item.kind.unit or 'ед'
-                required = sum((qty * rate).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP) for rate in rates)
-                if required > available:
-                    norm = " + ".join(f"{rate.normalize():f}" for rate in rates)
-                    shortages.append(
-                        f"«{item.name}»: доступно {available.normalize():f} {unit}, "
-                        f"требуется {required.normalize():f} {unit} (норма на изделие: {norm} {unit})"
-                    )
         # Satisfy required inputs before flexible groups use the same stock.
         for group in sorted(groups, key=lambda options: len(options) > 1):
             left = qty
@@ -502,34 +479,29 @@ def component_planner(
                 item = items[comp.component_item_id]
                 per = Decimal(str(comp.qty_per_unit))
                 if item.kind.code == KIND_MATERIAL:
-                    available = max(Decimal(0), raw_free.get(item.id, Decimal(0)))
-                    candidates = None
-                    quantum = Decimal("0.0001")
-                else:
-                    key = (item.id, bool(comp.from_defect))
-                    part, candidates = lot_pools[key]
-                    available = sum((lot_free[u.id] for u in candidates), Decimal(0))
-                    quantum = Decimal("0.01")
-                variants.append(f"«{item.name}»: доступно {available:g} {item.unit or 'ед'}, "
-                                f"требуется {(left * per).quantize(quantum, rounding=ROUND_HALF_UP):g}")
-                needed = (left * per).quantize(quantum, rounding=ROUND_HALF_UP)
+                    # Raw materials are recorded for consumption but their balances
+                    # are not used to authorize production. Use the BOM order.
+                    raw_plan[item.id] += (left * per).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+                    left = Decimal(0)
+                    break
+                key = (item.id, bool(comp.from_defect))
+                part, candidates = lot_pools[key]
+                available = sum((lot_free[u.id] for u in candidates), Decimal(0))
+                needed = (left * per).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                variants.append(f"«{item.name}»: доступно {available:g} {item.unit or 'ед'}, требуется {needed:g}")
                 take = min(needed, available)
                 if take > 0:
-                    if candidates is None:
-                        raw_plan[item.id] += take
-                        raw_free[item.id] -= take
-                    else:
-                        if not comp.from_defect:
-                            ordinary_totals[part.id] += float(take)
-                        remaining = take
-                        for unit in candidates:
-                            from_lot = min(remaining, lot_free[unit.id])
-                            if from_lot > 0:
-                                lot_free[unit.id] -= from_lot
-                                lot_plan.append((comp, unit, from_lot))
-                                remaining -= from_lot
-                            if remaining <= 0:
-                                break
+                    if not comp.from_defect:
+                        ordinary_totals[part.id] += float(take)
+                    remaining = take
+                    for unit in candidates:
+                        from_lot = min(remaining, lot_free[unit.id])
+                        if from_lot > 0:
+                            lot_free[unit.id] -= from_lot
+                            lot_plan.append((comp, unit, from_lot))
+                            remaining -= from_lot
+                        if remaining <= 0:
+                            break
                 if take == needed:
                     left = Decimal(0)
                     break
@@ -538,8 +510,7 @@ def component_planner(
                 message = f"Не хватает компонентов для операции «{stage.name}» — " + "; ".join(variants)
                 if shortages is None:
                     raise ValueError(message)
-                if len(group) != 1 or items[group[0].component_item_id].kind.code != KIND_MATERIAL:
-                    shortages.append(message)
+                shortages.append(message)
 
         for part_id, needed in ordinary_totals.items():
             try:

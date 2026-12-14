@@ -95,13 +95,10 @@ def manual_move(
 def consume(
     db: Session, *, item: Item, qty: float, user_id: int, task_line_id: int | None, note: str | None
 ) -> MaterialMove | None:
-    """Расход в производство по отчёту операции."""
+    """Расход по отчёту операции. Складской баланс сырья может быть отрицательным."""
     if qty <= 0:
         return None
     lock_material_items(db, [item.id])
-    available = balances(db, [item.id])[item.id]
-    if round(qty, 4) > round(available, 4):
-        raise ValueError(f"«{item.name}»: доступно {available:g} {item.unit or 'ед'}, требуется {qty:g}")
     return record(db, item=item, kind=MOVE_CONSUMPTION, qty=-qty, user_id=user_id, task_line_id=task_line_id, note=note)
 
 
