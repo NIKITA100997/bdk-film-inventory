@@ -14,6 +14,9 @@ class FakeSession:
     числом) — record_event() только конструирует MaterialEvent и делает
     db.add(...), commit не нужен, чтобы проверить какие поля выставились."""
 
+    def __init__(self):
+        self.info = {}
+
     def add(self, obj):
         pass
 
