@@ -16,12 +16,17 @@ class RouteLinks:
 
 
 def route_links(
-    db: Session, orders: list[ProductionOrder], line_ids: set[int], *, areas=None, sites=None,
+    db: Session, orders: list[ProductionOrder], line_ids: set[int], *, areas=None, sites=None, chains_by_order=None,
 ) -> dict[int, RouteLinks]:
     """Прямые предшественники строки по тем же связям, что использует отчёт."""
     result: dict[int, RouteLinks] = {}
     for order in orders:
-        chains = order_chains(db, order)
+        if chains_by_order is None:
+            chains = order_chains(db, order)
+        else:
+            if order.id not in chains_by_order:
+                chains_by_order[order.id] = order_chains(db, order)
+            chains = chains_by_order[order.id]
         selected = {line.id for line in chains.lines if line.id in line_ids}
         by_line: dict[int, set[int]] = defaultdict(set)
         nonterminal = set()

@@ -109,7 +109,7 @@ def _pool_shortfall(requested: float, produced: float, consumed: float) -> float
 
 
 def previous_stage_gaps(
-    db: Session, line: ProductionTaskLine, good_pieces: float
+    db: Session, line: ProductionTaskLine, good_pieces: float, *, chains_by_order=None,
 ) -> list[tuple[ProductionTaskLine, float]]:
     """Возвращает незакрытые количества предшествующих строк.
 
@@ -149,7 +149,12 @@ def previous_stage_gaps(
 
         order = db.get(ProductionOrder, task.production_order_id)
         if order is not None:
-            chains = order_chains(db, order)
+            if chains_by_order is None:
+                chains = order_chains(db, order)
+            else:
+                if order.id not in chains_by_order:
+                    chains_by_order[order.id] = order_chains(db, order)
+                chains = chains_by_order[order.id]
             if line.id in chains.stage_of:
                 pooled = _shared_part_pool_gaps(db, chains, line, order_line_ids, good_pieces)
                 if pooled is not None:

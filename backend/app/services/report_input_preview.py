@@ -26,7 +26,11 @@ def report_input_preview(db, lines):
     result = {}
     order_id_by_line = {line.id: replacement_context(db, line) for line in lines}
     orders = {order_id: db.get(ProductionOrder, order_id) for order_id in set(order_id_by_line.values()) if order_id}
-    links = route_links(db, [order for order in orders.values() if order is not None], ids)
+    chains_by_order = {}
+    links = route_links(
+        db, [order for order in orders.values() if order is not None], ids,
+        chains_by_order=chains_by_order,
+    )
     predecessor_ids = {dep.line_id for link in links.values() for dep in link.previous}
     predecessor_facts = line_totals(db, predecessor_ids)
     predecessor_credits = replacement_credits(db, predecessor_ids)
@@ -88,7 +92,7 @@ def report_input_preview(db, lines):
                  + sum(predecessor_credits.get(dep.line_id, {}).values()))
             for dep in links[line.id].previous
         ] if line.id in links else []
-        gaps = previous_stage_gaps(db, line, remaining)
+        gaps = previous_stage_gaps(db, line, remaining, chains_by_order=chains_by_order)
         if not pools and not previous and not gaps and not committed:
             continue
 
