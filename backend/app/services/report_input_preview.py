@@ -1,18 +1,22 @@
 """Read-only allocation using the same BOM and stage inputs as reporting."""
 from collections import defaultdict
 from decimal import Decimal
+from functools import cache, partial
 from math import floor
 
 from fastapi import HTTPException
 
+from app.models.areas import Area
 from app.models.dictionaries import PartStage
+from app.models.sites import Site
 from app.models.production_orders import ProductionOrder
 from app.services.area_tasks import _units_at_stage, plan_stage_inputs
 from app.services.defect_replacements import (
     check_capacity, held_quantities, line_totals, origin_replacement_quantities,
     replacement_context, replacement_credits,
 )
-from app.services.production_orders import component_planner
+from app.services.pf_demand import preview_reserve_loader
+from app.services.production_orders import component_lot_input, component_planner
 from app.services.production_report_stages import describe_stage_gaps, previous_stage_gaps
 from app.services.route_dependencies import route_links
 from app.services.route_snapshot import frozen_stages, stage_for_line
@@ -21,6 +25,13 @@ from app.services.shield_sanding import untracked_sanding
 
 def report_input_preview(db, lines):
     """Allocate shared inputs in request order without persisting any changes."""
+    if not lines:
+        return {}
+    areas = {area.code: area for area in db.query(Area)}
+    sites = {site.id: site for site in db.query(Site)}
+    preview_lots = cache(partial(component_lot_input, db))
+    stage_lots = cache(partial(_units_at_stage, db))
+    preview_reserves = preview_reserve_loader(db)
     ids = {line.id for line in lines}
     holds, totals, credits = held_quantities(db, ids), line_totals(db, ids), replacement_credits(db, ids)
     origin_holds = origin_replacement_quantities(db, ids)
@@ -32,7 +43,7 @@ def report_input_preview(db, lines):
     orders = {id_: db.get(ProductionOrder, id_) for id_ in set(order_by_line.values()) if id_}
     links = route_links(
         db, [order for order in orders.values() if order is not None], ids,
-        chains_by_order=chains_by_order,
+        areas=areas, sites=sites, chains_by_order=chains_by_order,
     )
     predecessor_ids = {dep.line_id for link in links.values() for dep in link.previous}
     predecessor_facts = line_totals(db, predecessor_ids)
@@ -64,7 +75,7 @@ def report_input_preview(db, lines):
         stage = db.get(PartStage, line.part_stage_id) if line.part_stage_id else None
         order = orders.get(order_by_line[line.id])
         gaps = previous_stage_gaps(db, line, remaining, chains_by_order=chains_by_order)
-        row["stage_shortages"] = describe_stage_gaps(db, gaps)
+        row["stage_shortages"] = describe_stage_gaps(db, gaps, areas=areas, sites=sites)
         row["previous_warning"] = bool(gaps)
         own = None
         allocate_components = None
@@ -77,11 +88,12 @@ def report_input_preview(db, lines):
                 operations = route if route is not None else sorted(stage.part.stages, key=lambda st: st.sequence_order)
                 idx = next((i for i, operation in enumerate(operations) if operation.id == stage.id), 0)
                 if idx > 0 and not line.starts_part_after_blank and not (before and before.sequence_order == 1):
-                    own = _units_at_stage(db, stage, line.task.area, operations[idx] if route is not None else None)
+                    own = stage_lots(stage, line.task.area, operations[idx] if route is not None else None)
             try:
                 _, has_bom, allocate_components = component_planner(
                     db, stage=stage, area=line.task.area, task_id=line.task_id,
                     input_stage_id=before.id if before else None, component_snapshot=line.component_snapshot,
+                    preview_lots=preview_lots, preview_reserves=preview_reserves,
                 )
             except ValueError as error:
                 row.update(tracks_input=True, input_shortage=str(error))

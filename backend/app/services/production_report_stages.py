@@ -218,12 +218,12 @@ def check_previous_stage_confirmation(
     raise_previous_stage_confirmation(db, gaps)
 
 
-def describe_stage_gaps(db: Session, gaps):
+def describe_stage_gaps(db: Session, gaps, *, areas=None, sites=None):
     rows = []
     for line, missing in gaps:
         stage = stage_for_line(line, db.get(PartStage, line.part_stage_id) if line.part_stage_id else None)
         task = db.get(ProductionTask, line.task_id)
-        site = operation_site(task, db=db) if task else None
+        site = operation_site(task, areas, sites, db=db) if task else None
         rows.append(dict(line_id=line.id, position=line.part_name, operation=stage.name if stage else (line.part_name or "Этап участка"),
                          site=site or None, missing=missing))
     return rows

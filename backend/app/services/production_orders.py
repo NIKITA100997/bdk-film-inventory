@@ -428,10 +428,22 @@ def operation_component_groups(db, stage, input_stage_id, component_snapshot):
     return groups
 
 
+def component_lot_input(db: Session, item_id: int, area: str, from_defect: bool, *, lock: bool = False):
+    part = db.query(Part).filter(Part.item_id == item_id).first()
+    if part is None:
+        return None
+    units, _ = component_input_units(db, part, area, from_defect, lock=lock) or ([], "")
+    reported = reported_good_pieces_by_unit(db, [unit.id for unit in units]) if not from_defect else {}
+    return part, units, {
+        unit.id: max(Decimal(0), Decimal(str(unit.quantity_pieces)) - Decimal(str(reported.get(unit.id, 0))))
+        for unit in units
+    }
+
+
 def component_planner(
     db: Session, *, stage: PartStage, area: str, task_id: int | None = None,
     input_stage_id: int | None = None, component_snapshot: list[dict] | None = None,
-    lock: bool = False,
+    lock: bool = False, preview_lots=None, preview_reserves=None,
 ):
     """Prepare a BOM allocator for reporting or read-only previews."""
     if lock:
@@ -454,14 +466,15 @@ def component_planner(
             key = (item.id, bool(comp.from_defect))
             if key in lot_pools:
                 continue
-            part = db.query(Part).filter(Part.item_id == item.id).first()
-            if part is None:
+            pool = (
+                preview_lots(item.id, area, comp.from_defect) if preview_lots is not None
+                else component_lot_input(db, item.id, area, comp.from_defect, lock=lock)
+            )
+            if pool is None:
                 raise ValueError(f"«{item.name}»: для компонента состава не настроен учёт партий П/Ф")
-            units, _ = component_input_units(db, part, area, comp.from_defect, lock=lock) or ([], "")
-            reported = reported_good_pieces_by_unit(db, [u.id for u in units]) if not comp.from_defect else {}
-            for unit in units:
-                lot_stock.setdefault(unit.id, max(Decimal(0), Decimal(str(unit.quantity_pieces))
-                                                   - Decimal(str(reported.get(unit.id, 0)))))
+            part, units, stock = pool
+            for unit_id, free in stock.items():
+                lot_stock.setdefault(unit_id, free)
             lot_pools[key] = part, units
 
     def allocate(quantity, *, used_lots=None, used_parts=None, shortages: list[str] | None = None):
@@ -514,7 +527,10 @@ def component_planner(
 
         for part_id, needed in ordinary_totals.items():
             try:
-                check_foreign_reserve(db, part_id=part_id, quantity=needed + used_parts.get(part_id, 0), task_id=task_id)
+                check_foreign_reserve(
+                    db, part_id=part_id, quantity=needed + used_parts.get(part_id, 0), task_id=task_id,
+                    load_preview=preview_reserves,
+                )
             except ValueError as error:
                 if shortages is None:
                     raise

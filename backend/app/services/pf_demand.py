@@ -21,6 +21,7 @@
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from datetime import date
+from functools import cache
 
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session, joinedload, selectinload
@@ -586,7 +587,9 @@ def reserves_by_part(db: Session) -> list[PartReserve]:
     return out
 
 
-def load_part_reserve_state(db: Session, part_ids: set[int], *, flush: bool = False) -> _State | None:
+def load_part_reserve_state(
+    db: Session, part_ids: set[int], *, flush: bool = False, snapshot: _State | None = None,
+) -> _State | None:
     if not part_ids:
         return None
     has_reserve = db.query(PartReservation.id).filter(PartReservation.part_id.in_(part_ids)).first() is not None
@@ -601,7 +604,7 @@ def load_part_reserve_state(db: Session, part_ids: set[int], *, flush: bool = Fa
         return None
     if flush:
         db.flush()
-    return _state(db)
+    return snapshot if snapshot is not None else _state(db)
 
 
 def foreign_reserve_limit(state: _State, part_id: int, task_id: int | None, allocated=None):
@@ -615,14 +618,31 @@ def foreign_reserve_limit(state: _State, part_id: int, task_id: int | None, allo
     return available, reserved, others
 
 
-def check_foreign_reserve(db: Session, *, part_id: int, quantity: float, task_id: int | None) -> None:
+def preview_reserve_loader(db: Session):
+    """Reuse one stock snapshot and the applicability result for each component."""
+    snapshot = None
+
+    @cache
+    def load(part_id: int) -> _State | None:
+        nonlocal snapshot
+        state = load_part_reserve_state(db, {part_id}, snapshot=snapshot)
+        if state is not None:
+            snapshot = state
+        return state
+
+    return load
+
+
+def check_foreign_reserve(
+    db: Session, *, part_id: int, quantity: float, task_id: int | None, load_preview=None,
+) -> None:
     """Запрет расходовать чужой резерв: задание task_id (None — расход без
     задания) может взять не больше остатка детали за вычетом обеспеченных
     резервов других заданий. ValueError — ничего не расходуется. Детали без
     резервов и без заданий п/ф «под задание» не проверяются вовсе."""
     if quantity <= 0:
         return
-    st = load_part_reserve_state(db, {part_id}, flush=True)
+    st = load_preview(part_id) if load_preview is not None else load_part_reserve_state(db, {part_id}, flush=True)
     if st is None:
         return
     available, reserved, others = foreign_reserve_limit(st, part_id, task_id)

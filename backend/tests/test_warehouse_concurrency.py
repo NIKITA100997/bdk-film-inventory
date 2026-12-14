@@ -335,8 +335,10 @@ def test_close_selected_line_via_api_without_movements(warehouse, monkeypatch):
         assert float(db.get(PartUnit, lot_id).quantity_pieces) == 10
 
 
-def test_glue_ignores_foam_balance_but_limits_shared_panels(warehouse):
-    from app.services.report_input_preview import report_input_preview
+def test_glue_ignores_foam_balance_but_limits_shared_panels(warehouse, monkeypatch):
+    from app.services import report_input_preview as preview_service
+
+    report_input_preview = preview_service.report_input_preview
 
     session, (user_id, item_id, order_line_id, panel_id, lot_id) = warehouse
     with session() as db:
@@ -381,7 +383,16 @@ def test_glue_ignores_foam_balance_but_limits_shared_panels(warehouse):
         db.add(second)
         db.flush()
 
+        read_lots = preview_service.component_lot_input
+        reads = []
+
+        def count_lot_load(db, item_id, area, from_defect):
+            reads.append((item_id, area, from_defect))
+            return read_lots(db, item_id, area, from_defect)
+
+        monkeypatch.setattr(preview_service, "component_lot_input", count_lot_load)
         shared = report_input_preview(db, [line, second])
+        assert reads == [(panel.item_id, area.code, False)]
         assert [shared[row.id]["available"] for row in (line, second)] == [3, 2]
         assert not shared[line.id]["input_shortages"]
         assert len(shared[second.id]["input_shortages"]) == 1
