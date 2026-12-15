@@ -28,6 +28,10 @@ def test_production_monitor_endpoint():
 
         r_done = client.get("/api/production-monitor?include_done=true")
         assert r_done.status_code == 200
+
+        r_prep = client.get("/api/production-monitor?prep=true")
+        assert r_prep.status_code == 200, r_prep.text
+        assert isinstance(r_prep.json()["rows"], list)
     finally:
         app.dependency_overrides.pop(get_current_user, None)
         db.close()

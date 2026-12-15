@@ -10,7 +10,7 @@ from datetime import date, datetime, timedelta
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.core.security import require_permission
 from app.db.session import get_db
@@ -165,14 +165,14 @@ def production_monitor(include_done: bool = False, db: Session = Depends(get_db)
                 & (ProductionTask.created_at >= since),
             ),
         )
-    lines = q.all()
+    lines = q.options(selectinload(ProductionTask.lines)).all()
     from app.services.shield_sanding import skipped_sanding_lines
 
     order_ids_in_tasks = {t.production_order_id for _, t in lines if t.production_order_id}
-    skipped = set()
-    if order_ids_in_tasks:
-        for order in db.query(ProductionOrder).filter(ProductionOrder.id.in_(order_ids_in_tasks)):
-            skipped.update(skipped_sanding_lines(order))
+    orders_by_id = {
+        order.id: order for order in db.query(ProductionOrder).filter(ProductionOrder.id.in_(order_ids_in_tasks))
+    } if order_ids_in_tasks else {}
+    skipped = {line_id for order in orders_by_id.values() for line_id in skipped_sanding_lines(order)}
     if skipped:
         lines = [(line, task) for line, task in lines if line.id not in skipped]
     ids = [ln.id for ln, _ in lines]
@@ -230,7 +230,6 @@ def production_monitor(include_done: bool = False, db: Session = Depends(get_db)
     site_map = {s.id: s for s in db.query(Site)}
     stage_ids = {ln.part_stage_id for ln, _ in lines if ln.part_stage_id}
     stages = {st.id: st for st in db.query(PartStage).filter(PartStage.id.in_(stage_ids or {-1}))}
-    orders_by_id = {o.id: o for o in db.query(ProductionOrder).filter(ProductionOrder.id.in_(task_order_ids))}
     launched = {o.id: o.released_at.date() if o.released_at else None for o in orders_by_id.values()}
     routed_ids = set()
     routed_order_ids = set()
@@ -294,7 +293,10 @@ def production_monitor(include_done: bool = False, db: Session = Depends(get_db)
             film = f"{mats.get(ln.material_id, '')} {cols.get(ln.color_id, '')} {ths.get(ln.thickness_id, 0):g}".strip()
         from app.services.line_groups import line_group
 
-        grp = line_group(db, ln, t.area, [] if ln.part_id else (item_chars_cached(db, ol.item_id) if ol else []))
+        grp = line_group(
+            db, ln, t.area, [] if ln.part_id else (item_chars_cached(db, ol.item_id) if ol else []),
+            material_names=mats, color_names=cols,
+        )
         g, d, last = agg.get(ln.id, (0.0, 0.0, None))
         days = sorted(slots.get(ln.id, []))
         dc = door_cols(item_chars_cached(db, ol.item_id), ol.source_text, items[ol.item_id].name if ol.item_id in items else None) if ol else {}
@@ -445,8 +447,8 @@ def production_monitor(include_done: bool = False, db: Session = Depends(get_db)
     for r in rows:
         if r.date_from:
             starts[r.area].append(r.date_from.toordinal())
-    sites = {s.id: s.name for s in db.query(Site)}
-    found = db.query(Area).filter(Area.code.in_(area_codes)).all() if area_codes else []
+    sites = {site_id: site.name for site_id, site in site_map.items()}
+    found = [area for code, area in area_by_code.items() if code in area_codes]
     found.sort(key=lambda a: (sum(starts[a.code]) / len(starts[a.code]) if starts[a.code] else 10**9, a.name))
     from app.services.areas import area_capacities
 

@@ -4,7 +4,7 @@ import { apiClient } from "../../../../api/client";
 import { Alert, Button, Space, Tag, Tooltip, Typography } from "antd";
 import type { MonitorArea, MonitorOrder, MonitorRow } from "../../../../api/productionMonitor";
 import GroupedTable, { type GroupColumn } from "../../../../components/GroupedTable";
-import { OpCell, OpGroupCell, type LineRec } from "./OrdersView";
+import { OpCell, OpGroupCell, ReportModal, type LineRec } from "./OrdersView";
 import { computeFlow, FlowStrip } from "./flow";
 import ReportInputDetails, { type InputPreview } from "./ReportInputDetails";
 import { orderIdsForFlow } from "./orderFlowScope";
@@ -113,6 +113,7 @@ export default function PrepView({
   onOpenTask: (id: number) => void;
   filterBar?: React.ReactNode;
 }) {
+  const [report, setReport] = useState<{ rows: MonitorRow[]; taskId: number }>();
   const { lines, ops, colorsOf } = useMemo(() => {
     const areaName = new Map(areas.map((a) => [a.code, a.name]));
     const orderBy = new Map(orders.map((o) => [o.id, o]));
@@ -332,7 +333,7 @@ export default function PrepView({
         title: <span style={{ whiteSpace: "normal", fontSize: 12 }}>{op}</span>,
         width: 104,
         align: "center",
-        render: (_, l) => <OpCell rs={l.ops[op]} ready={lineFlow(l.key, op)?.ready} onOpenTask={onOpenTask} />,
+        render: (_, l) => <OpCell rs={l.ops[op]} ready={lineFlow(l.key, op)?.ready} onOpenTask={onOpenTask} onReport={(rows, taskId) => setReport({ rows, taskId })} />,
         groupRender: (ls) => <OpGroupCell ls={ls} op={op} onOpenTask={onOpenTask} />,
       }),
     ),
@@ -509,6 +510,16 @@ export default function PrepView({
           </Typography.Text>
         }
       />
+      {report && (
+        <ReportModal rows={report.rows} open onClose={() => setReport(undefined)}>
+          <Button type="link" onClick={() => {
+            setReport(undefined);
+            onOpenTask(report.taskId);
+          }}>
+            Открыть задание №{report.taskId}
+          </Button>
+        </ReportModal>
+      )}
     </Space>
   );
 }

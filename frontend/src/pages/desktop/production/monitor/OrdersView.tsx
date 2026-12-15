@@ -222,7 +222,12 @@ const sumOp = (rs: MonitorRow[] = []) => ({
   blocked: [...new Map(rs.map((row) => [row.task_line_id, row.blocked_pieces ?? 0])).values()].reduce((total, qty) => total + qty, 0),
 });
 
-export function OpCell({ rs, ready, onOpenTask }: { rs: MonitorRow[] | undefined; ready?: number; onOpenTask: (id: number) => void }) {
+export function OpCell({ rs, ready, onOpenTask, onReport }: {
+  rs: MonitorRow[] | undefined;
+  ready?: number;
+  onOpenTask: (id: number) => void;
+  onReport?: (rows: MonitorRow[], taskId: number) => void;
+}) {
   const [open, setOpen] = useState(false);
   if (!rs?.length) return <span style={{ color: "#bfbfbf" }}>—</span>;
   const s = sumOp(rs);
@@ -280,23 +285,23 @@ export function OpCell({ rs, ready, onOpenTask }: { rs: MonitorRow[] | undefined
 
   return (
     <>
-      <Tooltip title={open ? "" : tipContent} mouseEnterDelay={0.3}>
-        <Button type="text" size="small" style={{ padding: "0 4px" }} aria-label="Внести отчёт" onClick={() => setOpen(true)}>
+      <Tooltip title={open || onReport ? undefined : tipContent} mouseEnterDelay={0.3}>
+        <Button type="text" size="small" style={{ padding: "0 4px", minHeight: onReport ? 44 : undefined, minWidth: onReport ? 44 : undefined }} aria-label="Внести отчёт" onClick={() => onReport ? onReport(quick, rs[0].task_id) : setOpen(true)}>
           {text}
         </Button>
       </Tooltip>
       {s.defect > 0 && <DefectReports rows={rs} quantity={s.defect} />}
       {s.blocked > 0 && <Typography.Text type="warning">Замена: {s.blocked} шт</Typography.Text>}
-      <ReportModal rows={quick} open={open} onClose={() => setOpen(false)}>
+      {!onReport && <ReportModal rows={quick} open={open} onClose={() => setOpen(false)}>
         <Button type="link" onClick={() => { setOpen(false); onOpenTask(rs[0].task_id); }}>
           Открыть задание №{rs[0].task_id}
         </Button>
-      </ReportModal>
+      </ReportModal>}
     </>
   );
 }
 
-function ReportModal({ rows, title, open, onClose, children }: {
+export function ReportModal({ rows, title, open, onClose, children }: {
   rows: MonitorRow[];
   title?: string;
   open: boolean;

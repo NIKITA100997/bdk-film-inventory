@@ -14,6 +14,7 @@
 у каждой своя плёнка и рулон в отчёте."""
 
 import re
+from collections.abc import Mapping
 from sqlalchemy.orm import Session
 
 from app.models.areas import Area
@@ -76,7 +77,15 @@ def _area_props(db: Session, area_code: str) -> list[str]:
     return cache[area_code]
 
 
-def line_group(db: Session, line: ProductionTaskLine, area_code: str, chars: list[dict] | None = None) -> tuple[str, str] | None:
+def line_group(
+    db: Session,
+    line: ProductionTaskLine,
+    area_code: str,
+    chars: list[dict] | None = None,
+    *,
+    material_names: Mapping[int, str] | None = None,
+    color_names: Mapping[int, str] | None = None,
+) -> tuple[str, str] | None:
     """(ключ, подпись) группы строки или None — участок не группирует.
     chars — характеристики позиции строки (как в ProductionTaskLineOut)."""
     if line.material_id:
@@ -86,9 +95,19 @@ def line_group(db: Session, line: ProductionTaskLine, area_code: str, chars: lis
         from app.services.production import calc_default_strip_width
 
         sw = float(line.strip_width_mm) if line.strip_width_mm is not None else calc_default_strip_width(line.part_name, float(line.width_mm))
-        mat = db.get(Material, line.material_id)
-        col = db.get(Color, line.color_id) if line.color_id else None
-        film_str = f"{mat.name if mat else ''} {col.name if col else ''}".strip() or "Плёнка"
+        if material_names is None:
+            material = db.get(Material, line.material_id)
+            material_name = material.name if material else ""
+        else:
+            material_name = material_names.get(line.material_id, "")
+        color_name = ""
+        if line.color_id:
+            if color_names is None:
+                color = db.get(Color, line.color_id)
+                color_name = color.name if color else ""
+            else:
+                color_name = color_names.get(line.color_id, "")
+        film_str = f"{material_name} {color_name}".strip() or "Плёнка"
         sw_str = f"{sw:.0f}" if sw.is_integer() else f"{sw:.1f}"
         return f"sw:{sw_str}:{line.material_id}:{line.color_id or 0}", f"Штрипс {sw_str} мм · {film_str}"
 
