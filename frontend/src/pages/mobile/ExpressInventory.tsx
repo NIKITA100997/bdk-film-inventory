@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { InputRef } from "antd";
 import { UiBadge } from "../../components/UiBadge";
 import QueryErrorNotice from "../../components/QueryErrorNotice";
@@ -47,7 +47,7 @@ import dayjs from "dayjs";
 import { useAuth } from "../../auth/AuthContext";
 import QrScanModal from "../../components/QrScanModal";
 import LocationSelect from "../../components/LocationSelect";
-import { listRacks } from "../../api/storage";
+import { createRack, listRacks, listWarehouses } from "../../api/storage";
 import { hasPerm } from "../../auth/permissions";
 import { getUnit } from "../../api/units";
 import {
@@ -206,6 +206,11 @@ function ExpressSessionBoard({
   const [editLine, setEditLine] = useState<PartCountLine | null>(null);
   const [scannedLineId, setScannedLineId] = useState<number>();
   const [moveOpen, setMoveOpen] = useState(false);
+  const [rackFormOpen, setRackFormOpen] = useState(false);
+  const movePanel = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (moveOpen) movePanel.current?.scrollIntoView({ block: "nearest" });
+  }, [moveOpen, scannedLineId]);
   const [destination, setDestination] = useState<string>();
   const [lastDestination, setLastDestination] = useState<string>();
   const { user } = useAuth();
@@ -221,6 +226,7 @@ function ExpressSessionBoard({
     mutationFn: ({ lineId, location }: { lineId: number; location: string }) =>
       relocatePartCountUnit(detail.id, lineId, location),
     onSuccess: (updated, { location }) => {
+      setRackFormOpen(false);
       onUpdate(updated);
       void queryClient.invalidateQueries({ queryKey: ["unit", scannedUnitId] });
       setMoveOpen(false);
@@ -531,37 +537,57 @@ function ExpressSessionBoard({
               )}
             </Space>
             {moveOpen && (
-              <>
-                <Typography.Text type="secondary">Адрес меняется сразу. Отмена ревизии его не вернёт.</Typography.Text>
-                {scannedUnit.isPending && <Spin size="small" />}
-                {scannedUnit.isError && (
-                  <Alert type="error" title="Не удалось загрузить единицу"
-                    action={<Button onClick={() => void scannedUnit.refetch()}>Повторить</Button>} />
-                )}
-                {scannedUnit.isSuccess && !canPlaceScannedUnit && (
-                  <Alert type="warning" title={scannedUnit.data.status === "Выдан_участку"
-                    ? "Оформите возврат с участка перед размещением"
-                    : "Единицу нельзя разместить в текущем статусе"} />
-                )}
-                {canPlaceScannedUnit && (
-                  <>
-                    {lastDestination && lastDestination !== scannedLine.location_code && (
-                      <Button size="large" onClick={() => setDestination(lastDestination)}>
-                        Последний адрес · {lastDestination}
+              <div ref={movePanel}>
+                <Space orientation="vertical" style={{ width: "100%" }}>
+                  <Typography.Text type="secondary">Адрес меняется сразу. Отмена ревизии его не вернёт.</Typography.Text>
+                  {scannedUnit.isPending && <Spin size="small" />}
+                  {scannedUnit.isError && (
+                    <Alert type="error" title="Не удалось загрузить единицу"
+                      action={<Button onClick={() => void scannedUnit.refetch()}>Повторить</Button>} />
+                  )}
+                  {scannedUnit.isSuccess && !canPlaceScannedUnit && (
+                    <Alert type="warning" title={scannedUnit.data.status === "Выдан_участку"
+                      ? "Оформите возврат с участка перед размещением"
+                      : "Единицу нельзя разместить в текущем статусе"} />
+                  )}
+                  {canPlaceScannedUnit && (
+                    <>
+                      {lastDestination && lastDestination !== scannedLine.location_code && (
+                        <Button size="large" onClick={() => setDestination(lastDestination)}>
+                          Последний адрес · {lastDestination}
+                        </Button>
+                      )}
+                      <LocationSelect sku={scannedUnit.data?.material_sku} value={destination}
+                        onChange={setDestination} disabled={moveScannedUnit.isPending}
+                        placeholder="Выберите стеллаж и ячейку" />
+                      {hasPerm(user, "storage.manage") && !rackFormOpen && (
+                        <Button size="large" onClick={() => setRackFormOpen(true)} disabled={moveScannedUnit.isPending}>
+                          Добавить стеллаж
+                        </Button>
+                      )}
+                      {rackFormOpen && (
+                        <QuickRackForm
+                          warehouseId={detail.place_type === "warehouse" ? Number(detail.place_ref) : undefined}
+                          isStrip={Boolean(scannedUnit.data?.is_strip)}
+                          onCancel={() => setRackFormOpen(false)}
+                          onCreated={(cell) => {
+                            setDestination(cell);
+                            setRackFormOpen(false);
+                          }}
+                        />
+                      )}
+                      <Button type="primary" size="large" block loading={moveScannedUnit.isPending}
+                        disabled={rackFormOpen || !destination || destination === scannedUnit.data?.location_code}
+                        onClick={() => destination && moveScannedUnit.mutate({ lineId: scannedLine.id, location: destination })}>
+                        Подтвердить перемещение
                       </Button>
-                    )}
-                    <LocationSelect sku={scannedUnit.data?.material_sku} value={destination}
-                      onChange={setDestination} disabled={moveScannedUnit.isPending}
-                      placeholder="Выберите стеллаж и ячейку" />
-                    <Button type="primary" size="large" block loading={moveScannedUnit.isPending}
-                      disabled={!destination || destination === scannedUnit.data?.location_code}
-                      onClick={() => destination && moveScannedUnit.mutate({ lineId: scannedLine.id, location: destination })}>
-                      Подтвердить перемещение
-                    </Button>
-                  </>
-                )}
-                <Button onClick={() => setMoveOpen(false)} disabled={moveScannedUnit.isPending}>Отмена</Button>
-              </>
+                    </>
+                  )}
+                  {!rackFormOpen && (
+                    <Button onClick={() => setMoveOpen(false)} disabled={moveScannedUnit.isPending}>Отмена</Button>
+                  )}
+                </Space>
+              </div>
             )}
           </Space>
         </Card>
@@ -701,6 +727,13 @@ function ExpressSessionBoard({
                 onConfirmFull={() => setLineMutation.mutate({ lineId: line.id, qty: line.expected_qty })}
                 onSetZero={() => setLineMutation.mutate({ lineId: line.id, qty: 0 })}
                 onOpenEdit={() => setEditLine(line)}
+                onOpenMove={!detail.closed_at && !moveOpen && line.material_unit_id != null && hasPerm(user, "units.place")
+                  ? () => {
+                      setScannedLineId(line.id);
+                      setDestination(undefined);
+                      setMoveOpen(true);
+                    }
+                  : undefined}
                 onReset={() => setLineMutation.mutate({ lineId: line.id, qty: null })}
                 onRelocate={() =>
                   relocateMutation.mutate({ lineId: line.id, newCell: foundFilm?.[String(line.id)] ?? selectedCell })
@@ -757,6 +790,7 @@ function ExpressUnitCard({
   onConfirmFull,
   onSetZero,
   onOpenEdit,
+  onOpenMove,
   onReset,
   onRelocate,
   loading,
@@ -767,6 +801,7 @@ function ExpressUnitCard({
   onConfirmFull: () => void;
   onSetZero: () => void;
   onOpenEdit: () => void;
+  onOpenMove?: () => void;
   onReset: () => void;
   onRelocate: () => void;
   loading: boolean;
@@ -914,6 +949,10 @@ function ExpressUnitCard({
             </Button>
           )}
         />
+      )}
+
+      {onOpenMove && (
+        <Button type="link" size="large" onClick={onOpenMove}>Переместить</Button>
       )}
 
       {/* Крупные сенсорные кнопки действий (Touch Targets >= 44px) */}
@@ -1215,6 +1254,81 @@ function SummaryModal({
 // -------------------------------------------------------------
 // Модалка открытия новой сессии для экспресс-ревизии
 // -------------------------------------------------------------
+type QuickRackValues = {
+  warehouse_id: number;
+  code: string;
+  shelf_count: number;
+  strip_capacity?: number;
+};
+
+function QuickRackForm({ warehouseId, isStrip, onCancel, onCreated }: {
+  warehouseId?: number;
+  isStrip: boolean;
+  onCancel: () => void;
+  onCreated: (cell: string) => void;
+}) {
+  const queryClient = useQueryClient();
+  const submitting = useRef(false);
+  const warehouses = useQuery({ queryKey: ["warehouses"], queryFn: listWarehouses });
+  const create = useMutation({
+    mutationFn: (values: QuickRackValues) => createRack({
+      ...values,
+      code: values.code.trim(),
+      type: isStrip ? "strip" : "roll",
+      strip_capacity: isStrip ? values.strip_capacity : null,
+    }),
+    onSuccess: async (rack) => {
+      await queryClient.invalidateQueries({ queryKey: ["racks"] });
+      onCreated(`${rack.code}-01`);
+      message.success(`Стеллаж ${rack.code} создан, выбрана первая ячейка`);
+    },
+    onError: (error) => message.error(apiErrorMessage(error, "Не удалось создать стеллаж")),
+    onSettled: () => { submitting.current = false; },
+  });
+
+  return (
+    <Card size="small" title={isStrip ? "Новый штрипсовый стеллаж" : "Новый рулонный стеллаж"}>
+      <Form<QuickRackValues>
+        layout="vertical"
+        initialValues={{ warehouse_id: warehouseId, shelf_count: 1, strip_capacity: 10 }}
+        disabled={create.isPending}
+        onFinish={(values) => {
+          if (submitting.current) return;
+          submitting.current = true;
+          create.mutate(values);
+        }}
+      >
+        <Form.Item name="warehouse_id" label="Склад" rules={[{ required: true }]}>
+          <Select size="large" loading={warehouses.isPending}
+            options={(warehouses.data ?? []).filter((warehouse) => warehouse.is_active)
+              .map((warehouse) => ({ value: warehouse.id, label: warehouse.name }))} />
+        </Form.Item>
+        {warehouses.isError && (
+          <Alert type="error" title="Не удалось загрузить склады"
+            action={<Button onClick={() => void warehouses.refetch()}>Повторить</Button>} />
+        )}
+        <Form.Item name="code" label="Код стеллажа" rules={[{ required: true, whitespace: true, max: 128 }]}>
+          <Input size="large" maxLength={128} placeholder="Например, ПМ-1" />
+        </Form.Item>
+        <Form.Item name="shelf_count" label="Сколько ячеек создать" rules={[{ required: true, type: "integer", min: 1 }]}>
+          <InputNumber size="large" min={1} precision={0} style={{ width: "100%" }} />
+        </Form.Item>
+        {isStrip && (
+          <Form.Item name="strip_capacity" label="Вместимость ячейки, штрипсов" rules={[{ required: true, type: "integer", min: 1 }]}>
+            <InputNumber size="large" min={1} precision={0} style={{ width: "100%" }} />
+          </Form.Item>
+        )}
+        <Space wrap>
+          <Button type="primary" size="large" htmlType="submit" loading={create.isPending} disabled={warehouses.isError}>
+            Создать стеллаж
+          </Button>
+          <Button size="large" onClick={onCancel}>Отмена</Button>
+        </Space>
+      </Form>
+    </Card>
+  );
+}
+
 function NewExpressModal({
   onClose,
   onStarted,
