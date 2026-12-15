@@ -18,6 +18,7 @@ export interface MonitorOrder {
   kind: string;
   has_lines?: boolean;
   lines_count?: number;
+  directions?: string[];
   customer_orders?: { id: number; invoice_no: string | null; customer: string | null }[];
 }
 
@@ -92,8 +93,14 @@ export interface Monitor {
   areas: MonitorArea[];
   orders: MonitorOrder[];
   rows: MonitorRow[];
+  directions?: string[];
 }
 
 /** includeDone — и задания, закрытые целиком (готовые строки не пропадают). */
-export const getProductionMonitor = async (includeDone = false, prep = false, signal?: AbortSignal): Promise<Monitor> =>
-  (await apiClient.get<Monitor>("/production-monitor", { params: { include_done: includeDone, prep }, signal })).data;
+export const getProductionMonitor = async (
+  includeDone = false, prep = false, signal?: AbortSignal, orderIds: number[] = [],
+): Promise<Monitor> => {
+  const params = new URLSearchParams({ include_done: String(includeDone), prep: String(prep) });
+  for (const id of orderIds) params.append("order_id", String(id));
+  return (await apiClient.get<Monitor>("/production-monitor", { params, signal })).data;
+};

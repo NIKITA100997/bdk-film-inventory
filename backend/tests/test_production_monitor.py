@@ -31,7 +31,20 @@ def test_production_monitor_endpoint():
 
         r_prep = client.get("/api/production-monitor?prep=true")
         assert r_prep.status_code == 200, r_prep.text
-        assert isinstance(r_prep.json()["rows"], list)
+        full = r_prep.json()
+        assert isinstance(full["rows"], list)
+
+        selected = list(dict.fromkeys(
+            row["order_id"] for row in full["rows"] if row["order_id"] is not None
+        ))[:2]
+        filtered = client.get("/api/production-monitor", params=[
+            ("prep", "true"), *(("order_id", str(order_id)) for order_id in selected or [-1]),
+        ])
+        assert filtered.status_code == 200, filtered.text
+        assert filtered.json() == {
+            **full,
+            "rows": [row for row in full["rows"] if row["order_id"] in selected],
+        }
     finally:
         app.dependency_overrides.pop(get_current_user, None)
         db.close()

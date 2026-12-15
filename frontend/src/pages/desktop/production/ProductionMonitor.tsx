@@ -23,7 +23,7 @@ import OrderCardModal from "./OrderCardModal";
 
 // Вид продукции: у дверей, погонажа и панелей свои этапы
 const PRODUCTS = ["shield", "tsarg", "trim", "panel", "other"] as const;
-const productOf = (r: MonitorRow) => (r.direction && (PRODUCTS as readonly string[]).includes(r.direction) ? r.direction : "other");
+const productOf = (r: Pick<MonitorRow, "direction">) => (r.direction && (PRODUCTS as readonly string[]).includes(r.direction) ? r.direction : "other");
 const productLabel = (p: string) => (p === "other" ? "Прочее" : DIRECTIONS[p] ?? p);
 const norm = (s: string) => s.toLowerCase().replace(/ё/g, "е");
 type View = "orders" | "areas" | "prep" | "defects";
@@ -71,9 +71,12 @@ export default function ProductionMonitor() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [isFullscreen, taskId, orderCardId, printOpen]);
 
+  const includePreparation = view === "prep" || view === "orders";
+  const requestOrderIds = includePreparation ? [...orderIds].sort((a, b) => a - b) : [];
   const query = useQuery({
-    queryKey: ["production-monitor", showDone, view === "prep" || view === "orders"],
-    queryFn: ({ signal }) => getProductionMonitor(showDone, (view === "prep" || view === "orders"), signal),
+    queryKey: ["production-monitor", showDone, includePreparation, requestOrderIds],
+    queryFn: ({ signal }) => getProductionMonitor(showDone, includePreparation, signal, requestOrderIds),
+    placeholderData: (previous) => previous,
     enabled: view !== "defects",
     refetchInterval: 120_000,
   });
@@ -87,7 +90,9 @@ export default function ProductionMonitor() {
 
   const openTask = (id: number) => set({ task: String(id) });
 
-  const products = PRODUCTS.filter((p) => (data?.rows ?? []).some((r) => productOf(r) === p));
+  const directions = data?.directions?.map((direction) => productOf({ direction }))
+    ?? data?.rows.map(productOf) ?? [];
+  const products = PRODUCTS.filter((p) => directions.includes(p));
   const product = params.get("product") ?? (view === "areas" ? "all" : savedProduct);
   const productOk = view === "prep" || product === "all" || !products.length ? null : products.includes(product as never) ? product : products[0];
 
@@ -185,7 +190,9 @@ export default function ProductionMonitor() {
   const orderOptions = useMemo(() => {
     const ids = new Set((data?.rows ?? []).filter((r) => !productOk || productOf(r) === productOk).map((r) => r.order_id ?? 0));
     return (data?.orders ?? [])
-      .filter((o) => ids.has(o.id) && o.has_lines !== false)
+      .filter((o) => o.has_lines !== false && (o.directions
+        ? !productOk || o.directions.some((direction) => productOf({ direction }) === productOk)
+        : ids.has(o.id)))
       .map((o) => ({
         value: o.id,
         label: `№${o.id} «${o.name}»${o.ship_date ? ` · отгрузка ${dayjs(o.ship_date).format("DD.MM")}` : ""}`,

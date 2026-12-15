@@ -6,8 +6,9 @@
 import re
 from collections import defaultdict
 from datetime import date, datetime, timedelta
+from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session, selectinload
@@ -54,6 +55,7 @@ class MonitorOrder(BaseModel):
     kind: str
     has_lines: bool = True
     lines_count: int = 0
+    directions: list[str] = Field(default_factory=list)
     customer_orders: list[MonitorCustomerOrder] = Field(default_factory=list)
 
 
@@ -131,10 +133,16 @@ class MonitorOut(BaseModel):
     areas: list[MonitorArea]
     orders: list[MonitorOrder]
     rows: list[MonitorRow]
+    directions: list[str] = Field(default_factory=list)
 
 
 @router.get("", response_model=MonitorOut, dependencies=[Depends(view)])
-def production_monitor(include_done: bool = False, db: Session = Depends(get_db), prep: bool = False) -> MonitorOut:
+def production_monitor(
+    include_done: bool = False,
+    db: Session = Depends(get_db),
+    prep: bool = False,
+    order_id: Annotated[list[int] | None, Query()] = None,
+) -> MonitorOut:
     # include_done (20.10): и задания, закрытые целиком, — по запущенным
     # заказам и по заказам с отгрузкой за последние 30 дней; без заказа —
     # созданные за 30 дней. Иначе готовая строка пропадала из монитора.
@@ -495,6 +503,11 @@ def production_monitor(include_done: bool = False, db: Session = Depends(get_db)
                 {"id": customer_id, "invoice_no": invoice_no, "customer": customer}
             )
 
+    directions_by_order = defaultdict(set)
+    for row in rows:
+        directions_by_order[row.order_id].add(row.direction or "other")
+    directions = sorted({direction for values in directions_by_order.values() for direction in values})
+
     orders = [
         MonitorOrder(
             id=o.id,
@@ -503,8 +516,14 @@ def production_monitor(include_done: bool = False, db: Session = Depends(get_db)
             kind=o.kind,
             has_lines=bool(orders_with_lines.get(o.id, 0) > 0),
             lines_count=orders_with_lines.get(o.id, 0),
+            directions=sorted(directions_by_order[o.id]),
             customer_orders=customer_orders_by_production.get(o.id, []),
         )
         for o in db.query(ProductionOrder).filter(ProductionOrder.id.in_(order_ids)).order_by(ProductionOrder.ship_date, ProductionOrder.id)
     ] if order_ids else []
-    return MonitorOut(areas=areas, orders=orders, rows=rows)
+    # Build shared stock and issue allocations over the full monitoring scope.
+    # The order filter only limits the rows sent to the browser.
+    if order_id:
+        selected = set(order_id)
+        rows = [row for row in rows if row.order_id in selected]
+    return MonitorOut(areas=areas, orders=orders, rows=rows, directions=directions)
