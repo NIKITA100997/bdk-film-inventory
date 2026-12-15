@@ -7,8 +7,9 @@ import { triggerScanFeedback } from "../utils/feedback";
 interface QrScanModalProps {
   open: boolean;
   onClose: () => void;
-  onScan: (decodedText: string) => void;
+  onScan: (decodedText: string) => void | boolean;
   title?: string;
+  continuous?: boolean;
 }
 
 export default function QrScanModal({
@@ -16,10 +17,14 @@ export default function QrScanModal({
   onClose,
   onScan,
   title = "Сканирование QR-кода камерой",
+  continuous = false,
 }: QrScanModalProps) {
   const [manualCode, setManualCode] = useState("");
   const qrRegionId = "html5qr-code-full-region";
   const scannerRef = useRef<Html5Qrcode | null>(null);
+  const lastCode = useRef("");
+  const latestHandler = useRef(onScan);
+  useEffect(() => { latestHandler.current = onScan; }, [onScan]);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   // Запускаем камеру не по факту open=true, а по afterOpenChange(true) —
@@ -42,9 +47,12 @@ export default function QrScanModal({
 
     const config = { fps: 10, qrbox: { width: 250, height: 250 } };
 
+    lastCode.current = "";
     const handleDecoded = (decodedText: string) => {
+      if (decodedText === lastCode.current || latestHandler.current(decodedText) === false) return;
+      lastCode.current = decodedText;
+      if (continuous) return;
       triggerScanFeedback(true);
-      onScan(decodedText);
       if (scannerRef.current && scannerRef.current.isScanning) {
         scannerRef.current.stop().catch(() => {});
       }
@@ -78,8 +86,12 @@ export default function QrScanModal({
   const submitManual = () => {
     const code = manualCode.trim();
     if (!code) return;
+    if (onScan(code) === false) return;
+    if (continuous) {
+      setManualCode("");
+      return;
+    }
     stopScanner();
-    onScan(code);
     onClose();
   };
 

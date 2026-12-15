@@ -53,7 +53,7 @@ export interface PartCountSession {
   area: string | null;
   area_name: string;
   kinds: CountKind[];
-  scope: { group_ids?: number[]; stages?: string[] } | null;
+  scope: { group_ids?: number[]; stages?: string[]; rack_id?: number; rack_code?: string; cell_codes?: string[]; only_selected_cells?: boolean; found_film?: Record<string, string | null>; unknown_barcodes?: Record<string, string | null>; moved_film?: Record<string, string> } | null;
   status: "in_progress" | "closed";
   note: string | null;
   started_by: number;
@@ -87,10 +87,15 @@ export const listCountPlaces = async (): Promise<CountPlace[]> => (await apiClie
 
 export const listPartCounts = async (): Promise<PartCountSession[]> => (await apiClient.get<PartCountSession[]>("/part-counts")).data;
 
+export const previewWarehouseCount = async (warehouseId: number, rackId?: number, cells?: string[]) =>
+  (await apiClient.post<{ expected_units: number }>("/part-counts/warehouse-preview", {
+    place_ref: String(warehouseId), scope: { rack_id: rackId, cell_codes: cells },
+  })).data;
+
 export const startPartCount = async (payload: {
   place_type: PlaceType;
   place_ref: string | null;
-  scope: { group_ids: number[]; stages: string[] };
+  scope: { group_ids: number[]; stages: string[]; rack_id?: number; cell_codes?: string[] };
   kinds?: CountKind[];
   note?: string | null;
 }): Promise<PartCountDetail> => (await apiClient.post<PartCountDetail>("/part-counts", payload)).data;

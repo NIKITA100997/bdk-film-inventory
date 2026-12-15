@@ -16,6 +16,7 @@ from app.models.items import Item, ItemGroup, item_unit, sku_item_name
 from app.models.part_counts import (
     COUNT_CLOSED,
     COUNT_IN_PROGRESS,
+    DECISION_KEEP,
     KIND_FG,
     KIND_FILM,
     KIND_MATERIAL,
@@ -28,8 +29,8 @@ from app.models.part_counts import (
     PartCountSession,
 )
 from app.models.sites import Site
-from app.models.storage import Warehouse
-from app.models.units import MaterialUnit
+from app.models.storage import Rack, Warehouse
+from app.models.units import MaterialUnit, UnitStatus
 from app.models.users import User
 from app.services import part_counts as pf
 from app.services import stock_counts as svc
@@ -56,6 +57,8 @@ class ScopeIn(BaseModel):
     group_ids: list[int] = []
     # стадии позиции: blank / bare / laminated / stripped
     stages: list[str] = []
+    rack_id: int | None = None
+    cell_codes: list[str] = Field(default_factory=list)
 
 
 class SessionCreate(BaseModel):
@@ -309,6 +312,37 @@ def list_sessions(db: Session = Depends(get_db), user: User = Depends(count_any)
     return out
 
 
+def _warehouse_scope(db: Session, warehouse_id: int, payload: ScopeIn) -> dict:
+    scope = payload.model_dump(exclude_defaults=True)
+    if payload.rack_id is None and not payload.cell_codes:
+        return scope
+    rack = db.get(Rack, payload.rack_id) if payload.rack_id is not None else None
+    if not rack or not rack.is_active or rack.warehouse_id != warehouse_id:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Выберите действующий стеллаж этого склада")
+    rack_cells = svc.rack_cell_codes(rack)
+    requested = {code.strip().upper() for code in payload.cell_codes}
+    if not requested.issubset(set(rack_cells)):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Ячейки должны принадлежать выбранному стеллажу")
+    scope.update(rack_code=rack.code, only_selected_cells=bool(requested),
+                 cell_codes=[code for code in rack_cells if not requested or code in requested])
+    return scope
+
+
+@router.post("/warehouse-preview")
+def warehouse_preview(
+    payload: SessionCreate, db: Session = Depends(get_db), user: User = Depends(count_any),
+) -> dict[str, int]:
+    if not _kinds(user, PLACE_WAREHOUSE):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Нет прав на инвентаризацию склада")
+    ref = payload.place_ref or ""
+    if not ref.isdigit() or db.get(Warehouse, int(ref)) is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Склад не найден")
+    scope = _warehouse_scope(db, int(ref), payload.scope)
+    draft = PartCountSession(place_type=PLACE_WAREHOUSE, place_ref=ref, scope=scope)
+    units = svc.film_at_place(db, draft)
+    return {"expected_units": sum(qty > 0 for qty in svc.film_remaining(db, units).values())}
+
+
 @router.post("", response_model=SessionDetail, status_code=status.HTTP_201_CREATED)
 def start_session(payload: SessionCreate, db: Session = Depends(get_db), user: User = Depends(count_any)) -> SessionDetail:
     """Открыть инвентаризацию места: лист — всё, что там по учёту, тех видов,
@@ -329,9 +363,15 @@ def start_session(payload: SessionCreate, db: Session = Depends(get_db), user: U
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Склад не найден")
     if place_type == PLACE_FG and (not (ref or "").isdigit() or db.get(Site, int(ref)) is None):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Площадка не найдена")
+    scope = payload.scope.model_dump(exclude_defaults=True)
+    if place_type == PLACE_WAREHOUSE:
+        db.query(Warehouse.id).filter(Warehouse.id == int(ref)).with_for_update().one()
+        scope = _warehouse_scope(db, int(ref), payload.scope)
+    elif payload.scope.rack_id is not None or payload.scope.cell_codes:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Стеллаж можно выбрать в складской ревизии")
     # одна открытая инвентаризация на место: расхождение берётся из листа, и
     # два листа одного места провели бы одну недостачу дважды (28.10)
-    place_ref = ref if place_type != PLACE_MATERIALS else None
+    place_ref = str(int(ref)) if place_type == PLACE_WAREHOUSE else (ref if place_type != PLACE_MATERIALS else None)
     busy = (
         db.query(PartCountSession.id)
         .filter(
@@ -348,7 +388,6 @@ def start_session(payload: SessionCreate, db: Session = Depends(get_db), user: U
         raise HTTPException(
             status.HTTP_409_CONFLICT, f"По этому месту уже идёт инвентаризация №{busy.id} — продолжите её или отмените"
         )
-    scope = payload.scope.model_dump() if (payload.scope.group_ids or payload.scope.stages) else {}
     if payload.kinds:
         scope["kinds"] = target_kinds
     s = PartCountSession(
@@ -614,6 +653,10 @@ class ResolveIn(BaseModel):
 
 
 def _resolve_one(db: Session, s: PartCountSession, line: PartCountLine, payload: ResolveIn, user: User) -> None:
+    if line.kind == KIND_FILM and payload.decision != DECISION_KEEP:
+        moved = (s.scope or {}).get("moved_film") or {}
+        if str(line.id) in moved and not svc.film_is_here(db, s, db.get(MaterialUnit, line.material_unit_id)):
+            raise HTTPException(status.HTTP_409_CONFLICT, "Единица перемещена на другой склад. Уточните метраж по новому адресу")
     if line.decision is not None:
         raise HTTPException(status.HTTP_409_CONFLICT, "По строке уже принято решение")
     try:
@@ -713,11 +756,11 @@ def scan_code(
       проверяет совпадение с текущей ячейкой и подтверждает факт."""
     from app.models.events import EventType
     from app.models.part_units import PartUnit
-    from app.models.storage import Rack
     from app.services.events import record_event
     from app.services.movements import parse_lot
 
     s = _session(db, session_id, user)
+    db.refresh(s, with_for_update=True)
     if s.status != COUNT_IN_PROGRESS:
         raise HTTPException(status.HTTP_409_CONFLICT, "Пересчёт уже закрыт")
 
@@ -731,11 +774,14 @@ def scan_code(
         for l in lines_detail
         if l.location_code
     }
-    is_known_cell = (
-        raw_upper in cell_codes
-        or db.query(Rack.id).filter(Rack.code == raw_upper).first() is not None
-        or (("-" in raw or "_" in raw) and not any(raw_upper.startswith(p) for p in ("ПЛ", "ПФ", "PL", "PF", "РУЛ")))
-    )
+    scoped_cells = set((s.scope or {}).get("cell_codes") or [])
+    if s.place_type == PLACE_WAREHOUSE:
+        racks = db.query(Rack).filter(Rack.warehouse_id == int(s.place_ref), Rack.is_active.is_(True))
+        cell_codes.update(code for rack in racks for code in svc.rack_cell_codes(rack))
+    if scoped_cells and ((raw_upper in cell_codes and raw_upper not in scoped_cells)
+                         or (payload.current_cell and payload.current_cell.strip().upper() not in scoped_cells)):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Ячейка находится вне охвата этой ревизии")
+    is_known_cell = raw_upper in cell_codes or raw_upper in scoped_cells
 
     if is_known_cell and not raw.isdigit():
         return ScanCodeOut(
@@ -748,6 +794,18 @@ def scan_code(
     parsed = parse_lot(raw)
     now = datetime.now(timezone.utc)
 
+    def record_film_scan(line: PartCountLine) -> bool:
+        scope = dict(s.scope or {})
+        found = dict(scope.get("found_film") or {})
+        key = str(line.id)
+        cell = (payload.current_cell or "").strip().upper() or None
+        if key in found and found[key] == cell:
+            return False
+        found[key] = cell
+        scope["found_film"] = found
+        s.scope = scope
+        return True
+
     # Рулон плёнки
     if parsed and (parsed[0] == "film" or parsed[0] is None):
         unit_id = parsed[1]
@@ -759,15 +817,18 @@ def scan_code(
             if line is not None:
                 orig_loc = unit.location_code
                 cur_loc = (payload.current_cell or "").strip().upper()
-                is_mismatch = bool(cur_loc and orig_loc and orig_loc.upper() != cur_loc)
-                if payload.auto_confirm:
-                    _set_count(db, s, line, float(line.expected_qty) if line.counted_qty is None else line.counted_qty, user)
-                    db.commit()
+                is_mismatch = bool(cur_loc and (orig_loc or "").upper() != cur_loc)
+                found_now = record_film_scan(line)
+                if payload.auto_confirm and not is_mismatch and line.counted_qty is None:
+                    _set_count(db, s, line, float(line.expected_qty), user)
+                db.commit()
                 action = "unit_mismatch" if is_mismatch else "unit_confirmed"
                 msg = (
-                    f"Рулон №{unit.id} числится в {orig_loc}, но отсканирован в {cur_loc}"
+                    f"Рулон №{unit.id}: по учёту {orig_loc or 'адрес не указан'}, отсканирован в {cur_loc}"
                     if is_mismatch
-                    else f"Рулон №{unit.id} подтверждён ({float(line.expected_qty):g} м)"
+                    else f"Рулон №{unit.id} · факт уже зафиксирован" if line.counted_qty is not None
+                    else f"Рулон №{unit.id} найден. Подтвердите метраж в карточке" if found_now
+                    else f"Рулон №{unit.id} уже отмечен. Метраж ещё не подтверждён"
                 )
                 return ScanCodeOut(
                     action=action,
@@ -780,22 +841,23 @@ def scan_code(
                 )
             else:
                 rem = svc.film_remaining(db, [unit])[unit.id] if unit.status.value != "Списан" else 0.0
-                qty = rem or float(unit.length_m)
+                qty = rem if payload.auto_confirm else None
                 new_line = PartCountLine(
                     session_id=s.id,
                     kind=KIND_FILM,
                     material_unit_id=unit.id,
                     expected_qty=0,
                     counted_qty=qty,
-                    counted_by=user.id,
-                    counted_at=now,
+                    counted_by=user.id if qty is not None else None,
+                    counted_at=now if qty is not None else None,
                 )
                 db.add(new_line)
+                db.flush()
+                record_film_scan(new_line)
                 db.commit()
-                db.refresh(new_line)
                 return ScanCodeOut(
                     action="unit_added",
-                    message=f"Рулон №{unit.id} добавлен сверх листа ({qty:g} м)",
+                    message=f"Рулон №{unit.id} добавлен сверх листа. Проверьте адрес и фактический метраж",
                     line_id=new_line.id,
                     unit_id=unit.id,
                     session=_detail(db, s, user),
@@ -855,6 +917,15 @@ def scan_code(
                     session=_detail(db, s, user),
                 )
 
+    if raw and s.place_type == PLACE_WAREHOUSE:
+        scope = dict(s.scope or {})
+        unknown = dict(scope.get("unknown_barcodes") or {})
+        key = raw_upper[:255]
+        unknown[key] = (payload.current_cell or "").strip().upper() or None
+        scope["unknown_barcodes"] = unknown
+        s.scope = scope
+        db.commit()
+
     return ScanCodeOut(
         action="not_found",
         message=f"Код «{raw}» не распознан как ячейка, рулон или партия ПФ",
@@ -870,7 +941,7 @@ def relocate_line_unit(
     db: Session = Depends(get_db),
     user: User = Depends(count_any),
 ) -> SessionDetail:
-    """Переместить найденную единицу в текущую ячейку прямо в ходе ревизии."""
+    """Провести перемещение найденной единицы сразу, с записью в журнал."""
     from app.models.events import EventType
     from app.models.part_units import PartUnit
     from app.services.events import record_event
@@ -879,12 +950,34 @@ def relocate_line_unit(
     if s.status != COUNT_IN_PROGRESS:
         raise HTTPException(status.HTTP_409_CONFLICT, "Пересчёт уже закрыт")
     line = _line(db, s, line_id)
+    db.refresh(s, with_for_update=True)
+    if s.status != COUNT_IN_PROGRESS:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Пересчёт уже закрыт")
     new_loc = payload.new_location_code.strip()
     if line.material_unit_id:
-        unit = db.get(MaterialUnit, line.material_unit_id)
-        if unit:
+        from app.services.unit_stock import get_storable_unit, validate_zone_rule
+
+        if not user.is_superuser and "units.place" not in get_permission_codes(user):
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Нет права размещать плёнку")
+        new_loc = new_loc.upper()
+        racks = db.query(Rack).filter(Rack.is_active.is_(True))
+        if not any(new_loc in svc.rack_cell_codes(rack) for rack in racks):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Выберите существующую ячейку")
+        unit = get_storable_unit(db, line.material_unit_id)
+        if unit.status not in svc.FILM_AT_WAREHOUSE:
+            raise HTTPException(status.HTTP_409_CONFLICT, "Единицу нельзя переместить в её текущем статусе")
+        if unit.location_code != new_loc:
+            validate_zone_rule(db, new_loc, unit.material_sku)
             from_cell = unit.location_code
+            unit.status = UnitStatus.NA_KHRANENII
             unit.location_code = new_loc
+            scope = dict(s.scope or {})
+            moved = dict(scope.get("moved_film") or {})
+            moved[str(line.id)] = new_loc
+            scope["moved_film"] = moved
+            s.scope = scope
+            if svc.film_is_here(db, s, unit):
+                line.expected_qty = svc.current_expected(db, s, line)
             record_event(
                 db,
                 unit=unit,
@@ -916,6 +1009,9 @@ def confirm_cell(
     lines_db = db.query(PartCountLine).filter(PartCountLine.session_id == s.id).all()
     lines_out = _lines_out(db, s, lines_db)
     target_cell = payload.cell_code.strip().upper()
+    scoped_cells = (s.scope or {}).get("cell_codes")
+    if scoped_cells is not None and target_cell not in scoped_cells:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Ячейка находится вне охвата этой ревизии")
     for lout in lines_out:
         if (lout.location_code or "").upper() == target_cell and lout.counted_qty is None and lout.expected_qty > 0:
             db_ln = db.get(PartCountLine, lout.id)

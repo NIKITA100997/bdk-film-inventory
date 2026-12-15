@@ -5,6 +5,7 @@
 с номером пересчёта в журнале."""
 from datetime import datetime, timezone
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.models.events import EventType
@@ -24,6 +25,7 @@ from app.models.part_counts import (
     PartCountLine,
     PartCountSession,
 )
+from app.models.storage import Rack
 from app.models.units import MaterialUnit, UnitStatus
 from app.services import finished_goods, materials
 from app.services import part_counts as pf
@@ -58,12 +60,19 @@ def film_remaining(db: Session, units: list[MaterialUnit]) -> dict[int, float]:
     return {u.id: 0.0 if u.status == UnitStatus.SPISAN else max(0.0, float(u.length_m) - consumed.get(u.id, 0.0)) for u in units}
 
 
+def rack_cell_codes(rack: Rack) -> list[str]:
+    return [f"{rack.code}-{shelf:02d}".upper() for shelf in range(1, rack.shelf_count + 1)]
+
+
 def film_at_place(db: Session, s: PartCountSession) -> list[MaterialUnit]:
     q = db.query(MaterialUnit)
     if s.place_type == PLACE_AREA:
         return q.filter(MaterialUnit.status == UnitStatus.VYDAN_UCHASTKU, MaterialUnit.area == s.area).all()
     if s.place_type == PLACE_WAREHOUSE:
         q = q.filter(MaterialUnit.status.in_(FILM_AT_WAREHOUSE))
+        cells = (s.scope or {}).get("cell_codes")
+        if cells is not None:
+            return q.filter(func.upper(MaterialUnit.location_code).in_(cells)).all()
         return filter_by_warehouse(q, MaterialUnit.location_code, db, int(s.place_ref)).all()
     return []
 

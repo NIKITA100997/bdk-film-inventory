@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
+import type { InputRef } from "antd";
 import { UiBadge } from "../../components/UiBadge";
 import QueryErrorNotice from "../../components/QueryErrorNotice";
 import {
@@ -32,7 +33,6 @@ import {
   CheckCircleOutlined,
   CheckOutlined,
   CloseCircleOutlined,
-  CloseOutlined,
   CompassOutlined,
   EditOutlined,
   FileDoneOutlined,
@@ -47,8 +47,9 @@ import dayjs from "dayjs";
 import { useAuth } from "../../auth/AuthContext";
 import QrScanModal from "../../components/QrScanModal";
 import LocationSelect from "../../components/LocationSelect";
+import { listRacks } from "../../api/storage";
 import { hasPerm } from "../../auth/permissions";
-import { getUnit, placeUnit } from "../../api/units";
+import { getUnit } from "../../api/units";
 import {
   COUNT_KIND_LABEL,
   closePartCount,
@@ -60,6 +61,7 @@ import {
   scanPartCountCode,
   setPartCountLine,
   startPartCount,
+  previewWarehouseCount,
   type CountKind,
   type CountPlace,
   type PartCountDetail,
@@ -192,9 +194,12 @@ function ExpressSessionBoard({
   onUpdate: (updated: PartCountDetail) => void;
 }) {
   const [selectedCell, setSelectedCell] = useState<string>("ALL");
+  const [listLimit, setListLimit] = useState(48);
   const [filterMode, setFilterMode] = useState<"all" | "open" | "matched" | "diff">("all");
   const [kindFilter, setKindFilter] = useState<"all" | CountKind>("all");
   const [scanInput, setScanInput] = useState("");
+  const scanField = useRef<InputRef>(null);
+  const scanBusy = useRef(false);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [continuousScan, setContinuousScan] = useState(true);
   const [summaryOpen, setSummaryOpen] = useState(false);
@@ -202,6 +207,7 @@ function ExpressSessionBoard({
   const [scannedLineId, setScannedLineId] = useState<number>();
   const [moveOpen, setMoveOpen] = useState(false);
   const [destination, setDestination] = useState<string>();
+  const [lastDestination, setLastDestination] = useState<string>();
   const { user } = useAuth();
   const queryClient = useQueryClient();
   const scannedLine = detail.lines.find((line) => line.id === scannedLineId);
@@ -212,15 +218,19 @@ function ExpressSessionBoard({
     enabled: moveOpen && scannedUnitId != null,
   });
   const moveScannedUnit = useMutation({
-    mutationFn: ({ unitId, location }: { unitId: number; location: string }) => placeUnit(unitId, location),
-    onSuccess: (unit) => {
-      queryClient.setQueryData(["unit", unit.id], unit);
+    mutationFn: ({ lineId, location }: { lineId: number; location: string }) =>
+      relocatePartCountUnit(detail.id, lineId, location),
+    onSuccess: (updated, { location }) => {
+      onUpdate(updated);
+      void queryClient.invalidateQueries({ queryKey: ["unit", scannedUnitId] });
       setMoveOpen(false);
       setDestination(undefined);
       for (const key of ["part-count", "unified-lots", "unified-movements", "rack-occupancy", "unit-events"]) {
         void queryClient.invalidateQueries({ queryKey: [key] });
       }
-      message.success(`Перемещено в ${unit.location_code}`);
+      setLastDestination(location);
+      message.success(`Перемещено в ${location}`);
+      scanField.current?.focus();
     },
     onError: (error) => message.error(apiErrorMessage(error, "Не удалось переместить плёнку")),
   });
@@ -259,15 +269,21 @@ function ExpressSessionBoard({
     return cellGroups.find(([c]) => c === selectedCell)?.[1] ?? [];
   }, [kindFilteredLines, selectedCell, cellGroups]);
 
-  // Фильтрация по статусу
+  const foundFilm = detail.scope?.found_film;
+  const unknownBarcodes = Object.entries(detail.scope?.unknown_barcodes ?? {})
+    .filter(([, cell]) => selectedCell === "ALL" || cell === selectedCell);
   const visibleLines = useMemo(() => {
     return cellLines.filter((l) => {
       if (filterMode === "open") return l.counted_qty == null;
       if (filterMode === "matched") return l.counted_qty != null && l.diff === 0;
-      if (filterMode === "diff") return l.counted_qty != null && l.diff !== 0;
+      if (filterMode === "diff") {
+        const foundAt = foundFilm?.[String(l.id)];
+        return (l.counted_qty != null && l.diff !== 0) || Boolean(l.elsewhere)
+          || Boolean(foundAt && foundAt !== l.location_code?.toUpperCase());
+      }
       return true;
     });
-  }, [cellLines, filterMode]);
+  }, [cellLines, filterMode, foundFilm]);
 
   // Быстрые статистики ячейки
   const cellStats = useMemo(() => {
@@ -291,11 +307,7 @@ function ExpressSessionBoard({
   // Аппаратный сканер ТСД — при сканировании штрихкода в активной сессии
   useBarcodeScanner({
     onScan: (barcode) => {
-      if (!detail.closed_at && barcode.trim()) {
-        scanMutation.mutate(barcode.trim());
-        return true;
-      }
-      return false;
+      return handleScanCode(barcode);
     },
     enabled: !detail.closed_at,
   });
@@ -306,7 +318,7 @@ function ExpressSessionBoard({
       scanPartCountCode(detail.id, {
         barcode,
         current_cell: selectedCell !== "ALL" && selectedCell !== "БЕЗ ЯЧЕЙКИ" ? selectedCell : undefined,
-        auto_confirm: true,
+        auto_confirm: detail.place_type !== "warehouse",
       }),
     onSuccess: (res) => {
       onUpdate(res.session);
@@ -317,6 +329,7 @@ function ExpressSessionBoard({
         setDestination(undefined);
       }
       if (res.action === "cell_selected" && res.cell_code) {
+        setListLimit(48);
         setSelectedCell(res.cell_code);
         message.info(`📍 Выбрана ячейка ${res.cell_code}`);
         triggerScanFeedback(true);
@@ -334,9 +347,13 @@ function ExpressSessionBoard({
         triggerScanFeedback(true);
       }
       setScanInput("");
+      if (!cameraOpen) scanField.current?.focus();
     },
-    onError: (err) => {
-      message.error(apiErrorMessage(err, "Ошибка при сканировании"));
+    onSettled: () => { scanBusy.current = false; },
+    onError: (err, barcode) => {
+      setScanInput(barcode);
+      setCameraOpen(false);
+      message.error(apiErrorMessage(err, "Скан не подтверждён сервером. Повторите отправку"));
       triggerScanFeedback(false);
     },
   });
@@ -369,7 +386,7 @@ function ExpressSessionBoard({
       relocatePartCountUnit(detail.id, lineId, newCell),
     onSuccess: (updated) => {
       onUpdate(updated);
-      message.success(`Рулон перемещён в ячейку ${selectedCell}`);
+      message.success("Перемещение записано в журнал ревизии");
     },
     onError: (err) => message.error(apiErrorMessage(err, "Не удалось переместить")),
   });
@@ -386,11 +403,13 @@ function ExpressSessionBoard({
   });
 
   const handleScanCode = (code: string) => {
-    if (!code.trim()) return;
+    if (!code.trim() || moveOpen || detail.closed_at || scanBusy.current) return false;
+    scanBusy.current = true;
     scanMutation.mutate(code.trim());
     if (!continuousScan) {
       setCameraOpen(false);
     }
+    return true;
   };
 
   return (
@@ -402,10 +421,10 @@ function ExpressSessionBoard({
             <Space orientation="vertical" size={2} style={{ width: "100%" }}>
               <Space wrap align="center">
                 <UiBadge color="blue" style={{ fontSize: 13, padding: "2px 8px" }}>
-                  {detail.place_name}
+                  {detail.place_name}{detail.scope?.rack_code ? ` · ${detail.scope.rack_code}` : ""}
                 </UiBadge>
                 <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                  Инвентаризация №{detail.id} от {dayjs(detail.started_at).format("DD.MM HH:mm")}
+                  {detail.scope?.only_selected_cells ? `${detail.scope.cell_codes?.join(", ")} · ` : ""}Инвентаризация №{detail.id} от {dayjs(detail.started_at).format("DD.MM HH:mm")}
                 </Typography.Text>
               </Space>
               <div style={{ marginTop: 8 }}>
@@ -454,8 +473,9 @@ function ExpressSessionBoard({
           <Col xs={18} sm={16}>
             <Input.Search
               size="large"
-              placeholder="Сканируйте QR ячейки (Д-01) или бирку рулона (4385, ПЛ-4385, ПФ-193)"
-              enterButton="Найти / Подтвердить"
+              placeholder="QR ячейки или бирка" aria-label="QR ячейки или бирка"
+              enterButton="Сканировать"
+              ref={scanField}
               value={scanInput}
               loading={scanMutation.isPending}
               onChange={(e) => setScanInput(e.target.value)}
@@ -491,21 +511,28 @@ function ExpressSessionBoard({
         </Row>
       </Card>
 
-      {scannedLine && scannedUnitId != null && (
+      {!detail.closed_at && scannedLine && scannedUnitId != null && (
         <Card size="small" title={`${rollNo(scannedUnitId)} · ${scannedLine.name}`}>
           <Space orientation="vertical" style={{ width: "100%" }}>
             <Typography.Text>
-              Адрес {scannedUnit.data?.location_code ?? scannedLine.location_code ?? "не указан"} · Факт{" "}
+              Адрес {scannedLine.location_code ?? "не указан"} · По учёту {scannedLine.expected_qty > 0 ? `${fmt(scannedLine.expected_qty)} м` : "сверх листа"} · Факт{" "}
               {scannedLine.counted_qty == null ? "не введён" : `${fmt(scannedLine.counted_qty)} м`}
             </Typography.Text>
             <Space wrap>
-              <Button size="large" onClick={() => setEditLine(scannedLine)}>Изменить метраж</Button>
+              {scannedLine.expected_qty > 0 && scannedLine.counted_qty == null && (
+                <Button size="large" loading={setLineMutation.isPending}
+                  onClick={() => setLineMutation.mutate({ lineId: scannedLine.id, qty: scannedLine.expected_qty })}>
+                  Подтвердить {fmt(scannedLine.expected_qty)} м по учёту
+                </Button>
+              )}
+              <Button size="large" onClick={() => setEditLine(scannedLine)}>Ввести метраж</Button>
               {hasPerm(user, "units.place") && !moveOpen && (
                 <Button type="primary" size="large" onClick={() => setMoveOpen(true)}>Переместить</Button>
               )}
             </Space>
             {moveOpen && (
               <>
+                <Typography.Text type="secondary">Адрес меняется сразу. Отмена ревизии его не вернёт.</Typography.Text>
                 {scannedUnit.isPending && <Spin size="small" />}
                 {scannedUnit.isError && (
                   <Alert type="error" title="Не удалось загрузить единицу"
@@ -518,12 +545,17 @@ function ExpressSessionBoard({
                 )}
                 {canPlaceScannedUnit && (
                   <>
+                    {lastDestination && lastDestination !== scannedLine.location_code && (
+                      <Button size="large" onClick={() => setDestination(lastDestination)}>
+                        Последний адрес · {lastDestination}
+                      </Button>
+                    )}
                     <LocationSelect sku={scannedUnit.data?.material_sku} value={destination}
                       onChange={setDestination} disabled={moveScannedUnit.isPending}
                       placeholder="Выберите стеллаж и ячейку" />
                     <Button type="primary" size="large" block loading={moveScannedUnit.isPending}
                       disabled={!destination || destination === scannedUnit.data?.location_code}
-                      onClick={() => destination && moveScannedUnit.mutate({ unitId: scannedUnitId, location: destination })}>
+                      onClick={() => destination && moveScannedUnit.mutate({ lineId: scannedLine.id, location: destination })}>
                       Подтвердить перемещение
                     </Button>
                   </>
@@ -540,41 +572,30 @@ function ExpressSessionBoard({
         title={
           <Space align="center" size={8}>
             <CompassOutlined style={{ color: "#1890ff" }} />
-            <span>Стеллаж и ячейка:</span>
+            <span>Текущая ячейка</span>
           </Space>
         }
         bodyStyle={{ padding: "12px 16px" }}
         style={{ borderRadius: 12 }}
       >
-        <div style={{ display: "flex", gap: 8, overflowX: "auto", paddingBottom: 6 }}>
-          <Button
-            type={selectedCell === "ALL" ? "primary" : "default"}
-            shape="round"
-            onClick={() => setSelectedCell("ALL")}
-          >
-            Все ячейки ({detail.lines.length})
-          </Button>
-          {cellGroups.map(([cell, lines]) => {
-            const counted = lines.filter((l) => l.counted_qty != null).length;
-            const isFull = counted === lines.length && lines.length > 0;
-            const isSelected = selectedCell === cell;
-            return (
-              <Button
-                key={cell}
-                type={isSelected ? "primary" : "default"}
-                shape="round"
-                onClick={() => setSelectedCell(cell)}
-                style={
-                  !isSelected && isFull
-                    ? { borderColor: "#52c41a", color: "#52c41a", background: "#f6ffed" }
-                    : undefined
-                }
-              >
-                {cell} ({counted}/{lines.length})
-              </Button>
-            );
-          })}
-        </div>
+        <Select
+          aria-label="Текущая ячейка"
+          size="large"
+          showSearch
+          optionFilterProp="label"
+          value={selectedCell}
+          onChange={(cell) => { setSelectedCell(cell); setListLimit(48); }}
+          style={{ width: "100%" }}
+          options={[
+            { value: "ALL", label: `Все ячейки (${kindFilteredLines.length})` },
+            ...[...new Set(detail.scope?.cell_codes ?? [
+              ...cellGroups.map(([cell]) => cell), ...(selectedCell === "ALL" ? [] : [selectedCell]),
+            ])].map((cell) => {
+              const lines = cellGroups.find(([code]) => code === cell)?.[1] ?? [];
+              return { value: cell, label: `${cell} (${lines.filter((line) => line.counted_qty != null).length}/${lines.length})` };
+            }),
+          ]}
+        />
 
         {/* Панель текущей выбранной ячейки */}
         {selectedCell !== "ALL" && (
@@ -649,15 +670,20 @@ function ExpressSessionBoard({
             size="middle"
           >
             <Radio.Button value="all">Все ({cellLines.length})</Radio.Button>
-            <Radio.Button value="open">Осталось ({cellStats.open})</Radio.Button>
+            <Radio.Button value="open">Без факта ({cellStats.open})</Radio.Button>
             <Radio.Button value="matched">Сошлось ({cellStats.matched})</Radio.Button>
-            <Radio.Button value="diff">Расхождения ({cellStats.diffs})</Radio.Button>
+            <Radio.Button value="diff">Расхождения ({(filterMode === "diff" ? visibleLines.length : cellStats.diffs) + unknownBarcodes.length})</Radio.Button>
           </Radio.Group>
         </Space>
         <Typography.Text type="secondary" style={{ fontSize: 13 }}>
-          Показано: {visibleLines.length} позиций
+          Показано: {Math.min(listLimit, visibleLines.length)} из {visibleLines.length}
         </Typography.Text>
       </div>
+
+      {filterMode === "diff" && unknownBarcodes.map(([barcode, cell]) => (
+        <Alert key={barcode} type="warning" showIcon title={`Неизвестная бирка ${barcode}`}
+          description={cell ? `Отсканировано в ячейке ${cell}` : "Ячейка не указана"} />
+      ))}
 
       {/* Список крупных сенсорных карточек рулонов и партий */}
       {visibleLines.length === 0 ? (
@@ -666,17 +692,18 @@ function ExpressSessionBoard({
         </Card>
       ) : (
         <Row gutter={[12, 12]}>
-          {visibleLines.map((line) => (
+          {visibleLines.slice(0, listLimit).map((line) => (
             <Col xs={24} sm={12} key={line.id}>
               <ExpressUnitCard
                 line={line}
-                currentCell={selectedCell}
+                currentCell={foundFilm?.[String(line.id)] ?? "ALL"}
+                canRelocate={!detail.closed_at && hasPerm(user, "units.place")}
                 onConfirmFull={() => setLineMutation.mutate({ lineId: line.id, qty: line.expected_qty })}
                 onSetZero={() => setLineMutation.mutate({ lineId: line.id, qty: 0 })}
                 onOpenEdit={() => setEditLine(line)}
                 onReset={() => setLineMutation.mutate({ lineId: line.id, qty: null })}
                 onRelocate={() =>
-                  relocateMutation.mutate({ lineId: line.id, newCell: selectedCell })
+                  relocateMutation.mutate({ lineId: line.id, newCell: foundFilm?.[String(line.id)] ?? selectedCell })
                 }
                 loading={setLineMutation.isPending || relocateMutation.isPending}
               />
@@ -685,9 +712,14 @@ function ExpressSessionBoard({
         </Row>
       )}
 
+      {visibleLines.length > listLimit && (
+        <Button block size="large" onClick={() => setListLimit((limit) => limit + 48)}>Показать ещё</Button>
+      )}
+
       {/* Модалка камеры (QR сканер) */}
       <QrScanModal
         open={cameraOpen}
+        continuous={continuousScan}
         onClose={() => setCameraOpen(false)}
         onScan={handleScanCode}
         title="Сканирование ячейки или бирки рулона"
@@ -721,6 +753,7 @@ function ExpressSessionBoard({
 function ExpressUnitCard({
   line,
   currentCell,
+  canRelocate,
   onConfirmFull,
   onSetZero,
   onOpenEdit,
@@ -730,6 +763,7 @@ function ExpressUnitCard({
 }: {
   line: PartCountLine;
   currentCell: string;
+  canRelocate: boolean;
   onConfirmFull: () => void;
   onSetZero: () => void;
   onOpenEdit: () => void;
@@ -874,18 +908,18 @@ function ExpressUnitCard({
               По учёту числится в <b>{line.location_code}</b>, но найден в <b>{currentCell}</b>!
             </span>
           }
-          action={
-            <Button size="small" type="primary" onClick={onRelocate} loading={loading}>
+          action={canRelocate && (
+            <Button size="large" type="primary" onClick={onRelocate} loading={loading}>
               Переместить сюда
             </Button>
-          }
+          )}
         />
       )}
 
       {/* Крупные сенсорные кнопки действий (Touch Targets >= 44px) */}
       {!isCounted ? (
-        <Row gutter={8}>
-          <Col span={14}>
+        <Row gutter={[8, 8]}>
+          <Col xs={24} lg={10}>
             <Button
               type="primary"
               size="large"
@@ -902,10 +936,10 @@ function ExpressUnitCard({
                 borderRadius: 8,
               }}
             >
-              ✅ На месте ({fmt(line.expected_qty)})
+              Подтвердить учёт
             </Button>
           </Col>
-          <Col span={6}>
+          <Col xs={12} lg={6}>
             <Button
               size="large"
               icon={<EditOutlined />}
@@ -913,10 +947,10 @@ function ExpressUnitCard({
               disabled={loading}
               style={{ width: "100%", height: 46, fontSize: 13, borderRadius: 8 }}
             >
-              Факт
+              Замер
             </Button>
           </Col>
-          <Col span={4}>
+          <Col xs={12} lg={8}>
             <Popconfirm
               title="Отметить как отсутствующий (0)?"
               okText="Да, 0"
@@ -926,10 +960,11 @@ function ExpressUnitCard({
               <Button
                 danger
                 size="large"
-                icon={<CloseOutlined />}
                 disabled={loading}
                 style={{ width: "100%", height: 46, borderRadius: 8 }}
-              />
+              >
+                Не найдено
+              </Button>
             </Popconfirm>
           </Col>
         </Row>
@@ -1067,6 +1102,10 @@ function SummaryModal({
 }) {
   const diffs = detail.lines.filter((l) => l.counted_qty != null && l.diff !== 0);
   const left = detail.lines_total - detail.lines_counted;
+  const found = Object.keys(detail.scope?.found_film ?? {}).length;
+  const moved = Object.keys(detail.scope?.moved_film ?? {}).length;
+  const unknown = Object.keys(detail.scope?.unknown_barcodes ?? {}).length;
+  const missing = detail.lines.filter((line) => line.expected_qty > 0 && line.counted_qty === 0).length;
 
   return (
     <Modal
@@ -1117,15 +1156,22 @@ function SummaryModal({
           </Col>
         </Row>
 
+        <Space wrap>
+          <UiBadge>Найдено по бирке {found}</UiBadge>
+          <UiBadge>Без подтверждённого количества {left}</UiBadge>
+          <UiBadge>Не найдено {missing}</UiBadge>
+          <UiBadge>Перемещено {moved}</UiBadge>
+          <UiBadge>Неизвестные бирки {unknown}</UiBadge>
+        </Space>
         <Divider style={{ margin: "12px 0" }} />
 
-        {diffs.length === 0 ? (
+        {diffs.length === 0 && detail.lines_counted > 0 ? (
           <Alert
             type="success"
             showIcon
-            message="Все проверенные позиции полностью сошлись с учётными остатками!"
+            message="По подтверждённому количеству расхождений нет"
           />
-        ) : (
+        ) : diffs.length > 0 ? (
           <div>
             <Typography.Title level={5} style={{ marginBottom: 8, color: "#cf1322" }}>
               Обнаруженные расхождения ({diffs.length}):
@@ -1160,7 +1206,7 @@ function SummaryModal({
               ))}
             </div>
           </div>
-        )}
+        ) : null}
       </Space>
     </Modal>
   );
@@ -1177,7 +1223,23 @@ function NewExpressModal({
   onStarted: (id: number) => void;
 }) {
   const { user } = useAuth();
-  const [form] = Form.useForm<{ place: string; note?: string }>();
+  const [form] = Form.useForm<{ place: string; rackId?: number; cells?: string[]; note?: string }>();
+  const place = Form.useWatch("place", form);
+  const rackId = Form.useWatch("rackId", form);
+  const cells = Form.useWatch("cells", form);
+  const warehouseId = place?.startsWith("warehouse|") ? Number(place.split("|")[1]) : undefined;
+  const racksQuery = useQuery({
+    queryKey: ["racks", warehouseId],
+    queryFn: () => listRacks(warehouseId),
+    enabled: warehouseId != null,
+  });
+  const racks = (racksQuery.data ?? []).filter((rack) => rack.is_active);
+  const rack = racks.find((candidate) => candidate.id === rackId);
+  const preview = useQuery({
+    queryKey: ["warehouse-count-preview", warehouseId, rackId, cells],
+    queryFn: () => previewWarehouseCount(warehouseId!, rackId, cells),
+    enabled: warehouseId != null,
+  });
   const placesQuery = useQuery({ queryKey: ["count-places"], queryFn: listCountPlaces });
   const places = placesQuery.data ?? [];
 
@@ -1199,12 +1261,12 @@ function NewExpressModal({
   }, [user, places]);
 
   const start = useMutation({
-    mutationFn: (v: { place: string; note?: string }) => {
+    mutationFn: (v: { place: string; rackId?: number; cells?: string[]; note?: string }) => {
       const [type, ref] = v.place.split("|");
       return startPartCount({
         place_type: type as any,
         place_ref: ref || null,
-        scope: { group_ids: [], stages: [] },
+        scope: { group_ids: [], stages: [], ...(type === "warehouse" && v.rackId ? { rack_id: v.rackId, cell_codes: v.cells } : {}) },
         note: v.note || "Экспресс-ревизия с планшета",
       });
     },
@@ -1242,8 +1304,32 @@ function NewExpressModal({
             optionFilterProp="label"
             placeholder="Выберите склад или участок"
             options={grouped}
+            onChange={() => form.setFieldsValue({ rackId: undefined, cells: undefined })}
           />
         </Form.Item>
+        {warehouseId != null && (
+          <Form.Item name="rackId" label="Стеллаж" extra="Без выбора в ревизию попадёт весь склад">
+            <Select size="large" allowClear showSearch optionFilterProp="label"
+              loading={racksQuery.isPending} placeholder="Весь склад"
+              options={racks.map((entry) => ({ value: entry.id, label: entry.code }))}
+              onChange={() => form.setFieldValue("cells", undefined)} />
+          </Form.Item>
+        )}
+        {rack && (
+          <Form.Item name="cells" label="Ячейки" extra="Без выбора в ревизию попадёт весь стеллаж">
+            <Select size="large" mode="multiple" placeholder="Весь стеллаж"
+              options={Array.from({ length: rack.shelf_count }, (_, index) => {
+                const value = `${rack.code}-${String(index + 1).padStart(2, "0")}`;
+                return { value, label: value };
+              })} />
+          </Form.Item>
+        )}
+        {warehouseId != null && (
+          <Alert type={preview.isError ? "warning" : "info"} showIcon style={{ marginBottom: 16 }}
+            title={preview.isPending ? "Считаем позиции…" : preview.isError
+              ? "Не удалось загрузить число позиций"
+              : `По учёту ожидается ${preview.data?.expected_units ?? 0} ед.`} />
+        )}
         <Form.Item name="note" label="Заметка (необязательно)">
           <Input placeholder="Например: Стеллажи Д и А (еженедельная проверка)" />
         </Form.Item>
