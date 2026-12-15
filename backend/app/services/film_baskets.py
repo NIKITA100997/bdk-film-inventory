@@ -121,32 +121,26 @@ def _last_issue_by_unit(db: Session, unit_ids: set[int]) -> dict[int, tuple[date
     """Последняя выдача каждой единицы: (когда, какому участку)."""
     if not unit_ids:
         return {}
-    rows = (
+    ranked_issues = (
         db.query(
             MaterialEvent.unit_id,
-            func.max(MaterialEvent.timestamp).label("issued_at"),
+            MaterialEvent.timestamp,
+            MaterialEvent.area,
+            func.row_number().over(
+                partition_by=MaterialEvent.unit_id,
+                order_by=(MaterialEvent.timestamp.desc(), MaterialEvent.event_id.desc()),
+            ).label("issue_rank"),
         )
         .filter(
             MaterialEvent.unit_id.in_(unit_ids),
             MaterialEvent.event_type == EventType.VYDACHA_UCHASTKU,
         )
-        .group_by(MaterialEvent.unit_id)
-        .all()
+        .subquery()
     )
-    out: dict[int, tuple[datetime | None, str | None]] = {}
-    for unit_id, issued_at in rows:
-        area = (
-            db.query(MaterialEvent.area)
-            .filter(
-                MaterialEvent.unit_id == unit_id,
-                MaterialEvent.event_type == EventType.VYDACHA_UCHASTKU,
-                MaterialEvent.timestamp == issued_at,
-            )
-            .order_by(MaterialEvent.event_id.desc())
-            .first()
-        )
-        out[unit_id] = (issued_at, area[0] if area else None)
-    return out
+    latest_issues = db.query(
+        ranked_issues.c.unit_id, ranked_issues.c.timestamp, ranked_issues.c.area,
+    ).filter(ranked_issues.c.issue_rank == 1)
+    return {unit_id: (issued_at, area) for unit_id, issued_at, area in latest_issues}
 
 
 def _cycle_issue_and_returns(
