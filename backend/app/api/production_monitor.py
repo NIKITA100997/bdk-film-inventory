@@ -213,7 +213,12 @@ def production_monitor(include_done: bool = False, db: Session = Depends(get_db)
     }
     parts = {p.id: p for p in db.query(Part).filter(Part.id.in_({ln.part_id for ln, _ in lines if ln.part_id}))}
     item_ids = {ol.item_id for ol in order_lines.values() if ol.item_id} | {p.item_id for p in parts.values() if p.item_id}
-    items = {i.id: i for i in db.query(Item).filter(Item.id.in_(item_ids))} if item_ids else {}
+    items = {
+        item.id: item
+        for item in db.query(Item)
+        .options(selectinload(Item.type).selectinload(ItemType.properties))
+        .filter(Item.id.in_(item_ids))
+    } if item_ids else {}
     types = {t.id: t for t in db.query(ItemType)}
     mats = {m.id: m.name for m in db.query(Material)}
     cols = {c.id: c.name for c in db.query(Color)}
@@ -258,7 +263,9 @@ def production_monitor(include_done: bool = False, db: Session = Depends(get_db)
     from app.services.plan_fact import line_film_deficit_pieces
     deficit_aggregates = line_film_deficit_pieces(db, [ln.id for ln, _ in lines])
 
-    from app.services.type_rules import item_chars_cached
+    from app.services.type_rules import item_chars_by_id
+
+    chars_by_id = item_chars_by_id(db, items)
 
     rows: list[MonitorRow] = []
     order_ids: set[int] = set()
@@ -273,7 +280,7 @@ def production_monitor(include_done: bool = False, db: Session = Depends(get_db)
                 continue
             source_item = items.get(source_ol.item_id) if source_ol.item_id else None
             source_cols = door_cols(
-                item_chars_cached(db, source_ol.item_id) if source_ol.item_id else [],
+                chars_by_id.get(source_ol.item_id, []),
                 source_ol.source_text,
                 source_item.name if source_item else None,
             )
@@ -294,12 +301,12 @@ def production_monitor(include_done: bool = False, db: Session = Depends(get_db)
         from app.services.line_groups import line_group
 
         grp = line_group(
-            db, ln, t.area, [] if ln.part_id else (item_chars_cached(db, ol.item_id) if ol else []),
+            db, ln, t.area, [] if ln.part_id else (chars_by_id.get(ol.item_id, []) if ol else []),
             material_names=mats, color_names=cols,
         )
         g, d, last = agg.get(ln.id, (0.0, 0.0, None))
         days = sorted(slots.get(ln.id, []))
-        dc = door_cols(item_chars_cached(db, ol.item_id), ol.source_text, items[ol.item_id].name if ol.item_id in items else None) if ol else {}
+        dc = door_cols(chars_by_id.get(ol.item_id, []), ol.source_text, items[ol.item_id].name if ol.item_id in items else None) if ol else {}
         stage_obj = stage_for_line(ln, stages.get(ln.part_stage_id))
         area_obj = area_by_code.get(t.area)
         if stage_obj:

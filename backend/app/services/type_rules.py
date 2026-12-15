@@ -12,6 +12,9 @@ compute() ничего не пишет (проверка перед сохран
 
 from dataclasses import dataclass, field
 
+from collections import defaultdict
+from collections.abc import Iterable, Mapping
+
 from sqlalchemy import func
 from sqlalchemy.orm import Session, contains_eager, joinedload
 
@@ -89,10 +92,14 @@ def context_from_values(db: Session, type_: ItemType, values: dict[int, object])
     return ctx
 
 
-def item_values(db: Session, item: Item) -> dict[int, object]:
+def item_values(
+    db: Session, item: Item, *, property_values: Iterable[ItemPropertyValue] | None = None,
+) -> dict[int, object]:
     out: dict[int, object] = {}
     props = {p.id: p for p in (item.type.properties if item.type else [])}
-    for v in db.query(ItemPropertyValue).filter(ItemPropertyValue.item_id == item.id):
+    if property_values is None:
+        property_values = db.query(ItemPropertyValue).filter(ItemPropertyValue.item_id == item.id)
+    for v in property_values:
         p = props.get(v.property_id)
         if p is None:
             continue
@@ -677,20 +684,26 @@ def ensure_item(
 
 
 
-def item_chars(db: Session, item: Item) -> list[dict]:
+def item_chars(
+    db: Session,
+    item: Item,
+    *,
+    property_values: Iterable[ItemPropertyValue] | None = None,
+    options: Mapping[int, ItemPropertyOption] | None = None,
+) -> list[dict]:
     """Характеристики позиции для показа колонками/тегами (раскладка запуска,
     строки заказа): [{code, name, value}] по порядку свойств типа; пустые и
     «нет» пропускаются, «да» — название свойства."""
     if item is None or item.type is None:
         return []
-    vals = item_values(db, item)
+    vals = item_values(db, item, property_values=property_values)
     out = []
     for p in sorted(item.type.properties, key=lambda p: (p.sort_order or 0, p.id)):
         v = vals.get(p.id)
         if v in (None, "", False):
             continue
         if p.value_type == "list":
-            opt = db.get(ItemPropertyOption, v)
+            opt = db.get(ItemPropertyOption, v) if options is None else options.get(v)
             text = (opt.label or opt.value) if opt else None
         elif p.value_type == "bool":
             text = "да"
@@ -701,6 +714,26 @@ def item_chars(db: Session, item: Item) -> list[dict]:
         if text:
             out.append({"code": p.code, "name": p.name, "value": text})
     return out
+
+
+def item_chars_by_id(db: Session, items: Mapping[int, Item]) -> dict[int, list[dict]]:
+    if not items:
+        return {}
+
+    values_by_item = defaultdict(list)
+    option_ids = set()
+    for value in db.query(ItemPropertyValue).filter(ItemPropertyValue.item_id.in_(items)):
+        values_by_item[value.item_id].append(value)
+        if value.option_id is not None:
+            option_ids.add(value.option_id)
+    options = {
+        option.id: option
+        for option in db.query(ItemPropertyOption).filter(ItemPropertyOption.id.in_(option_ids))
+    } if option_ids else {}
+    return {
+        item_id: item_chars(db, item, property_values=values_by_item[item_id], options=options)
+        for item_id, item in items.items()
+    }
 
 
 def item_chars_cached(db: Session, item_id: int | None) -> list[dict]:

@@ -5,7 +5,11 @@
 заводятся вручную (DictionaryAdmin.tsx → «Аналоги ширин штрипса»), не
 автоматическим допуском в мм — см. WidthAnalogGroup."""
 
+from collections import defaultdict
+
 from sqlalchemy.orm import Session
+
+from app.db.read_cache import read_cache
 
 from app.models.production import ProductionTaskLine
 from app.models.width_analogs import WidthAnalogMember
@@ -16,17 +20,19 @@ def equivalent_widths(db: Session, width_mm: float) -> list[float]:
     """Все ширины из той же группы аналогов, включая саму width_mm. Ширина
     вне всех групп — список из одного элемента (сама она), т.е. поведение
     как раньше (точное совпадение)."""
-    store = db.info.get("read_cache")
-    cache = None if store is None else store.setdefault("equiv_widths", {})
-    if cache is not None and width_mm in cache:
-        return cache[width_mm]
+    cache = read_cache(db, "width_analog_catalog")
+    if cache is not None:
+        if "by_width" not in cache:
+            groups = defaultdict(list)
+            for group_id, width in db.query(WidthAnalogMember.group_id, WidthAnalogMember.width_mm):
+                groups[group_id].append(float(width))
+            cache["by_width"] = {width: group for group in groups.values() for width in group}
+        return cache["by_width"].get(width_mm, [width_mm])
     member = db.query(WidthAnalogMember).filter(WidthAnalogMember.width_mm == width_mm).first()
     if member is None:
         out = [width_mm]
     else:
         out = [float(m.width_mm) for m in db.query(WidthAnalogMember).filter(WidthAnalogMember.group_id == member.group_id).all()]
-    if cache is not None:
-        cache[width_mm] = out
     return out
 
 
@@ -42,8 +48,14 @@ def report_strip_over_mm(db: Session) -> float:
     """Допуск «штрипс шире нужного» для отчёта (Параметры расчётов, 15.10)."""
     from app.models.abc import CalcSettings
 
-    s = db.get(CalcSettings, 1)
-    return float(s.report_strip_over_mm) if s is not None and s.report_strip_over_mm is not None else 10.0
+    cache = read_cache(db, "strip_width_settings")
+    if cache is not None and "over_mm" in cache:
+        return cache["over_mm"]
+    settings = db.get(CalcSettings, 1)
+    value = float(settings.report_strip_over_mm) if settings is not None and settings.report_strip_over_mm is not None else 10.0
+    if cache is not None:
+        cache["over_mm"] = value
+    return value
 
 
 def strip_width_fits(unit_w: float, strip_w: float, equiv: set[float], over_mm: float) -> bool:
