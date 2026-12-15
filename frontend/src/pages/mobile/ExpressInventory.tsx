@@ -46,6 +46,9 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import dayjs from "dayjs";
 import { useAuth } from "../../auth/AuthContext";
 import QrScanModal from "../../components/QrScanModal";
+import LocationSelect from "../../components/LocationSelect";
+import { hasPerm } from "../../auth/permissions";
+import { getUnit, placeUnit } from "../../api/units";
 import {
   COUNT_KIND_LABEL,
   closePartCount,
@@ -196,6 +199,33 @@ function ExpressSessionBoard({
   const [continuousScan, setContinuousScan] = useState(true);
   const [summaryOpen, setSummaryOpen] = useState(false);
   const [editLine, setEditLine] = useState<PartCountLine | null>(null);
+  const [scannedLineId, setScannedLineId] = useState<number>();
+  const [moveOpen, setMoveOpen] = useState(false);
+  const [destination, setDestination] = useState<string>();
+  const { user } = useAuth();
+  const queryClient = useQueryClient();
+  const scannedLine = detail.lines.find((line) => line.id === scannedLineId);
+  const scannedUnitId = scannedLine?.material_unit_id;
+  const scannedUnit = useQuery({
+    queryKey: ["unit", scannedUnitId],
+    queryFn: () => getUnit(scannedUnitId!),
+    enabled: moveOpen && scannedUnitId != null,
+  });
+  const moveScannedUnit = useMutation({
+    mutationFn: ({ unitId, location }: { unitId: number; location: string }) => placeUnit(unitId, location),
+    onSuccess: (unit) => {
+      queryClient.setQueryData(["unit", unit.id], unit);
+      setMoveOpen(false);
+      setDestination(undefined);
+      for (const key of ["part-count", "unified-lots", "unified-movements", "rack-occupancy", "unit-events"]) {
+        void queryClient.invalidateQueries({ queryKey: [key] });
+      }
+      message.success(`Перемещено в ${unit.location_code}`);
+    },
+    onError: (error) => message.error(apiErrorMessage(error, "Не удалось переместить плёнку")),
+  });
+  const canPlaceScannedUnit = scannedUnit.data?.status === "Принят" || scannedUnit.data?.status === "На_хранении";
+
 
   const availableKinds = useMemo(() => {
     const set = new Set<string>();
@@ -280,6 +310,12 @@ function ExpressSessionBoard({
       }),
     onSuccess: (res) => {
       onUpdate(res.session);
+      const found = res.session.lines.find((line) => line.id === res.line_id);
+      if (res.action !== "cell_selected") {
+        setScannedLineId(found?.material_unit_id != null ? found.id : undefined);
+        setMoveOpen(false);
+        setDestination(undefined);
+      }
       if (res.action === "cell_selected" && res.cell_code) {
         setSelectedCell(res.cell_code);
         message.info(`📍 Выбрана ячейка ${res.cell_code}`);
@@ -454,6 +490,50 @@ function ExpressSessionBoard({
           </Col>
         </Row>
       </Card>
+
+      {scannedLine && scannedUnitId != null && (
+        <Card size="small" title={`${rollNo(scannedUnitId)} · ${scannedLine.name}`}>
+          <Space orientation="vertical" style={{ width: "100%" }}>
+            <Typography.Text>
+              Адрес {scannedUnit.data?.location_code ?? scannedLine.location_code ?? "не указан"} · Факт{" "}
+              {scannedLine.counted_qty == null ? "не введён" : `${fmt(scannedLine.counted_qty)} м`}
+            </Typography.Text>
+            <Space wrap>
+              <Button size="large" onClick={() => setEditLine(scannedLine)}>Изменить метраж</Button>
+              {hasPerm(user, "units.place") && !moveOpen && (
+                <Button type="primary" size="large" onClick={() => setMoveOpen(true)}>Переместить</Button>
+              )}
+            </Space>
+            {moveOpen && (
+              <>
+                {scannedUnit.isPending && <Spin size="small" />}
+                {scannedUnit.isError && (
+                  <Alert type="error" title="Не удалось загрузить единицу"
+                    action={<Button onClick={() => void scannedUnit.refetch()}>Повторить</Button>} />
+                )}
+                {scannedUnit.isSuccess && !canPlaceScannedUnit && (
+                  <Alert type="warning" title={scannedUnit.data.status === "Выдан_участку"
+                    ? "Оформите возврат с участка перед размещением"
+                    : "Единицу нельзя разместить в текущем статусе"} />
+                )}
+                {canPlaceScannedUnit && (
+                  <>
+                    <LocationSelect sku={scannedUnit.data?.material_sku} value={destination}
+                      onChange={setDestination} disabled={moveScannedUnit.isPending}
+                      placeholder="Выберите стеллаж и ячейку" />
+                    <Button type="primary" size="large" block loading={moveScannedUnit.isPending}
+                      disabled={!destination || destination === scannedUnit.data?.location_code}
+                      onClick={() => destination && moveScannedUnit.mutate({ unitId: scannedUnitId, location: destination })}>
+                      Подтвердить перемещение
+                    </Button>
+                  </>
+                )}
+                <Button onClick={() => setMoveOpen(false)} disabled={moveScannedUnit.isPending}>Отмена</Button>
+              </>
+            )}
+          </Space>
+        </Card>
+      )}
 
       {/* Выбор стеллажа / ячейки (Горизонтальные чипсы) */}
       <Card
