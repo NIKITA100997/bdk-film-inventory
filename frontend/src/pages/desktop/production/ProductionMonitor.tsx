@@ -50,7 +50,16 @@ export default function ProductionMonitor() {
   }, [params, savedView, setSavedView]);
 
   const [q, setQ] = useState("");
-  const [orderIds, setOrderIds] = useState<number[]>([]);
+  const orderIds = [...new Set(params.getAll("order_id").map(Number)
+    .filter((id) => Number.isSafeInteger(id) && id > 0))];
+  const setOrderIds = (ids: number[]) => {
+    setParams((current) => {
+      const next = new URLSearchParams(current);
+      next.delete("order_id");
+      for (const id of ids) next.append("order_id", String(id));
+      return next;
+    }, { replace: true });
+  };
   const [selectedSeries, setSelectedSeries] = useState<string[]>([]);
   const [dateRange, setDateRange] = useState<[dayjs.Dayjs | null, dayjs.Dayjs | null] | null>(null);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
