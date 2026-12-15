@@ -10,7 +10,8 @@ export function openGlueLines(rows: MonitorRow[], orderIds: Set<number | null>) 
 }
 
 export function useGluePreview(lines: MonitorRow[]) {
-  const ids = lines.map((row) => row.task_line_id).sort((a, b) => a - b);
+  // The preview allocates shared lots in request order.
+  const ids = lines.map((row) => row.task_line_id);
   return useQuery({
     queryKey: ["production-report-input-preview", ids, "glue"],
     queryFn: async ({ signal }) => (await apiClient.post<Record<number, InputPreview & { tracks_input: boolean }>>(
