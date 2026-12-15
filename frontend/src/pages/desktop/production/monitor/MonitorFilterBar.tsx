@@ -80,11 +80,13 @@ export default function MonitorFilterBar({
           mode="multiple"
           allowClear
           placeholder="Фильтр по заказам"
-          style={{ minWidth: 180, maxWidth: 280 }}
+          style={{ width: 260, maxWidth: "100%" }}
           value={orderIds}
           onChange={onOrderIdsChange}
           optionFilterProp="label"
-          maxTagCount="responsive"
+          maxTagCount={orderIds.length > 1 ? 0 : 1}
+          maxTagTextLength={18}
+          maxTagPlaceholder={(selected) => `Выбрано: ${selected.length}`}
           options={orderOptions}
         />
 

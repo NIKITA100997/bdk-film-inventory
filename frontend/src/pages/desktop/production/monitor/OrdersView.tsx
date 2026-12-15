@@ -10,6 +10,7 @@ import BatchQuickReport from "./BatchQuickReport";
 import OrderFlowMap from "./OrderFlowMap";
 import { computeFlow, FlowStrip, opIncludes } from "./flow";
 import { orderIdsForFlow } from "./orderFlowScope";
+import { openGlueLines, useGluePreview } from "./gluePreview";
 
 const r2 = (v: number) => Math.round(v * 100) / 100;
 const dm = (s: string | null | undefined) => (s ? dayjs(s).format("DD.MM") : "");
@@ -435,6 +436,31 @@ export default function OrdersView({
     [lines, hideDone, stageOn, flow],
   );
 
+  const glueLines = openGlueLines(orderRows, new Set(data.map((line) => line.order_id)));
+  const gluePreview = useGluePreview(glueLines);
+  const glueLineIds = new Set(glueLines.map((line) => line.task_line_id));
+  const renderGlueAvailability = (positions: LineRec[]) => {
+    const ids = new Set(positions.flatMap((position) => Object.values(position.ops)
+      .flatMap((rows) => rows.map((row) => row.task_line_id)))
+      .filter((id) => glueLineIds.has(id)));
+    if (!ids.size) return <Typography.Text type="secondary">—</Typography.Text>;
+    if (glueLines.length > 500) return <Typography.Text type="secondary">Уточните фильтр</Typography.Text>;
+    if (gluePreview.isError) {
+      return <Button size="small" type="link" onClick={() => void gluePreview.refetch()}>Повторить расчёт</Button>;
+    }
+    if (!gluePreview.isSuccess) return <Typography.Text type="secondary">Расчёт…</Typography.Text>;
+
+    const tracked = [...ids].flatMap((id) => {
+      const preview = gluePreview.data[id];
+      return preview?.tracks_input ? [preview.available] : [];
+    });
+    if (!tracked.length) return <Typography.Text type="secondary">Нет данных о ПФ</Typography.Text>;
+    const available = tracked.reduce((sum, count) => sum + count, 0);
+    return <Typography.Text type={available > 0 ? "success" : "secondary"} strong>
+      {r2(available)} компл{tracked.length < ids.size ? " · частичный расчёт" : ""}
+    </Typography.Text>;
+  };
+
   const columns: GroupColumn<LineRec>[] = [
     { key: "invoice", title: "Счёт", width: 140, sortValue: (l) => l.invoice, render: (_, l) => <span style={{ whiteSpace: "nowrap" }}>{l.invoice}</span> },
     { key: "series", title: "Серия", width: 80, sortValue: (l) => l.series, render: (_, l) => l.series },
@@ -491,68 +517,11 @@ export default function OrdersView({
     },
     {
       key: "pf",
-      title: "П/ф к склейке",
+      title: "Можно склеить",
       width: 140,
       align: "center",
-      render: (_, l) => {
-        if (!l.pf.totalSets) return <span style={{ color: "#bfbfbf" }}>—</span>;
-        const fDone = r2(l.pf.framesDone);
-        const fPlan = r2(l.pf.framesPlan);
-        const pDone = r2(l.pf.panelsDone);
-        const pPlan = r2(l.pf.panelsPlan);
-        const isFull = l.pf.readySets >= l.pf.totalSets;
-        const tip = `Готовность комплектов п/ф:\n• Каркасы: ${fDone} из ${fPlan} шт.\n• Панели: ${pDone} из ${pPlan} шт.\nПолных комплектов к склейке: ${l.pf.readySets} из ${l.pf.totalSets}`;
-        return (
-          <div
-            title={tip}
-            style={{ fontVariantNumeric: "tabular-nums", fontSize: 11, lineHeight: 1.3, cursor: "default" }}
-          >
-            <div>К: <b>{fDone}</b>/{fPlan}</div>
-            <div>
-              П: <b>{pDone}</b>/{pPlan}
-              <span
-                style={{
-                  marginLeft: 4,
-                  padding: "0 3px",
-                  fontSize: 10,
-                  fontWeight: 600,
-                  borderRadius: 3,
-                  color: isFull ? "#389e0d" : l.pf.readySets > 0 ? "#d46b08" : "#8c8c8c",
-                  background: isFull ? "#f6ffed" : l.pf.readySets > 0 ? "#fff7e6" : "#f5f5f5",
-                }}
-              >
-                {l.pf.readySets} компл
-              </span>
-            </div>
-          </div>
-        );
-      },
-      groupRender: (rs) => {
-        const fDone = rs.reduce((s, l) => s + l.pf.framesDone, 0);
-        const fPlan = rs.reduce((s, l) => s + l.pf.framesPlan, 0);
-        const pDone = rs.reduce((s, l) => s + l.pf.panelsDone, 0);
-        const pPlan = rs.reduce((s, l) => s + l.pf.panelsPlan, 0);
-        const totalSets = rs.reduce((s, l) => s + l.pf.readySets, 0);
-        if (!fPlan && !pPlan) return null;
-        return (
-          <div style={{ fontVariantNumeric: "tabular-nums", fontSize: 11, lineHeight: 1.2 }}>
-            <span>К: <b>{r2(fDone)}</b>/{r2(fPlan)}</span> · <span>П: <b>{r2(pDone)}</b>/{r2(pPlan)}</span>
-            <span
-              style={{
-                marginLeft: 4,
-                padding: "0 4px",
-                fontSize: 10,
-                fontWeight: 600,
-                borderRadius: 3,
-                color: fDone >= fPlan && pDone >= pPlan ? "#389e0d" : totalSets > 0 ? "#d46b08" : "#8c8c8c",
-                background: fDone >= fPlan && pDone >= pPlan ? "#f6ffed" : totalSets > 0 ? "#fff7e6" : "#f5f5f5",
-              }}
-            >
-              {totalSets} компл
-            </span>
-          </div>
-        );
-      },
+      render: (_, line) => renderGlueAvailability([line]),
+      groupRender: renderGlueAvailability,
     },
     ...ops.map(
       (op): GroupColumn<LineRec> => ({

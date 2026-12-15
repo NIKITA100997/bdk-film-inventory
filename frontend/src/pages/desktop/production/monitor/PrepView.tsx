@@ -1,13 +1,12 @@
 import { useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { apiClient } from "../../../../api/client";
 import { Alert, Button, Space, Tag, Tooltip, Typography } from "antd";
 import type { MonitorArea, MonitorOrder, MonitorRow } from "../../../../api/productionMonitor";
 import GroupedTable, { type GroupColumn } from "../../../../components/GroupedTable";
 import { OpCell, OpGroupCell, ReportModal, type LineRec } from "./OrdersView";
 import { computeFlow, FlowStrip } from "./flow";
-import ReportInputDetails, { type InputPreview } from "./ReportInputDetails";
+import ReportInputDetails from "./ReportInputDetails";
 import { orderIdsForFlow } from "./orderFlowScope";
+import { openGlueLines, useGluePreview } from "./gluePreview";
 
 const r2 = (v: number) => Math.round(v * 100) / 100;
 
@@ -233,14 +232,9 @@ export default function PrepView({
   }, [data, ops]);
 
   const visibleOrderIds = new Set(data.map((line) => line.order_id));
-  const glueLines = orderRows.filter((row) => row.order_id != null && visibleOrderIds.has(row.order_id)
-    && !row.closed && row.good < row.plan && row.area === "skleyka_shchitov");
+  const glueLines = openGlueLines(orderRows, visibleOrderIds);
   const glueIds = glueLines.map((row) => row.task_line_id);
-  const gluePreview = useQuery({
-    queryKey: ["production-report-input-preview", glueIds, "glue"],
-    queryFn: async ({ signal }) => (await apiClient.post<Record<number, InputPreview & { tracks_input: boolean }>>("/production-report-input-preview", glueIds, { signal })).data,
-    enabled: glueIds.length > 0 && glueIds.length <= 500,
-  });
+  const gluePreview = useGluePreview(glueLines);
   const rowsById = new Map(orderRows.map((row) => [row.task_line_id, row]));
   const glueChecks = glueLines.map((line) => {
     const preview = gluePreview.data?.[line.task_line_id];
