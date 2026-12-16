@@ -389,6 +389,7 @@ class ProductionTaskLineOut(BaseModel):
     material: str | None
     color: str | None
     thickness: float | None
+    part_thickness: float | None = None
     material_id: int | None = None
     color_id: int | None = None
     thickness_id: int | None = None

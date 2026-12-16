@@ -210,7 +210,7 @@ export function getLineGroup(
       return { key: "series:other", label: line.part_name || "Остальные серии" };
 
     case "thickness": {
-      const thVal = line.thickness != null ? String(line.thickness) : null;
+      const thVal = line.part_thickness != null ? String(line.part_thickness) : null;
       const thMatch =
         thVal ||
         doorInfo.dimensions_str.match(/×\s*(\d+(?:[.,]\d+)?)\s*мм/)?.[1];
@@ -374,7 +374,7 @@ export function useFastReport({ area, orderId, taskId }: { area: string; orderId
           line.part_name,
           line.length_m,
           line.width_mm,
-          line.thickness != null ? Number(line.thickness) : null,
+          line.part_thickness ?? null,
         );
         const { key: groupKey, label: groupLabel } = getLineGroup(line, task, doorInfo, groupBy);
         out.push({

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Button, Form, Input, Modal, Select, Space, Typography } from "antd";
-import type { ProductionTask } from "../api/production";
+import { lineFilmLabel, type ProductionTask } from "../api/production";
 
 // Раздел про сверку рулонов — привязка единицы к строке задания задним
 // числом и пометка "старое бумажное задание", когда привязывать не к
@@ -49,7 +49,7 @@ export function LinkTaskLineForm({
           disabled={!task}
           options={(task?.lines ?? []).filter((l) => l.material !== null).map((l) => ({
             value: l.id,
-            label: `${l.part_name ?? ""} ${l.color}, ${l.width_mm}×${l.length_m} м`.trim(),
+            label: [l.part_name, lineFilmLabel(l), l.strip_width_mm != null ? `штрипс ${l.strip_width_mm} мм` : null, `длина ${l.length_m} м`].filter(Boolean).join(" · "),
           }))}
           showSearch
           optionFilterProp="label"

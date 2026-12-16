@@ -200,7 +200,7 @@ export default function FastReportPanel({
     const set = new Set<string>();
     for (const fl of r.lines) {
       // Исключаем ошибочные значения > 50 мм (это ширина двери, а не толщина заготовки)
-      const th = fl.doorInfo.thickness != null ? fl.doorInfo.thickness : fl.line.thickness;
+      const th = fl.doorInfo.thickness ?? fl.line.part_thickness;
       if (th != null && th > 0 && th <= 50) {
         set.add(String(th));
       }
@@ -264,7 +264,7 @@ export default function FastReportPanel({
           if (fl.doorInfo.edge_label !== selectedEdge && fl.doorInfo.edge_type !== selectedEdge) return false;
         }
         if (selectedThickness !== null) {
-          const th = fl.doorInfo.thickness != null ? fl.doorInfo.thickness : fl.line.thickness;
+          const th = fl.doorInfo.thickness ?? fl.line.part_thickness;
           const thVal = th != null ? String(th) : null;
           if (thVal !== selectedThickness) return false;
         }

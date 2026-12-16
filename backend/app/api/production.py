@@ -295,7 +295,8 @@ def _task_line_out(
                 if m_l:
                     eff_l = float(m_l.group(1).replace(",", ".")) / 1000.0
 
-    eff_th = float(db.get(Thickness, line.thickness_id).value_mm) if line.thickness_id else None
+    film_thickness = float(db.get(Thickness, line.thickness_id).value_mm) if line.thickness_id else None
+    part_thickness = None
     raw_pname = line.part_name or ""
     is_door_or_leaf = any(w in raw_pname.lower() for w in ["дверь", "полотно"])
     m3d = re.search(r"(\d+(?:[.,]\d+)?)\s*[хxXХ*×]\s*(\d+(?:[.,]\d+)?)\s*[хxXХ*×]\s*(\d+(?:[.,]\d+)?)", raw_pname)
@@ -303,17 +304,18 @@ def _task_line_out(
         # Явный 3D размер в названии детали: например "Каркас 22.5х710х2010" -> толщина 22.5 мм
         nums = [float(m3d.group(1).replace(",", ".")), float(m3d.group(2).replace(",", ".")), float(m3d.group(3).replace(",", "."))]
         nums.sort()
-        eff_th = nums[0]
+        part_thickness = nums[0]
         if eff_w <= 0:
             eff_w = nums[1]
         if eff_l <= 0:
             eff_l = nums[2] / 1000.0
-    elif eff_th is None and not is_door_or_leaf:
+    elif not is_door_or_leaf:
         for c in chars:
             if c.get("code") == "толщина":
                 m_t = re.search(r"(\d+(?:[.,]\d+)?)", str(c.get("value", "")))
                 if m_t:
-                    eff_th = float(m_t.group(1).replace(",", "."))
+                    part_thickness = float(m_t.group(1).replace(",", "."))
+                    break
 
     # Счета заказа (прямой счёт позиции заказа или агрегированные счета полуфабрикатов)
     inv_no = None
@@ -349,7 +351,8 @@ def _task_line_out(
         line_name=prod_line.name if prod_line else "—",
         material=db.get(Material, line.material_id).name if line.material_id else None,
         color=db.get(Color, line.color_id).name if line.color_id else None,
-        thickness=eff_th,
+        thickness=film_thickness if line.material_id is not None else part_thickness,
+        part_thickness=part_thickness,
         material_id=line.material_id,
         color_id=line.color_id,
         thickness_id=line.thickness_id,

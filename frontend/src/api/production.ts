@@ -122,6 +122,7 @@ export interface ProductionTaskLine {
   material: string | null;
   color: string | null;
   thickness: number | null;
+  part_thickness?: number | null;
   material_id?: number | null;
   color_id?: number | null;
   thickness_id?: number | null;

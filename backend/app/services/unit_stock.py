@@ -20,6 +20,7 @@ def validate_matches_task_line(
     *,
     allow_strip_width_override: bool = False,
     allow_material_override: bool = False,
+    linking_issued_unit: bool = False,
 ) -> None:
     """Строгое соответствие плёнки строке задания (раздел про строгую
     выдачу) — склад не может выдать не ту номенклатуру/ширину, что
@@ -38,7 +39,9 @@ def validate_matches_task_line(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Строка задания не найдена")
     if line.material_id is None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Строка задания без плёнки — рулон на неё не выдаётся")
-    if (sku.material_id, sku.color_id, sku.thickness_id) != (line.material_id, line.color_id, line.thickness_id):
+    different_material = (sku.material_id, sku.color_id) != (line.material_id, line.color_id)
+    different_thickness = sku.thickness_id != line.thickness_id
+    if different_material or (different_thickness and not linking_issued_unit):
         if not allow_material_override:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Плёнка не соответствует материалу строки задания")
         line.material_id = sku.material_id
@@ -65,6 +68,8 @@ def validate_matches_task_line(
     area = db.get(Area, task.area) if task and task.area else None
     configured = area.film_issue_width_tolerance_mm if area else None
     tolerance = float(configured) if configured is not None else WIDTH_TOLERANCE_MM
+    if linking_issued_unit:
+        tolerance = max(tolerance, 15.0)
     if area and area.film_cut_on_site:
         # плёнку режут на участке — выдаётся рулон любой ширины, но не уже детали
         if width_mm + tolerance < float(line.width_mm or 0):

@@ -1654,6 +1654,7 @@ def link_task_line(
         float(unit.width_mm),
         allow_strip_width_override=payload.override_strip_width and can_override,
         allow_material_override=payload.override_material and can_override,
+        linking_issued_unit=True,
     )
     unit.production_task_line_id = payload.production_task_line_id
     db.commit()
