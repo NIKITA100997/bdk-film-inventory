@@ -40,3 +40,15 @@ def test_preview_reserves_reuse_snapshot_but_posting_checks_fresh_stock(monkeypa
 
     pf_demand.check_foreign_reserve(db, part_id=42, quantity=1, task_id=11)
     assert calls[-1] == ({42}, True, None)
+
+def test_cutting_lots_preserve_destination_and_fifo():
+    from types import SimpleNamespace as N
+    from app.services.production_orders import preferred_component_lots
+    state = N(supply_owners={188254:5397, 188296:5402, 188292:5404},
+              demand={231:[N(task_id=5397, reserved=4), N(task_id=5404, reserved=2)]})
+    lots = [N(production_task_line_id=i) for i in (188254, None, 188296, 188292, 188296)]
+    ordered = preferred_component_lots(lots, state, 231, 5402)
+    assert [id(u) for u in ordered] == [id(lots[i]) for i in (2, 4, 1, 0, 3)]
+    assert preferred_component_lots(lots, state, 231, 5397)[0] is lots[0]
+    assert preferred_component_lots(lots, state, 231, 5404)[0] is lots[3]
+    assert preferred_component_lots(lots, None, 231, 5404) == lots

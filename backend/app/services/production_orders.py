@@ -440,6 +440,22 @@ def component_lot_input(db: Session, item_id: int, area: str, from_defect: bool,
     }
 
 
+def preferred_component_lots(units, state, part_id, task_id):
+    """Keep FIFO within own, unassigned and foreign lots, in that order.
+    The aggregate reserve check still limits withdrawals, including legacy
+    balances where another lot has already replaced the original supply.
+    """
+    if state is None:
+        return units
+    protected = {s.task_id for s in state.demand.get(part_id, ()) if s.reserved > 0}
+    def priority(unit):
+        owner = state.supply_owners.get(unit.production_task_line_id)
+        if owner is not None and owner == task_id:
+            return 0
+        return 2 if owner in protected else 1
+    return sorted(units, key=priority)
+
+
 def component_planner(
     db: Session, *, stage: PartStage, area: str, task_id: int | None = None,
     input_stage_id: int | None = None, component_snapshot: list[dict] | None = None,
@@ -476,6 +492,14 @@ def component_planner(
             for unit_id, free in stock.items():
                 lot_stock.setdefault(unit_id, free)
             lot_pools[key] = part, units
+
+    # Load after taking the lot locks. Never reorder shared preview pools in place.
+    from app.services.pf_demand import preview_reserve_loader
+    if preview_reserves is None:
+        preview_reserves = preview_reserve_loader(db)
+    for key, (part, units) in lot_pools.items():
+        if not key[1] and len(units) > 1:
+            lot_pools[key] = part, preferred_component_lots(units, preview_reserves(part.id), part.id, task_id)
 
     def allocate(quantity, *, used_lots=None, used_parts=None, shortages: list[str] | None = None):
         used_lots, used_parts = used_lots or {}, used_parts or {}

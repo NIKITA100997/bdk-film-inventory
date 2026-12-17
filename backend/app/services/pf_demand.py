@@ -244,7 +244,7 @@ def _stock_by_part(db: Session) -> dict[int, float]:
 
 
 def _first_stage_work(
-    db: Session, first_stage_ids: set[int]
+    db: Session, first_stage_ids: set[int], *, owners: dict[int, int] | None = None
 ) -> tuple[dict[int, float], dict[tuple[int, int], list[float]]]:
     """(в работе по первому этапу — всё; {(задание-получатель, деталь):
     [сделано, в работе]} — по заданиям п/ф «под задание»). Сделанное
@@ -291,6 +291,8 @@ def _first_stage_work(
         in_work[line.part_stage_id] += left
         consumer_task_id = redirected_sanding_supply(order, line) or redirects.get(line.id) or line.task.for_task_id
         if consumer_task_id is not None and line.part_id is not None:
+            if owners is not None:
+                owners[line.id] = consumer_task_id
             acc = linked[(consumer_task_id, line.part_id)]
             acc[0] += made
             acc[1] += left
@@ -354,6 +356,7 @@ class _State:
     area_stock: dict[int, float] = field(default_factory=dict)
     area_part_stock: dict[tuple[int, str], float] = field(default_factory=dict)
     pet_stock: dict[int, float] = field(default_factory=dict)
+    supply_owners: dict[int, int] = field(default_factory=dict)
 
 
 def _state(db: Session) -> _State:
@@ -366,7 +369,8 @@ def _state(db: Session) -> _State:
     for part_id, sources in _operation_demand_by_part(db).items():
         raw.setdefault(part_id, []).extend(sources)
     stock, storage_stock, area_stock_by_part, area_part_stock, pet_stock = _stock_by_part_details(db)
-    in_work_by_stage, linked = _first_stage_work(db, {s.id for s in first_stage.values()})
+    owners = {}
+    in_work_by_stage, linked = _first_stage_work(db, {s.id for s in first_stage.values()}, owners=owners)
     reserve_set = {(r.task_id, r.part_id): float(r.quantity_pieces) for r in db.query(PartReservation)}
 
     demand: dict[int, list[PfDemandSource]] = {}
@@ -394,7 +398,7 @@ def _state(db: Session) -> _State:
         w = in_work_by_stage.get(first_stage[p.id].id, 0.0)
         in_work[p.id] = w
         unlinked[p.id] = max(0.0, w - linked_work_by_part.get(p.id, 0.0))
-    return _State(parts, first_stage, demand, stock, reserved, in_work, unlinked, storage_stock, area_stock_by_part, area_part_stock, pet_stock)
+    return _State(parts, first_stage, demand, stock, reserved, in_work, unlinked, storage_stock, area_stock_by_part, area_part_stock, pet_stock, owners)
 
 
 def _row(st: _State, p: Part, *, sources, task_demand, stock, in_work, min_stock) -> PfDemandRow:
