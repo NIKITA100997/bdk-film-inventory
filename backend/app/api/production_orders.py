@@ -285,6 +285,49 @@ def _customer_orders_of(db: Session, order: ProductionOrder) -> list[dict]:
     return [dict(row._mapping) for row in rows]
 
 
+def _replacement_chain(final_id, previous):
+    chain = []
+    seen = set()
+    while final_id is not None:
+        if final_id in seen or final_id not in previous:
+            return []
+        seen.add(final_id)
+        chain.append(final_id)
+        final_id = previous[final_id]
+    return chain[::-1] if len(seen) == len(previous) else []
+
+
+def _replacement_progress(db, order, lines, agg, area_names):
+    from app.models.production import DefectReplacement as Case, DefectReplacementStep as Step
+    from app.services.route_snapshot import stage_for_line
+
+    by_id = {l.id: l for l in lines if l.task.production_order_id == order.id}
+    result = {}
+    for case in db.query(Case).filter(Case.final_line_id.in_(list(by_id))):
+        final = by_id[case.final_line_id]
+        previous = dict(db.query(Step.line_id, Step.previous_line_id).filter_by(replacement_id=case.id).all())
+        operations = []
+        for lid in _replacement_chain(final.id, previous):
+            line = by_id.get(lid)
+            if line is None or line.order_line_id != final.order_line_id:
+                operations = []
+                break
+            stage = stage_for_line(line, db.get(PartStage, line.part_stage_id) if line.part_stage_id else None)
+            if stage is None:
+                operations = []
+                break
+            good, defect = agg.get(lid, (0, 0))
+            area = line.task.area
+            operations.append(OperationProgress(
+                stage_id=stage.id, name=stage.name, area=area, area_name=area_names.get(area),
+                task_id=line.task_id, task_line_id=lid, good=good, defect=defect,
+                remaining=max(0, float(line.quantity_pieces) - good),
+            ))
+        # Same credit as replacement_credits, even for migrated legacy reports.
+        result[final.order_line_id] = operations, min(case.quantity, agg.get(final.id, (0, 0))[0])
+    return result
+
+
 def _order_out(db: Session, order: ProductionOrder, comp_cache: dict | None = None) -> OrderOut:
     """comp_cache — состав изделий, общий на запрос (список заказов)."""
     item_ids = {ln.item_id for ln in order.lines}
@@ -388,6 +431,7 @@ def _order_out(db: Session, order: ProductionOrder, comp_cache: dict | None = No
     from app.services.finished_goods import totals_by_order_line
     from app.services.production_orders import without_route
 
+    rework = _replacement_progress(db, order, task_lines, agg, area_names) if order.kind == "rework" else {}
     fg = totals_by_order_line(db, [ln.id for ln in order.lines])
     out_lines = []
     comp_cache = {} if comp_cache is None else comp_cache
@@ -398,7 +442,7 @@ def _order_out(db: Session, order: ProductionOrder, comp_cache: dict | None = No
         stages = sorted(item.stages, key=lambda s: s.sequence_order)
         stage_names = {s.id: s.name for s in stages}
         ops = []
-        for s in stages:
+        for s in ([] if order.kind == "rework" else stages):
             tl = by_order_line[ln.id].get(s.id)
             good, defect = agg.get(tl.id, (0.0, 0.0)) if tl else (0.0, 0.0)
             ops.append(
@@ -407,12 +451,17 @@ def _order_out(db: Session, order: ProductionOrder, comp_cache: dict | None = No
                     task_line_id=tl.id if tl else None, good=good, defect=defect, remaining=max(0.0, float(ln.quantity) - good),
                 )
             )
+        if order.kind == "rework":
+            simple = False
+            ops, done = rework.get(ln.id, ([], 0))
+        else:
+            done = fg.get(ln.id, {}).get("received", 0.0) if simple else (ops[-1].good if ops else 0.0)
         out_lines.append(
             OrderLineOut(
                 id=ln.id, item_id=item.id, item_name=names.get(item.id, item.name), kind_name=kinds[item.kind_id].name,
                 item_chars=item_chars_map.get(item.id) if item.id in item_chars_map else item_chars_cached(db, item.id),
                 quantity=float(ln.quantity), note=ln.note, invoice_no=ln.invoice_no,
-                done=fg.get(ln.id, {}).get("received", 0.0) if simple else (ops[-1].good if ops else 0.0),
+                done=done,
                 without_route=simple, operations=ops,
                 components=[
                     ComponentNeed(
@@ -428,6 +477,9 @@ def _order_out(db: Session, order: ProductionOrder, comp_cache: dict | None = No
         )
     author = db.get(User, order.created_by)
     tasks = db.query(ProductionTask).filter(ProductionTask.production_order_id == order.id).order_by(ProductionTask.id).all()
+    if rework:
+        rank = {op.task_id: i for ops, _ in rework.values() for i, op in enumerate(ops)}
+        tasks.sort(key=lambda task: rank.get(task.id, len(tasks)))
     linked_cos = _customer_orders_of(db, order)
     return OrderOut(
         rework_origin=(order.release_settings or {}).get("rework_origin") if order.kind == "rework" else None,

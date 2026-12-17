@@ -508,6 +508,12 @@ export function OrderView({
       {/* «Что дальше» (28.10) — один шаг и кнопка */}
       {order && (() => {
         const { qty, done } = orderTotals(order);
+        if (order.rework_origin) {
+          const complete = qty > 0 && done >= qty;
+          return <NextStep tone={complete ? "done" : "wait"}
+            title={complete ? "Переделка выполнена" : "Переделка в работе"}
+            text={`В исходный заказ №${order.rework_origin.order_id} зачтено ${done} из ${qty} шт.`} />;
+        }
         const step: NextStepProps =
           order.status === "closed"
             ? { tone: "done", title: "Заказ закрыт" }

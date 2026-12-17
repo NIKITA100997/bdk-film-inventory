@@ -145,7 +145,7 @@ export default function OrderFlow({
           },
         })),
         {
-          title: "Готово",
+          title: order.rework_origin ? "Зачтено в заказ" : "Готово",
           fixed: "right",
           width: 150,
           render: (_, l) => (
