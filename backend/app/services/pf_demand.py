@@ -275,12 +275,13 @@ def _first_stage_work(
     in_work: dict[int, float] = defaultdict(float)
     linked: dict[tuple[int, int], list[float]] = defaultdict(lambda: [0.0, 0.0])
     from app.models.production_orders import ProductionOrder
-    from app.services.shield_sanding import redirected_sanding_supply, skipped_sanding_lines
+    from app.services.shield_sanding import redirected_sanding_supply, skipped_sanding_lines, sanding_supply_targets
 
     production_order_ids = {line.task.production_order_id for line in lines if line.task.production_order_id}
     orders = {
         order.id: order for order in db.query(ProductionOrder).filter(ProductionOrder.id.in_(production_order_ids))
     } if production_order_ids else {}
+    redirects = sanding_supply_targets(db, orders, lines)
     for line in lines:
         order = orders.get(line.task.production_order_id)
         if line.id in skipped_sanding_lines(order):
@@ -288,7 +289,7 @@ def _first_stage_work(
         made = float(good.get(line.id, 0))
         left = max(0.0, float(line.quantity_pieces) - made) if line.task.is_active else 0.0
         in_work[line.part_stage_id] += left
-        consumer_task_id = redirected_sanding_supply(order, line) or line.task.for_task_id
+        consumer_task_id = redirected_sanding_supply(order, line) or redirects.get(line.id) or line.task.for_task_id
         if consumer_task_id is not None and line.part_id is not None:
             acc = linked[(consumer_task_id, line.part_id)]
             acc[0] += made
