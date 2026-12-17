@@ -14,3 +14,23 @@ export function orderIdsForFlow(rows: MonitorRow[], hideDone: boolean, direction
   }
   return new Set([...terminal.values()].filter((row) => !hideDone || row.open).map((row) => row.orderId));
 }
+
+/** Select orders before filtering individual operations. Keep every size in an open order. */
+export function matrixScope(rows: MonitorRow[], hideDone: boolean) {
+  if (!hideDone) return rows;
+  const open = orderIdsForFlow(rows, true);
+  return rows.filter(r => r.order_id != null && open.has(r.order_id));
+}
+
+export function routeOrder(ops: string[], groups: Record<string, MonitorRow[]>) {
+  const sequence = (op: string) => Math.min(...groups[op].map(r => r.op_seq ?? 1000));
+  return ops.filter(op => groups[op]?.length).sort((a, b) => sequence(a) - sequence(b));
+}
+
+export function remainingOnRoute(ops: string[], groups: Record<string, MonitorRow[]>, qty: number) {
+  const route = routeOrder(ops, groups);
+  if (!route.length) return qty;
+  const terminal = route.flatMap(op => groups[op]).filter(r => r.route_terminal === true);
+  const rows = terminal.length ? terminal : groups[route[route.length - 1]];
+  return rows.reduce((sum, r) => sum + (r.closed ? 0 : Math.max(0, r.plan - r.good)), 0);
+}

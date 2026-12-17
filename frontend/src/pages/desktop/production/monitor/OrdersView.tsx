@@ -9,7 +9,7 @@ import DefectReports from "./DefectReports";
 import BatchQuickReport from "./BatchQuickReport";
 import OrderFlowMap from "./OrderFlowMap";
 import { computeFlow, FlowStrip, opIncludes } from "./flow";
-import { orderIdsForFlow } from "./orderFlowScope";
+import { remainingOnRoute } from "./orderFlowScope";
 import { openGlueLines, useGluePreview } from "./gluePreview";
 
 const r2 = (v: number) => Math.round(v * 100) / 100;
@@ -142,7 +142,7 @@ export function buildLines(rows: MonitorRow[], orders: MonitorOrder[], areas: Mo
     const op = r.operation ?? r.area;
     // порядок столбцов: этап маршрута, при равных — участок по срокам плана (раньше начинается — левее)
     const seq = (r.op_seq ?? 1000) * 1000 + (areaSort.get(r.area) ?? 999);
-    opSeq.set(op, Math.min(opSeq.get(op) ?? seq, seq));
+    opSeq.set(op, Math.max(opSeq.get(op) ?? seq, seq));
     let l = lines.get(key);
     if (!l) {
       const o = orderBy.get(r.order_id);
@@ -203,14 +203,7 @@ export function buildLines(rows: MonitorRow[], orders: MonitorOrder[], areas: Mo
     l.pf = p;
 
     // Вычисляем оставшееся строго по финальной операции маршрута ДАННОЙ позиции!
-    const myOps = ops.filter((op) => l.ops[op]?.length);
-    if (myOps.length > 0) {
-      const myLastOp = myOps[myOps.length - 1];
-      const rs = l.ops[myLastOp] || [];
-      l.left = rs.reduce((s, r) => s + (r.closed ? 0 : Math.max(0, r.plan - r.good)), 0);
-    } else {
-      l.left = l.qty;
-    }
+    l.left = remainingOnRoute(ops, l.ops, l.qty);
   }
 
   return { lines: [...lines.values()], ops };
@@ -394,7 +387,6 @@ export default function OrdersView({
   orderRows,
   orders,
   areas,
-  hideDone,
   onOpenTask,
   filterBar,
 }: {
@@ -402,16 +394,11 @@ export default function OrdersView({
   orderRows: MonitorRow[];
   orders: MonitorOrder[];
   areas: MonitorArea[];
-  hideDone: boolean;
   onOpenTask: (id: number) => void;
   filterBar?: React.ReactNode;
 }) {
   const { lines, ops } = useMemo(() => buildLines(rows, orders, areas), [rows, orders, areas]);
-  const flow = useMemo(() => {
-    if (!hideDone) return computeFlow(lines, ops);
-    const openOrders = orderIdsForFlow(orderRows, true);
-    return computeFlow(lines.filter((line) => line.order_id == null ? line.left > 0 : openOrders.has(line.order_id)), ops);
-  }, [lines, ops, orderRows, hideDone]);
+  const flow = useMemo(() => computeFlow(lines, ops), [lines, ops]);
   const [stage, setStage] = useState<string | null>(null);
   const stageOn = stage && ops.includes(stage) ? stage : null;
   const [flowMapOrders, setFlowMapOrders] = useState<Set<number>>(new Set());
@@ -428,12 +415,11 @@ export default function OrdersView({
   const data = useMemo(
     () =>
       lines.filter((l) => {
-        if (hideDone && !(l.left > 0)) return false;
         if (!stageOn) return true;
         const f = flow.byLine.get(l.key)?.[stageOn];
         return !!f && (f.ready > 0 || f.inWork > 0);
       }),
-    [lines, hideDone, stageOn, flow],
+    [lines, stageOn, flow],
   );
 
   const glueLines = openGlueLines(orderRows, new Set(data.map((line) => line.order_id)));

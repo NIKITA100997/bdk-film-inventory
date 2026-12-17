@@ -1,3 +1,4 @@
+import { routeOrder } from "./orderFlowScope";
 import { Tooltip, Typography, theme } from "antd";
 import type { MonitorRow } from "../../../../api/productionMonitor";
 import type { LineRec } from "./OrdersView";
@@ -46,8 +47,7 @@ export function computeFlow(lines: LineRec[], ops: string[]): Flow {
   let finished = 0;
   for (const l of lines) {
     // порядок — по маршруту ЭТОЙ позиции (у одних сборка до кромки, у других сборки нет)
-    const seqOf = (op: string) => Math.min(...l.ops[op].map((r) => r.op_seq ?? 1000));
-    const mine = ops.filter((op) => l.ops[op]?.length).sort((a, b) => seqOf(a) - seqOf(b) || ops.indexOf(a) - ops.indexOf(b));
+    const mine = routeOrder(ops, l.ops);
     if (!mine.length) continue;
     const done = mine.map((op) => doneOf(l.ops[op]));
     const plan = mine.map((op) => planOf(l.ops[op]));

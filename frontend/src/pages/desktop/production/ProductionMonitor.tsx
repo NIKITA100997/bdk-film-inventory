@@ -1,3 +1,4 @@
+import { matrixScope, orderIdsForFlow } from "./monitor/orderFlowScope";
 import { useEffect, useMemo, useState } from "react";
 import QueryBoundary from "../../../components/QueryBoundary";
 import { Button, Card, Empty, Segmented, Space, Tooltip } from "antd";
@@ -109,7 +110,10 @@ export default function ProductionMonitor() {
 
   const rows = useMemo(() => {
     const needle = norm(q.trim());
-    return (data?.rows ?? []).filter((r) => {
+    const all = data?.rows ?? [];
+    const scoped = view === "orders" ? matrixScope(all, !showDone) : all;
+    const working = view === "orders" && statusFilter !== "all" ? orderIdsForFlow(all, true) : null;
+    return scoped.filter((r) => {
       // 1. Фильтр направления
       if (productOk && productOf(r) !== productOk) return false;
 
@@ -148,9 +152,9 @@ export default function ProductionMonitor() {
 
       // 4. Быстрый фильтр по статусу строки
       if (statusFilter === "in_work") {
-        if (r.closed || r.good >= r.plan) return false;
+        if (working ? !working.has(r.order_id ?? -1) : r.closed || r.good >= r.plan) return false;
       } else if (statusFilter === "urgent") {
-        if (r.closed || r.good >= r.plan) return false;
+        if (working ? !working.has(r.order_id ?? -1) : r.closed || r.good >= r.plan) return false;
         if (!r.order_id) return false;
         const order = orderMap.get(r.order_id);
         if (!order?.ship_date) return false;
@@ -183,7 +187,7 @@ export default function ProductionMonitor() {
 
       return true;
     });
-  }, [data, productOk, orderIds, selectedSeries, dateRange, statusFilter, q, orderMap]);
+  }, [data, productOk, orderIds, selectedSeries, dateRange, statusFilter, q, orderMap, view, showDone]);
 
   const printableTasks = useMemo(() => {
     const map = new Map<number, PrintableTask>();
@@ -421,7 +425,6 @@ export default function ProductionMonitor() {
                 rows={rows}
                 orders={data.orders}
                 areas={data.areas}
-                hideDone={!showDone}
                 onOpenTask={openTask}
                 filterBar={filterBarNode}
               />
