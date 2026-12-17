@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { matrixScope, remainingOnRoute, routeOrder } from "../src/pages/desktop/production/monitor/orderFlowScope.ts";
+import { matrixColumns, matrixScope, remainingOnRoute, routeOrder } from "../src/pages/desktop/production/monitor/orderFlowScope.ts";
 
 const lock = { order_id: 563, order_line_id: 2903, plan: 2, good: 2, op_seq: 4, route_terminal: false };
 const pack = { ...lock, op_seq: 5, good: 0, route_terminal: true };
@@ -24,4 +24,11 @@ test("hide only the entire completed order", () => {
   const rows = [lock, done, {...next, good:36}];
   assert.deepEqual(matrixScope(rows,true),[]);
   assert.deepEqual(matrixScope(rows,false),rows);
+});
+
+test("lock milling is directly before packing without adding missing stages", () => {
+  const rows = [{area:"frezerovka_pod_zamok",operation:"lock"}, {area:"upakovka_shchitovykh_dverey",operation:"pack"}];
+  assert.deepEqual(matrixColumns(["assembly","pack","lock"],rows),["assembly","lock","pack"]);
+  assert.deepEqual(matrixColumns(["lock","assembly","pack"],rows),["assembly","lock","pack"]);
+  assert.deepEqual(matrixColumns(["assembly","pack"],rows),["assembly","pack"]);
 });

@@ -9,7 +9,7 @@ import DefectReports from "./DefectReports";
 import BatchQuickReport from "./BatchQuickReport";
 import OrderFlowMap from "./OrderFlowMap";
 import { computeFlow, FlowStrip, opIncludes } from "./flow";
-import { remainingOnRoute } from "./orderFlowScope";
+import { matrixColumns, remainingOnRoute } from "./orderFlowScope";
 import { openGlueLines, useGluePreview } from "./gluePreview";
 
 const r2 = (v: number) => Math.round(v * 100) / 100;
@@ -167,7 +167,7 @@ export function buildLines(rows: MonitorRow[], orders: MonitorOrder[], areas: Mo
     (l.ops[op] ??= []).push(r);
   }
 
-  const ops = [...opSeq.entries()].sort((a, b) => a[1] - b[1]).map(([op]) => op);
+  const ops = matrixColumns([...opSeq.entries()].sort((a, b) => a[1] - b[1]).map(([op]) => op), rows);
 
   for (const l of lines.values()) {
     const p = pfOf.get(l.key) ?? {

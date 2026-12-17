@@ -34,3 +34,17 @@ export function remainingOnRoute(ops: string[], groups: Record<string, MonitorRo
   const rows = terminal.length ? terminal : groups[route[route.length - 1]];
   return rows.reduce((sum, r) => sum + (r.closed ? 0 : Math.max(0, r.plan - r.good)), 0);
 }
+
+/** Presentation only: a shared packing column may have an earlier sequence on shorter routes. */
+export function matrixColumns(ordered: string[], rows: MonitorRow[]) {
+  const byArea = (area: string) => rows.find(r => r.part_id == null && r.area === area);
+  const lock = byArea("frezerovka_pod_zamok");
+  const pack = byArea("upakovka_shchitovykh_dverey");
+  if (!lock || !pack) return ordered;
+  const before = lock.operation ?? lock.area;
+  const after = pack.operation ?? pack.area;
+  if (before === after || !ordered.includes(before) || !ordered.includes(after)) return ordered;
+  const columns = ordered.filter(op => op !== before);
+  columns.splice(columns.indexOf(after), 0, before);
+  return columns;
+}
