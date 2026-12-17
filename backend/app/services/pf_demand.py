@@ -639,7 +639,7 @@ def preview_reserve_loader(db: Session):
 
 
 def check_foreign_reserve(
-    db: Session, *, part_id: int, quantity: float, task_id: int | None, load_preview=None,
+    db: Session, *, part_id: int, quantity: float, task_id: int | None, load_preview=None, allocated=None,
 ) -> None:
     """Запрет расходовать чужой резерв: задание task_id (None — расход без
     задания) может взять не больше остатка детали за вычетом обеспеченных
@@ -650,12 +650,18 @@ def check_foreign_reserve(
     st = load_preview(part_id) if load_preview is not None else load_part_reserve_state(db, {part_id}, flush=True)
     if st is None:
         return
-    available, reserved, others = foreign_reserve_limit(st, part_id, task_id)
+    available, reserved, others = foreign_reserve_limit(st, part_id, task_id, allocated)
     if reserved <= 0:
         return
     if quantity > available + 1e-9:
         part = db.get(Part, part_id)
-        tasks = ", ".join(f"№{s.task_id} ({s.reserved:g} шт)" for s in others)
+        by_task = defaultdict(float)
+        for source in others:
+            by_task[source.task_id] += source.reserved
+        tasks = ", ".join(
+            f"№{owner} ({qty - (allocated or {}).get(owner, 0):g} шт)"
+            for owner, qty in by_task.items() if qty > (allocated or {}).get(owner, 0)
+        )
         raise ValueError(
             f"«{part.name if part else part_id}»: {reserved:g} шт в резерве под задания {tasks}. "
             f"{'Этому заданию' if task_id else 'Без задания'} доступно {max(0.0, available):g} шт, нужно {quantity:g} шт — "

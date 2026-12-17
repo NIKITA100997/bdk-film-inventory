@@ -52,3 +52,19 @@ def test_cutting_lots_preserve_destination_and_fifo():
     assert preferred_component_lots(lots, state, 231, 5397)[0] is lots[0]
     assert preferred_component_lots(lots, state, 231, 5404)[0] is lots[3]
     assert preferred_component_lots(lots, None, 231, 5404) == lots
+
+
+def test_preview_counts_other_task_allocation_only_once():
+    import pytest
+    from app.services.pf_demand import check_foreign_reserve
+    state = SimpleNamespace(stock={231: 6}, demand={231: [
+        SimpleNamespace(task_id=5404, reserved=2), SimpleNamespace(task_id=5397, reserved=4),
+    ]})
+    db = SimpleNamespace(get=lambda *_: None)
+    for task, qty, other, other_qty in ((5404, 2, 5397, 4), (5397, 4, 5404, 2)):
+        for used in (0, 1, other_qty):
+            check_foreign_reserve(db, part_id=231, quantity=qty, task_id=task,
+                                  load_preview=lambda _: state, allocated={other: used})
+        with pytest.raises(ValueError):
+            check_foreign_reserve(db, part_id=231, quantity=qty+1, task_id=task,
+                                  load_preview=lambda _: state, allocated={other: 1})

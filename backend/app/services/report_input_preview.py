@@ -36,7 +36,7 @@ def report_input_preview(db, lines):
     holds, totals, credits = held_quantities(db, ids), line_totals(db, ids), replacement_credits(db, ids)
     origin_holds = origin_replacement_quantities(db, ids)
     spent_lots = defaultdict(Decimal)
-    spent_parts = defaultdict(float)
+    spent_parts = defaultdict(lambda: defaultdict(float))
     result = {}
     chains_by_order = {}
     order_by_line = {line.id: replacement_context(db, line) for line in lines}
@@ -156,7 +156,9 @@ def report_input_preview(db, lines):
                 limit, used_lots=spent_lots, used_parts=spent_parts, shortages=shortages,
             )
         if plan is not None:
-            for tracked, spent in zip(plan, (spent_lots, spent_parts)):
-                for id_, qty in tracked.items():
-                    spent[id_] += qty
+            lots, parts = plan
+            for unit_id, qty in lots.items():
+                spent_lots[unit_id] += qty
+            for part_id, qty in parts.items():
+                spent_parts[part_id][line.task_id] += qty
     return result

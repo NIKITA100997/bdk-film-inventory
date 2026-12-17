@@ -552,7 +552,7 @@ def component_planner(
         for part_id, needed in ordinary_totals.items():
             try:
                 check_foreign_reserve(
-                    db, part_id=part_id, quantity=needed + used_parts.get(part_id, 0), task_id=task_id,
+                    db, part_id=part_id, quantity=needed, task_id=task_id, allocated=used_parts.get(part_id),
                     load_preview=preview_reserves,
                 )
             except ValueError as error:
