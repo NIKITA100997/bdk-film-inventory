@@ -23,7 +23,7 @@ interface ParamGroup {
   rows: MonitorRow[];
   plan: number;
   good: number;
-  left: number;
+  available: number;
 }
 
 function getParamKey(r: MonitorRow): { title: string; subtitle: string; key: string } {
@@ -128,20 +128,20 @@ export default function BatchQuickReport({
       const p = getParamKey(r);
       let g = map.get(p.key);
       if (!g) {
-        g = { key: p.key, title: p.title, subtitle: p.subtitle, rows: [], plan: 0, good: 0, left: 0 };
+        g = { key: p.key, title: p.title, subtitle: p.subtitle, rows: [], plan: 0, good: 0, available: 0 };
         map.set(p.key, g);
       }
       g.rows.push(r);
       g.plan += r.plan;
       const done = Math.min(r.good, r.plan);
       g.good += done;
-      g.left += availableForReport(r);
+      g.available += availableForReport(r);
     }
     return [...map.values()].map((g) => ({
       ...g,
       plan: r2(g.plan),
       good: r2(g.good),
-      left: r2(g.left),
+      available: r2(g.available),
     }));
   }, [rows, inputPreview.data, inputPreview.isSuccess]);
 
@@ -396,7 +396,7 @@ export default function BatchQuickReport({
                     {sub && <div style={{ fontSize: 12, color: "#595959" }}>{sub}</div>}
                     {!isDone && inputPreview.data?.[r.task_line_id] && <div>
                       <ReportInputDetails preview={inputPreview.data[r.task_line_id]} />
-                      <Tag color={availableForReport(r) < rem ? "warning" : "success"}>
+                      <Tag color={availableForReport(r) < rem ? "warning" : "blue"}>
                         Можно сдать {availableForReport(r)} из {rem} шт
                       </Tag>
                       {!!(r.rework_pending_pieces || r.blocked_pieces) &&
@@ -544,14 +544,14 @@ export default function BatchQuickReport({
                     onClick={() => {
                       const allLeft: Record<string, { good: number | null; defect: number | null }> = {};
                       for (const g of groups) {
-                        if (g.left > 0) {
-                          allLeft[g.key] = { good: g.left, defect: null };
+                        if (g.available > 0) {
+                          allLeft[g.key] = { good: g.available, defect: null };
                         }
                       }
                       setGroupInputs(allLeft);
                     }}
                   >
-                    все остатки
+                    всё доступное
                   </Button>
                   {filledGroups.length > 0 && (
                     <Button
@@ -604,10 +604,16 @@ export default function BatchQuickReport({
                         <DecorThumbnail decor={g.title} size={20} />
                         <span style={{ fontWeight: 600, fontSize: 12 }}>{g.title}</span>
                       </div>
-                      <Tag color={g.left > 0 ? "orange" : "green"} style={{ margin: 0, fontSize: 11, flexShrink: 0 }}>
-                        {g.good} / {g.plan} (ост. {g.left})
+                      <Tag color={g.good >= g.plan ? "green" : g.available > 0 ? "blue" : "orange"} style={{ margin: 0, fontSize: 11, flexShrink: 0 }}>
+                        Сдано {g.good}/{g.plan} · осталось {r2(Math.max(0, g.plan - g.good))}
                       </Tag>
                     </div>
+                    {g.good < g.plan && (
+                      <div style={{ fontSize: 12 }}>
+                        {inputPreview.isSuccess ? `Доступно к сдаче: ${g.available} шт.` :
+                          inputPreview.isError ? "Доступность неизвестна" : "Проверяем доступность…"}
+                      </div>
+                    )}
                     {g.subtitle && (
                       <Typography.Text type="secondary" style={{ fontSize: 11, display: "block", marginBottom: 6 }}>
                         {g.subtitle}
@@ -618,7 +624,7 @@ export default function BatchQuickReport({
                       <InputNumber
                         size="small"
                         min={0}
-                        placeholder={g.left > 0 ? `годно (ост. ${g.left})` : "годно"}
+                        placeholder={g.available > 0 ? `годно (до ${g.available})` : "годно"}
                         value={inp.good}
                         onChange={(v) =>
                           setGroupInputs((prev) => ({
@@ -644,13 +650,13 @@ export default function BatchQuickReport({
                       <Button
                         size="small"
                         type="default"
-                        disabled={!gValid}
+                        disabled={!gValid || (inp.good ?? 0) + (inp.defect ?? 0) > g.available}
                         loading={saveGroup.isPending}
                         onClick={() => saveGroup.mutate(g.key)}
                       >
                         Сдать
                       </Button>
-                      {g.left > 0 && (
+                      {g.available > 0 && (
                         <Button
                           size="small"
                           type="link"
@@ -658,11 +664,11 @@ export default function BatchQuickReport({
                           onClick={() =>
                             setGroupInputs((prev) => ({
                               ...prev,
-                              [g.key]: { ...(prev[g.key] || {}), good: g.left },
+                              [g.key]: { ...(prev[g.key] || {}), good: g.available },
                             }))
                           }
                         >
-                          все {g.left}
+                          все {g.available}
                         </Button>
                       )}
                     </Space>

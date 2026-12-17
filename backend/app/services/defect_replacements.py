@@ -51,6 +51,18 @@ def lock_lines(db: Session, ids: set[int]) -> None:
         ).with_for_update().all()
 
 
+def input_return_lines(db, final_ids):
+    """Only explicitly marked routes return inputs. Legacy routes credited finished operations."""
+    if not final_ids:
+        return set()
+    rows = db.query(ProductionTaskLine.id, ProductionOrder.release_settings).join(
+        ProductionTask, ProductionTask.id == ProductionTaskLine.task_id,
+    ).join(ProductionOrder, ProductionOrder.id == ProductionTask.production_order_id).filter(
+        ProductionTaskLine.id.in_(final_ids), ProductionOrder.kind == "rework",
+    )
+    return {lid for lid, settings in rows if lid in (settings or {}).get("return_input_lines", [])}
+
+
 def origin_replacement_quantities(db: Session, ids: set[int]) -> dict[int, tuple[int, float]]:
     """Committed and outstanding replacement pieces on the rejected operation itself."""
     if not ids:
@@ -60,11 +72,13 @@ def origin_replacement_quantities(db: Session, ids: set[int]) -> dict[int, tuple
         DefectReplacement, DefectReplacement.report_id == report.id,
     ).filter(report.task_line_id.in_(ids)).all()
     totals = line_totals(db, {case.final_line_id for _, case in cases})
+    inputs = input_return_lines(db, {case.final_line_id for _, case in cases})
     result: dict[int, tuple[int, float]] = {}
     for line_id, case in cases:
         planned, outstanding = result.get(line_id, (0, 0))
         returned = min(case.quantity, totals.get(case.final_line_id, (0, 0))[0])
-        result[line_id] = (planned + case.quantity, outstanding + case.quantity - returned)
+        blocked = case.quantity - returned if case.final_line_id in inputs else case.quantity
+        result[line_id] = (planned + blocked, outstanding + case.quantity - returned)
     return result
 
 
@@ -75,15 +89,16 @@ def check_capacity(
         lock_lines(db, {line.id})
     step = db.get(DefectReplacementStep, line.id)
     held = held_quantities(db, {line.id}).get(line.id, 0)
-    committed, outstanding = origin_replacement_quantities(db, {line.id}).get(line.id, (0, 0))
-    if step is None and not held and not committed:
+    origins = origin_replacement_quantities(db, {line.id})
+    committed, outstanding = origins.get(line.id, (0, 0))
+    if step is None and not held and line.id not in origins:
         return
     ids = {line.id}
     if step and step.previous_line_id:
         ids.add(step.previous_line_id)
     totals = line_totals(db, ids)
     good, defect = totals.get(line.id, (0, 0))
-    if committed:
+    if line.id in origins:
         free = max(0, float(line.quantity_pieces) - good - committed)
         if (close and outstanding > 1e-9) or quantity > free + 1e-9:
             if outstanding > 1e-9:
@@ -166,7 +181,7 @@ def launch_replacement(
         left = quantity
         for source in context["sources"]:
             used = min(left, int(source["quantity"]))
-            _launch_for_source(db, report, source, used, user_id)
+            _launch_for_source(db, report, source, used, user_id, shield_panel=True)
             left -= used
             if left == 0:
                 break
@@ -186,7 +201,7 @@ def launch_replacement(
     _launch_for_source(db, report, source, quantity, user_id)
 
 
-def _launch_for_source(db: Session, report: ProductionTaskLineReport, source: dict, quantity: int, user_id: int) -> None:
+def _launch_for_source(db: Session, report: ProductionTaskLineReport, source: dict, quantity: int, user_id: int, *, shield_panel: bool = False) -> None:
     line = report.task_line
     source_id = source["id"]
     order = db.get(ProductionOrder, line.task.production_order_id)
@@ -221,6 +236,16 @@ def _launch_for_source(db: Session, report: ProductionTaskLineReport, source: di
         route.sort(key=lambda row: chains.stage_of[row.id].sequence_order)
         if len({chains.stage_of[row.id].sequence_order for row in route}) != len(route):
             raise HTTPException(409, "Найдены параллельные операции. Уточните маршрут исходной позиции")
+
+    from app.services.operation_roles import is_film
+    from app.services.shield_sanding import skipped_sanding_lines
+    # A rejected laminated panel needs a new input, not a second lamination task.
+    return_input = shield_panel and is_film(stage) and len(route) > 1
+    if return_input:
+        skipped = skipped_sanding_lines(order)
+        route = [r for r in route[:-1] if r.id not in skipped]
+        if not route:
+            raise HTTPException(409, "Нет рабочего этапа для выпуска заготовки перед ламинацией")
 
     allocations = source_allocations(db, chains.lines)
     downstream = {}
@@ -277,6 +302,21 @@ def _launch_for_source(db: Session, report: ProductionTaskLineReport, source: di
         db.add(replacement_line)
         new_lines.append(replacement_line)
     db.flush()
+    if return_input:
+        settings = dict(replacement_order.release_settings or {})
+        settings["return_input_lines"] = [*settings.get("return_input_lines", []), new_lines[-1].id]
+        replacement_order.release_settings = settings
+        new_lines[-1].task.for_task_id = line.task_id
+        # Mirror explicit sanding skips for the new line IDs.
+        from app.services.shield_sanding import SETTINGS_KEY
+        origin_settings = dict(order.release_settings or {})
+        sanding = dict(origin_settings.get(SETTINGS_KEY) or {})
+        jobs = dict(sanding.get("job_stages") or {})
+        for original, new_line in zip(route, new_lines):
+            if str(original.id) in jobs:
+                jobs[str(new_line.id)] = jobs[str(original.id)]
+        if jobs:
+            order.release_settings = {**origin_settings, SETTINGS_KEY: {**sanding, "job_stages": jobs}}
     case = DefectReplacement(
         report_id=report.id, order_line_id=source_id, quantity=quantity, final_line_id=new_lines[-1].id,
     )
@@ -328,8 +368,11 @@ def replacement_credits(db: Session, ids: set[int]) -> dict[int, dict[int, float
         DefectReplacement, DefectReplacement.report_id == report.id,
     ).filter(report.task_line_id.in_(ids)).all()
     totals = line_totals(db, {case.final_line_id for _, case in cases})
+    inputs = input_return_lines(db, {case.final_line_id for _, case in cases})
     credits: dict[int, dict[int, float]] = defaultdict(lambda: defaultdict(float))
     for line_id, case in cases:
+        if case.final_line_id in inputs:
+            continue
         credits[line_id][case.order_line_id] += min(case.quantity, totals.get(case.final_line_id, (0, 0))[0])
     return {line_id: dict(by_source) for line_id, by_source in credits.items()}
 

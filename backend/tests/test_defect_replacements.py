@@ -100,7 +100,8 @@ def test_replacement_is_linked_and_releases_held_quantity_as_good_parts_are_repo
         db.rollback()
 
 
-def test_replacement_report_flow_moves_panels_and_updates_monitor(monkeypatch):
+@pytest.mark.parametrize("film_role", [True, False])
+def test_replacement_report_flow_moves_panels_and_updates_monitor(monkeypatch, film_role):
     from uuid import uuid4
 
     from starlette.testclient import TestClient
@@ -136,7 +137,7 @@ def test_replacement_report_flow_moves_panels_and_updates_monitor(monkeypatch):
         area = "uchastok_membranno_vakuumnykh_pressov"
         for seq, label in enumerate(("Подготовка", "Ламинация (прессы)", "Фрезеровка после ламинации"), 1):
             stage = PartStage(part_id=part.id, item_id=part.item_id, sequence_order=seq,
-                              code=f"qa-{token}-{seq}", name=label, area=area)
+                              code=f"qa-{token}-{seq}", name=label, area=area, role="film" if film_role and seq == 2 else None)
             task = ProductionTask(area=area, production_order_id=order.id, created_by=user.id)
             db.add_all([stage, task])
             db.flush()
@@ -187,6 +188,21 @@ def test_replacement_report_flow_moves_panels_and_updates_monitor(monkeypatch):
             alternative.rollback()
         replacement = success(client.post(path, json={"source_id": source.id, "quantity": 3}))
         assert replacement["remaining"] == 0
+        if film_role:
+            from app.services.defect_replacements import replacement_credits
+            first, = replacement["replacements"][0]["task_ids"]
+            blank = db.get(ProductionTask, first).lines[0]
+            assert blank.part_stage_id == prep.part_stage_id
+            assert send(lamination, 3, confirmed=True).status_code >= 400
+            success(send(blank, 3))
+            assert not replacement_credits(db, {lamination.id})
+            preview = success(client.post("/api/production-report-input-preview", json=[lamination.id]))
+            assert preview[str(lamination.id)]["available"] == 3, preview
+            success(send(lamination, 3, confirmed=True))
+            assert send(lamination, 1, confirmed=True).status_code >= 400
+            assert monitor_row(lamination)["good"] == 10
+            db.rollback()
+            return
         first, final = replacement["replacements"][0]["task_ids"]
         def hub_row():
             defects = success(client.get("/api/production-defects", params={"order_id": order.id}))
