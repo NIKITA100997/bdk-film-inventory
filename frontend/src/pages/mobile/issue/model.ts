@@ -141,13 +141,12 @@ export interface ManualTableRow {
 }
 export type TableRow = NeedTableRow | ManualTableRow;
 
-export function findSku(skus: MaterialSku[] | undefined, material: string | null, color: string | null, thickness: number | null) {
-  if (material === null || color === null || thickness === null) return undefined; // строка без плёнки
+export function findSku(skus: MaterialSku[] | undefined, material: string | null, color: string | null, _thickness: number | null) {
+  if (material === null || color === null) return undefined; // строка без плёнки
   return skus?.find(
     (s) =>
       s.material.name.toLowerCase() === material.toLowerCase() &&
-      s.color.name.toLowerCase() === color.toLowerCase() &&
-      Math.abs(s.thickness.value_mm - thickness) < 0.01,
+      s.color.name.toLowerCase() === color.toLowerCase(),
   );
 }
 
@@ -195,7 +194,7 @@ export function groupQueueRows(rows: QueueRowData[]) {
   const groups = new Map<string, { key: string; material: string; color: string; thickness: number; illiquid: boolean; rows: QueueRowData[] }>();
   for (const r of rows) {
     // строки «из неликвида» (23.10) — отдельной группой: режутся только из неликвида
-    const key = `${r.task.area}|${r.line.material}|${r.line.color}|${r.line.thickness}|${r.line.use_illiquid ? "illiquid" : ""}`;
+    const key = `${r.task.area}|${r.line.material}|${r.line.color}|${r.line.use_illiquid ? "illiquid" : ""}`;
     let g = groups.get(key);
     if (!g) {
       g = { key, material: r.line.material ?? "", color: r.line.color ?? "", thickness: r.line.thickness ?? 0, illiquid: !!r.line.use_illiquid, rows: [] };
@@ -259,4 +258,23 @@ export interface IssuedResult {
   unit: MaterialUnit;
   remainder: MaterialUnit | null;
   remainderPlaced: boolean;
+}
+
+
+export function operationalSkus(skus: MaterialSku[]): MaterialSku[] {
+  const seen = new Set<string>();
+  return skus.filter((sku) => {
+    const key = filmKey(sku);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+export function filmKey(sku: MaterialSku): string {
+  return [sku.material.id, sku.color.id].join("-");
+}
+
+export function operationalFilmLabel(sku: MaterialSku): string {
+  return [sku.material.name, sku.color.name].join(", ");
 }

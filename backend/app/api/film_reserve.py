@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from app.services.film_identity import film_spec
 from app.core.security import require_permission
 from app.db.session import get_db
 from app.models.customer_orders import CustomerOrder
@@ -86,7 +87,7 @@ def _out(db: Session, rows: list[FilmReservation]) -> list[ReservationOut]:
             strip_width_mm=float(r.strip_width_mm) if r.strip_width_mm is not None else None,
             task_line_id=r.task_line_id, task_name=((ln.task.name or f"Задание №{ln.task_id}") if ln is not None else None),
             customer_order_id=r.customer_order_id, invoice_no=co.invoice_no if co is not None else None, created_at=r.created_at,
-            spec_key=f"{sku.material_id}-{sku.color_id}-{sku.thickness_id}",
+            spec_key=f"{sku.material_id}-{sku.color_id}",
             film=f"{db.get(Material, sku.material_id).name} {db.get(Color, sku.color_id).name}",
         ))
     return out
@@ -160,7 +161,7 @@ def reserve_summary(db: Session = Depends(get_db), user: User = Depends(view)) -
         FilmReservation.status == RES_ACTIVE
     ):
         sku = u.material_sku
-        g = (sku.material_id, sku.color_id, sku.thickness_id)
+        g = film_spec(sku)
         reserved[g] += float(r.length_m) * float(u.width_mm) / 1000
         count[g] += 1
     if not reserved:
@@ -172,13 +173,13 @@ def reserve_summary(db: Session = Depends(get_db), user: User = Depends(view)) -
         .filter(MaterialUnit.status == UnitStatus.NA_KHRANENII)
     )
     for m, c, t, w, l in q:
-        if (m, c, t) in reserved:
-            stock[(m, c, t)] += float(w) * float(l) / 1000
+        if (m, c, None) in reserved:
+            stock[(m, c, None)] += float(w) * float(l) / 1000
     out = []
     for g, rm2 in reserved.items():
-        label = f"{db.get(Material, g[0]).name} {db.get(Color, g[1]).name} {float(db.get(Thickness, g[2]).value_mm):g} мм"
+        label = f"{db.get(Material, g[0]).name} {db.get(Color, g[1]).name}"
         out.append(ReserveGroupOut(
-            spec_key=f"{g[0]}-{g[1]}-{g[2]}", film=label, stock_m2=round(stock[g], 2), reserved_m2=round(rm2, 2),
+            spec_key=f"{g[0]}-{g[1]}", film=label, stock_m2=round(stock[g], 2), reserved_m2=round(rm2, 2),
             free_m2=round(max(0.0, stock[g] - rm2), 2), reservations=count[g],
         ))
     out.sort(key=lambda r: r.free_m2)

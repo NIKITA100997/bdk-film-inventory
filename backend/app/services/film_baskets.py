@@ -38,6 +38,7 @@ from datetime import datetime
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from app.services.film_identity import film_spec
 from app.models.areas import Area
 from app.models.dictionaries import MaterialSku
 from app.models.events import EventType, MaterialEvent
@@ -278,7 +279,7 @@ def area_baskets(db: Session, area: str, pool: dict | None = None) -> list[Baske
     open_by_spec: dict[tuple, list[ProductionTaskLine]] = {}
     for line in open_lines:
         open_by_spec.setdefault(
-            (line.material_id, line.color_id, line.thickness_id), []
+            film_spec(line), []
         ).append(line)
 
     pool_units = {unit.id: (unit, src, remaining) for unit, src, _active, remaining in pool["units"]}
@@ -330,7 +331,7 @@ def area_baskets(db: Session, area: str, pool: dict | None = None) -> list[Baske
         if at_area and issued_area not in (None, area):
             continue
         sku = skus.get(unit.material_sku_id)
-        spec = (sku.material_id, sku.color_id, sku.thickness_id) if sku else (None, None, None)
+        spec = film_spec(sku) if sku else (None, None, None)
         width_key = unit_width_key(unit, spec)
         basket = basket_of(spec, width_key)
         length = float(unit.length_m)
@@ -393,7 +394,7 @@ def area_baskets(db: Session, area: str, pool: dict | None = None) -> list[Baske
     group_by_basket: dict[tuple, list[GroupShortfallLine]] = {}
     for line in open_lines:
         _good, defect = reports.get(line.id, (0.0, 0.0))
-        spec = (line.material_id, line.color_id, line.thickness_id)
+        spec = film_spec(line)
         basket = basket_of(spec, line_key_by_id[line.id])
         need = round((float(line.quantity_pieces) + defect) * float(line.length_m), 2)
         issued = supply_by_line.get(line.id, 0.0)

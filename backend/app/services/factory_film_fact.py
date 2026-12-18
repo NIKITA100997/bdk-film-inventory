@@ -73,7 +73,7 @@ def factory_film_fact(
     def basket(material_id: int, color_id: int, thickness_id: int | None, width: float) -> FactoryFilmFact | None:
         if width not in widths:
             widths[width] = min(equivalent_widths(db, width))
-        key = (material_id, color_id, thickness_id, widths[width])
+        key = (material_id, color_id, None, widths[width])
         if detail_key is not None and detail_key != key:
             return None
         if key not in baskets:
@@ -97,7 +97,6 @@ def factory_film_fact(
         reports = reports.filter(
             ProductionTaskLine.material_id == material_id,
             ProductionTaskLine.color_id == color_id,
-            ProductionTaskLine.thickness_id == thickness_id,
         )
     for report, line in reports:
         # Administrative completion updates the task status without recording shop output.
@@ -165,7 +164,6 @@ def factory_film_fact(
         cuts = cuts.filter(
             MaterialSku.material_id == material_id,
             MaterialSku.color_id == color_id,
-            MaterialSku.thickness_id == thickness_id,
         )
     for event_id, at, unit_id, area, cell, width, delta, material_id, color_id, thickness_id in cuts:
         if area is None:

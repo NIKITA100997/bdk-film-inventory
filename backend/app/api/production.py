@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session, joinedload
 
+from app.services.film_identity import film_spec
 from app.core.security import get_permission_codes, require_permission
 from app.db.session import get_db
 from app.models.areas import Area
@@ -552,7 +553,7 @@ def _task_borrowable_and_shortfall(
             equiv_cache[sw] = equivalent_widths(db, sw)
         return equiv_cache[sw]
 
-    spec = lambda l: (l.material_id, l.color_id, l.thickness_id)  # noqa: E731
+    spec = lambda l: film_spec(l)  # noqa: E731
     # Плёнку режут на участке — рулон любой ширины, нехватка и общий рулон
     # считаются по плёнке без ширины штрипса.
     any_width = cuts_film_on_site(db, task.area)

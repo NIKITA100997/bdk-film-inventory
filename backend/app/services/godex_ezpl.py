@@ -28,7 +28,7 @@ DOTS_PER_MM = 8
 
 DEFAULT_NETWORK_PRINTERS: list[dict] = [
     {"id": "film_warehouse", "name": "Godex G500 — Склад плёнки", "ip": "192.168.1.49", "port": 9100},
-    {"id": "factory", "name": "Godex G500 — Фабрика", "ip": "192.168.1.37", "port": 9100},
+    {"id": "factory", "name": "Godex G500 — Фабрика", "ip": "192.168.20.37", "port": 9100},
 ]
 
 

@@ -7,6 +7,7 @@ from pydantic import BaseModel
 from sqlalchemy import false, func, or_
 from sqlalchemy.orm import Query, Session, joinedload
 
+from app.services.film_identity import film_sku_ids
 from app.api.production import view_tasks
 from app.core.constants import MIN_ROLL_WIDTH_MM
 from app.core.security import get_current_user, get_permission_codes, require_permission
@@ -25,7 +26,7 @@ from app.schemas.units import BatchCuttingPlanRequest, BatchCuttingPlanResponse,
 from app.services.cutting_plan import DonorCandidate, build_cutting_plan
 from app.services.cutting_undo import check_undo_eligibility, has_undo_permission, undo_cutting_operation
 from app.services.deletion_requests import request_deletion
-from app.services.dictionaries import find_or_create_sku, find_sku
+from app.services.dictionaries import find_operational_film, find_or_create_sku
 from app.services.events import record_event, unit_issued_since
 from app.services.realtime import publish_event
 from app.services.purchasing import auto_close_on_receipt
@@ -921,8 +922,8 @@ def issue_to_area(
        донора (не выполняется автоматически, оператор режет вручную через
        /units/{id}/split и повторяет выдачу на результат);
     3) донора тоже нет → "резать новый рулон" (вне системы)."""
-    sku = find_sku(
-        db, material=payload.material, color=payload.color, thickness=payload.thickness, manufacturer=payload.manufacturer
+    sku = find_operational_film(
+        db, material=payload.material, color=payload.color
     )
     if sku is None:
         return IssueResult(outcome="not_found")
@@ -1000,7 +1001,7 @@ def issue_to_area(
             filter_by_warehouse(
                 db.query(MaterialUnit).filter(
                     MaterialUnit.status == UnitStatus.NA_KHRANENII,
-                    MaterialUnit.material_sku_id == sku.id,
+                    MaterialUnit.material_sku_id.in_(film_sku_ids(sku)),
                     MaterialUnit.width_mm.in_(eligible_widths),
                     MaterialUnit.length_m >= payload.length_m,
                     MaterialUnit.marked_illiquid.is_(illiquid),
@@ -1025,7 +1026,7 @@ def issue_to_area(
             .filter(
                 WidthAbcClass.material_id == sku.material_id,
                 WidthAbcClass.color_id == sku.color_id,
-                WidthAbcClass.thickness_id == sku.thickness_id,
+                WidthAbcClass.thickness_id == donor_unit.material_sku.thickness_id,
                 WidthAbcClass.width_mm == donor_unit.width_mm,
             )
             .scalar()
@@ -1068,7 +1069,7 @@ def issue_to_area(
             db.query(MaterialUnit)
             .filter(
                 MaterialUnit.status == UnitStatus.NA_KHRANENII,
-                MaterialUnit.material_sku_id == sku.id,
+                MaterialUnit.material_sku_id.in_(film_sku_ids(sku)),
                 MaterialUnit.length_m >= payload.length_m,
                 (MaterialUnit.width_mm == payload.width_mm) | (MaterialUnit.width_mm.in_(eligible_widths)),
             )
@@ -1082,8 +1083,8 @@ def issue_to_area(
 
 
 def _compute_single_cutting_plan(db: Session, payload: CuttingPlanRequest) -> CuttingPlanOut:
-    sku = find_sku(
-        db, material=payload.material, color=payload.color, thickness=payload.thickness, manufacturer=payload.manufacturer
+    sku = find_operational_film(
+        db, material=payload.material, color=payload.color
     )
     if sku is None:
         return CuttingPlanOut(
@@ -1180,7 +1181,7 @@ def _compute_single_cutting_plan(db: Session, payload: CuttingPlanRequest) -> Cu
 
     candidate_query = db.query(MaterialUnit).filter(
         MaterialUnit.status == UnitStatus.NA_KHRANENII,
-        MaterialUnit.material_sku_id == sku.id,
+        MaterialUnit.material_sku_id.in_(film_sku_ids(sku)),
         MaterialUnit.width_mm >= min(remaining_widths),
         MaterialUnit.marked_illiquid.is_(payload.illiquid),  # неликвид (23.10)
     )

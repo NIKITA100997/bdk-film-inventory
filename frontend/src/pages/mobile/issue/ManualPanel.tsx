@@ -1,3 +1,4 @@
+import { operationalFilmLabel } from "./model";
 import { Alert } from "antd";
 import { useDoubleSubmitGuard } from "../../../utils/useDoubleSubmitGuard";
 import { useOpKeys } from "../../../utils/opKey";
@@ -18,7 +19,6 @@ import {
 } from "antd";
 import {
   batchIssueToArea,
-  skuLabel,
   type MaterialUnit,
 } from "../../../api/units";
 import ResponsiveTable from "../../../components/ResponsiveTable";
@@ -95,7 +95,7 @@ export default function ManualPanel({ s }: { s: IssueState }) {
                   style={{ width: "100%" }}
                   placeholder="Позиция материала"
                   loading={manualSkusQuery.isLoading}
-                  options={manualSkus.map((s) => ({ value: s.id, label: skuLabel(s) }))}
+                  options={manualSkus.map((s) => ({ value: s.id, label: operationalFilmLabel(s) }))}
                   filterOption={(input, option) => String(option?.label ?? "").toLowerCase().includes(input.toLowerCase())}
                   value={manualSkuId ?? undefined}
                   onChange={(v) => {

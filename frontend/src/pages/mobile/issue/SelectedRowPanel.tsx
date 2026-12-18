@@ -1,3 +1,4 @@
+import { operationalFilmLabel, operationalSkus } from "./model";
 import {
   Alert,
   Button,
@@ -12,7 +13,6 @@ import {
 import dayjs from "dayjs";
 import {
   printLabel,
-  skuLabel,
   type MaterialUnit,
 } from "../../../api/units";
 import ResponsiveTable from "../../../components/ResponsiveTable";
@@ -47,7 +47,7 @@ export default function SelectedRowPanel({ s }: { s: IssueState }) {
               <tr>
                 <td style={{ color: "#6B6B68" }}>Плёнка</td>
                 <td style={{ fontWeight: 600 }}>
-                  {selected.line.material}, {selected.line.color}, {selected.line.thickness} мм{selected.line.use_illiquid ? " · из неликвида" : ""}
+                  {selected.line.material}, {selected.line.color}{selected.line.use_illiquid ? " · из неликвида" : ""}
                 </td>
               </tr>
               <tr>
@@ -294,7 +294,7 @@ export default function SelectedRowPanel({ s }: { s: IssueState }) {
                             placeholder="Материал, цвет, толщина"
                             value={substituteSkuId}
                             onChange={setSubstituteSkuId}
-                            options={(skusQuery.data ?? []).map((s) => ({ value: s.id, label: skuLabel(s) }))}
+                            options={operationalSkus(skusQuery.data ?? []).map((s) => ({ value: s.id, label: operationalFilmLabel(s) }))}
                             filterOption={(input, option) =>
                               (option?.label as string).toLowerCase().includes(input.toLowerCase())
                             }

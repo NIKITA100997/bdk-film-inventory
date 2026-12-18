@@ -24,7 +24,7 @@ from app.models.units import MaterialUnit, UnitStatus
 
 
 def film_label(db: Session, material_id: int | None, color_id: int | None, thickness_id: int | None) -> str:
-    m, c, t = db.get(Material, material_id), db.get(Color, color_id), db.get(Thickness, thickness_id)
+    m, c, t = db.get(Material, material_id), db.get(Color, color_id), (db.get(Thickness, thickness_id) if thickness_id is not None else None)
     return " ".join(x for x in (m.name if m else "", c.name if c else "", f"{float(t.value_mm):g} мм" if t else "") if x)
 
 
@@ -264,4 +264,15 @@ def manufacturer_in_use(db: Session, manufacturer_id: int) -> bool:
     return (
         db.query(MaterialSku.id).filter(MaterialSku.manufacturer_id == manufacturer_id).first() is not None
         or db.query(MacroZoneRule.id).filter(MacroZoneRule.manufacturer_id == manufacturer_id).first() is not None
+    )
+
+
+def find_operational_film(db: Session, *, material: str, color: str) -> MaterialSku | None:
+    return (
+        db.query(MaterialSku)
+        .join(Material, MaterialSku.material_id == Material.id)
+        .join(Color, MaterialSku.color_id == Color.id)
+        .filter(Material.name == material, Color.name == color)
+        .order_by(MaterialSku.id)
+        .first()
     )

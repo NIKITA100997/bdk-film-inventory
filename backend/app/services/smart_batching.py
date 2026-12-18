@@ -38,7 +38,7 @@ class BatchingLineItem:
     urgency_score: int  # 0: critical (due today/overdue), 1: near (1-2 days), 2: flexible
 
     def decor_key(self) -> tuple[int | None, int | None, int | None]:
-        return (self.material_id, self.color_id, self.thickness_id)
+        return (self.material_id, self.color_id, None)
 
     def to_dict(self) -> dict[str, Any]:
         return {

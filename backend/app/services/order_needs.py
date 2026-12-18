@@ -11,7 +11,7 @@
 заявка и черновик — запуск по-настоящему в точке сохранения и откат
 (как «Проверить срок»): строки, сроки, материалы по составу.
 
-Плёнка считается группой материал+цвет+толщина в м², как у снабженца
+Плёнка считается группой материал+цвет в м², как у снабженца
 («Остатки и резерв»): остаток — все не списанные рулоны и штрипсы."""
 
 from collections import defaultdict
@@ -100,9 +100,10 @@ def _open_orders(db: Session) -> list[tuple[int, ProductionOrder | CustomerOrder
     return out
 
 
-def _film_label(db: Session, m: int, c: int, t: int) -> str:
-    mm, cc, tt = db.get(Material, m), db.get(Color, c), db.get(Thickness, t)
-    return f"{mm.name if mm else '?'} {cc.name if cc else '?'} {float(tt.value_mm):g}" if mm and cc and tt else "?"
+def _film_label(db: Session, m: int, c: int) -> str:
+    material, color = db.get(Material, m), db.get(Color, c)
+    return f"{material.name} {color.name}" if material and color else "?"
+
 
 
 def _line_needs(db: Session, order: ProductionOrder, line_dates: dict[int, date]) -> dict[str, NeedRow]:
@@ -131,8 +132,8 @@ def _line_needs(db: Session, order: ProductionOrder, line_dates: dict[int, date]
             continue
         width = float(ln.strip_width_mm) if ln.strip_width_mm is not None else calc_default_strip_width(ln.part_name, float(ln.width_mm))
         m2 = left * float(ln.length_m) * width / 1000
-        key = f"film:{ln.material_id}-{ln.color_id}-{ln.thickness_id}"
-        r = rows.get(key) or NeedRow(kind="film", key=key, name=_film_label(db, ln.material_id, ln.color_id, ln.thickness_id), unit="м²", need=0.0)
+        key = f"film:{ln.material_id}-{ln.color_id}"
+        r = rows.get(key) or NeedRow(kind="film", key=key, name=_film_label(db, ln.material_id, ln.color_id), unit="м²", need=0.0)
         r.need += m2
         r.by_date[d] = r.by_date.get(d, 0.0) + m2
         if d and (r.need_by is None or d < r.need_by):
@@ -184,7 +185,7 @@ def _draft_needs(db: Session, order: ProductionOrder | CustomerOrder, user_id: i
 
 
 def film_stock_m2(db: Session) -> dict[str, float]:
-    """Остаток плёнки по группе материал+цвет+толщина, м² — все не списанные рулоны и штрипсы."""
+    """Остаток плёнки по группе материал+цвет, м² — все не списанные рулоны и штрипсы."""
     film_stock: dict[str, float] = defaultdict(float)
     for m, c, t, area in (
         db.query(MaterialSku.material_id, MaterialSku.color_id, MaterialSku.thickness_id, func.sum(MaterialUnit.width_mm * MaterialUnit.length_m / 1000))
@@ -192,7 +193,7 @@ def film_stock_m2(db: Session) -> dict[str, float]:
         .filter(MaterialUnit.status != UnitStatus.SPISAN, MaterialUnit.marked_illiquid.is_(False))  # неликвид (23.10)
         .group_by(MaterialSku.material_id, MaterialSku.color_id, MaterialSku.thickness_id)
     ):
-        film_stock[f"film:{m}-{c}-{t}"] = float(area or 0)
+        film_stock[f"film:{m}-{c}"] += float(area or 0)
     return film_stock
 
 
@@ -203,7 +204,7 @@ def incoming_lots(db: Session) -> dict[str, list[list]]:
         if pr.item_id is not None:  # заявка на материал (14.10)
             incoming[f"item:{pr.item_id}"].append([float(pr.quantity or 0), pr.promised_delivery_date])
         else:
-            incoming[f"film:{pr.material_id}-{pr.color_id}-{pr.thickness_id}"].append([float(pr.requested_area_m2), pr.promised_delivery_date])
+            incoming[f"film:{pr.material_id}-{pr.color_id}"].append([float(pr.requested_area_m2), pr.promised_delivery_date])
     for v in incoming.values():
         v.sort(key=lambda x: x[1] or date(2100, 1, 1))
     return incoming

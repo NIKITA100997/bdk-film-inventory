@@ -1,3 +1,4 @@
+import { filmKey, operationalSkus } from "./model";
 import { invalidateStockQueries, stockQueryKeys } from "../../../api/queryKeys";
 import { useDoubleSubmitGuard } from "../../../utils/useDoubleSubmitGuard";
 import { useOpKeys } from "../../../utils/opKey";
@@ -314,8 +315,8 @@ export function useIssue() {
     staleTime: 60_000,
     enabled: manualOpen,
   });
-  const manualSkus = (manualSkusQuery.data ?? []).filter(
-    (sku) => !manualSpec || `${sku.material.id}-${sku.color.id}-${sku.thickness.id}` === manualSpec,
+  const manualSkus = operationalSkus(manualSkusQuery.data ?? []).filter(
+    (sku) => !manualSpec || `${filmKey(sku)}` === manualSpec.split("-").slice(0, 2).join("-"),
   );
   const manualSkuId = manualSpec
     ? (manualSkus.find((sku) => sku.id === selectedManualSkuId)?.id ?? (manualSkus.length === 1 ? manualSkus[0].id : null))
@@ -616,8 +617,6 @@ export function useIssue() {
       searchUnits({
         material: substituteSku!.material.name,
         color: substituteSku!.color.name,
-        thickness: substituteSku!.thickness.value_mm,
-        manufacturer: substituteSku!.manufacturer.name,
         status: "На_хранении",
       }, signal),
     enabled: !!substituteSku,
@@ -629,8 +628,6 @@ export function useIssue() {
       searchUnits({
         material: selectedSku!.material.name,
         color: selectedSku!.color.name,
-        thickness: selectedSku!.thickness.value_mm,
-        manufacturer: selectedSku!.manufacturer.name,
         status: "На_хранении",
       }, signal),
     enabled: !!selectedSku,
@@ -807,8 +804,6 @@ export function useIssue() {
       searchUnits({
         material: manualSku!.material.name,
         color: manualSku!.color.name,
-        thickness: manualSku!.thickness.value_mm,
-        manufacturer: manualSku!.manufacturer.name,
         status: "На_хранении",
         warehouse_id: sourceWarehouseId,
       }, signal),

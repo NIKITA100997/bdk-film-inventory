@@ -139,8 +139,8 @@ def match_sku_by_color_text(index: SkuMatchIndex, color_text: str) -> tuple[Mate
     exact_candidates = index.skus_by_color_id.get(color.id) if color else None
     sku = None
     if exact_candidates:
-        distinct_thicknesses = {s.thickness_id for s in exact_candidates}
-        if len(distinct_thicknesses) == 1:
+        exact_candidates = list({(s.material_id, s.color_id): s for s in exact_candidates}.values())
+        if len(exact_candidates) == 1:
             sku = exact_candidates[0]
         else:
             # Разные толщины у одной плёнки — требуем явный выбор, автоподстановка только при единственной толщине
@@ -193,7 +193,7 @@ def build_stock_cache() -> dict[tuple[int, int, int], float]:
 def group_stock_area_m2(
     db: Session, cache: dict[tuple[int, int, int], float], material_id: int, color_id: int, thickness_id: int
 ) -> float:
-    key = (material_id, color_id, thickness_id)
+    key = (material_id, color_id, None)
     if key not in cache:
         total = (
             db.query(func.coalesce(func.sum(MaterialUnit.width_mm * MaterialUnit.length_m / 1000), 0))
@@ -201,7 +201,6 @@ def group_stock_area_m2(
             .filter(
                 MaterialSku.material_id == material_id,
                 MaterialSku.color_id == color_id,
-                MaterialSku.thickness_id == thickness_id,
                 MaterialUnit.status == UnitStatus.NA_KHRANENII,
                 MaterialUnit.marked_illiquid.is_(False),  # неликвид (23.10) не в остатке позиции
             )

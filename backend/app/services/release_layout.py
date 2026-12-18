@@ -73,7 +73,7 @@ def _film_stock_m(db: Session, area: str, spec: tuple[int, int, int], min_width:
     нужной ширины (из более широкого склад нарежет)."""
     sku_ids = [
         s.id for s in db.query(MaterialSku).filter(
-            MaterialSku.material_id == spec[0], MaterialSku.color_id == spec[1], MaterialSku.thickness_id == spec[2],
+            MaterialSku.material_id == spec[0], MaterialSku.color_id == spec[1],
         )
     ]
     if not sku_ids:
@@ -198,7 +198,6 @@ def build_release_layout(
             if ln.material_id:
                 sku = db.query(MaterialSku).filter(
                     MaterialSku.material_id == ln.material_id, MaterialSku.color_id == ln.color_id,
-                    MaterialSku.thickness_id == ln.thickness_id,
                 ).first()
                 need_m = round(float(ln.quantity_pieces) * float(ln.length_m or 0), 1)
                 width = float(ln.strip_width_mm or ln.width_mm or 0)
@@ -208,7 +207,7 @@ def build_release_layout(
                     "strip_width_mm": float(ln.strip_width_mm) if ln.strip_width_mm is not None else None,
                     "width_mm": width, "need_m": need_m,
                 }
-                key = (t.area, ln.material_id, ln.color_id, ln.thickness_id)
+                key = (t.area, ln.material_id, ln.color_id, None)
                 g = film_need.setdefault(key, {"label": row["film"]["label"], "need_m": 0.0, "min_width": 0.0, "area": t.area})
                 g["need_m"] += need_m
                 # прессы: один рулон на все — не уже самой широкой детали;

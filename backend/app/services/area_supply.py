@@ -10,6 +10,7 @@ from dataclasses import dataclass
 
 from sqlalchemy.orm import Session
 
+from app.services.film_identity import film_spec
 from app.models.dictionaries import Color, Material, MaterialSku, Part, Thickness
 from app.models.items import Item, ItemKind, item_unit
 from app.models.part_units import PartUnit, PartUnitStatus
@@ -29,7 +30,7 @@ class ItemInfo:
 
 
 def _film_label(db: Session, m: int, c: int, t: int) -> str:
-    return f"{db.get(Material, m).name} {db.get(Color, c).name} {float(db.get(Thickness, t).value_mm):g} мм"
+    return f"{db.get(Material, m).name} {db.get(Color, c).name}"
 
 
 def item_info(db: Session, item_id: int) -> ItemInfo | None:
@@ -41,7 +42,7 @@ def item_info(db: Session, item_id: int) -> ItemInfo | None:
         sku = db.query(MaterialSku).filter(MaterialSku.item_id == item_id).first()
         if sku is None:
             return None
-        g = (sku.material_id, sku.color_id, sku.thickness_id)
+        g = film_spec(sku)
         return ItemInfo(item_id, kind, _film_label(db, *g), "м²", group=g)
     if kind == PF:
         part = db.query(Part).filter(Part.item_id == item_id).first()
@@ -67,12 +68,12 @@ def catalog(db: Session, kind: str | None, q: str | None, limit: int = 30) -> li
             .order_by(MaterialSku.id)
         )
         for m, c, t, iid in rows:
-            if (m, c, t) in seen:
+            if (m, c, None) in seen:
                 continue
-            seen.add((m, c, t))
+            seen.add((m, c, None))
             label = _film_label(db, m, c, t)
             if hit(label):
-                out.append(ItemInfo(iid, FILM, label, "м²", group=(m, c, t)))
+                out.append(ItemInfo(iid, FILM, label, "м²", group=(m, c, None)))
     if kind in (None, PF):
         for p in db.query(Part).filter(Part.item_id.isnot(None), Part.is_active.is_(True)).order_by(Part.name):
             if hit(p.name):
@@ -98,7 +99,7 @@ def area_film_stock(db: Session) -> dict[tuple[str, tuple[int, int, int]], float
     remaining = cached_film_remaining_by_unit(db, units)
     for u in units:
         sku = u.material_sku
-        out[(u.area, (sku.material_id, sku.color_id, sku.thickness_id))] += remaining[u.id] * float(u.width_mm) / 1000
+        out[(u.area, film_spec(sku))] += remaining[u.id] * float(u.width_mm) / 1000
     return out
 
 
@@ -127,7 +128,7 @@ def on_film_issued(db: Session, unit: MaterialUnit, length_m: float, user_id: in
     from app.models.area_supply import REQ_DONE, REQ_OPEN, AreaRequest
 
     sku = unit.material_sku
-    group = (sku.material_id, sku.color_id, sku.thickness_id)
+    group = film_spec(sku)
     m2 = float(unit.width_mm) * length_m / 1000
     reqs = (
         db.query(AreaRequest)
@@ -161,7 +162,7 @@ def film_stock_m2(db: Session) -> dict[tuple[int, int, int], float]:
         .filter(MaterialUnit.status == UnitStatus.NA_KHRANENII, MaterialUnit.marked_illiquid.is_(False))  # неликвид (23.10)
     )
     for m, c, t, w, l in q:
-        out[(m, c, t)] += float(w) * float(l) / 1000
+        out[(m, c, None)] += float(w) * float(l) / 1000
     return out
 
 

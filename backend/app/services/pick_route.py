@@ -162,7 +162,6 @@ def generate_pick_route(
                 MaterialUnit.material_sku.has(
                     material_id=line.material_id,
                     color_id=line.color_id,
-                    thickness_id=line.thickness_id,
                 )
             )
             .order_by(MaterialUnit.length_m.asc())
@@ -243,7 +242,6 @@ def verify_pick_scanned_barcode(
     if (
         sku.material_id != line.material_id
         or sku.color_id != line.color_id
-        or sku.thickness_id != line.thickness_id
     ):
         mat_obj = db.get(Material, sku.material_id) if sku.material_id else None
         mat_name = mat_obj.name if mat_obj else ""

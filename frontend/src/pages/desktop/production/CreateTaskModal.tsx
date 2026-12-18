@@ -563,16 +563,10 @@ export default function CreateTaskModal({
     // текущим material/color/thickness строки, чтобы Select не пустовал
     // зря для уже сопоставленных строк (для несопоставленных — останется
     // пустым, как и должно быть, ничего не найдётся).
-    // Толщина приходит с бэкенда как float (Numeric в БД) — строгое ===
-    // иногда не совпадает из-за представления чисел с плавающей точкой
-    // (0.12 против 0.1200000000001), из-за чего Select оставался пустым
-    // даже для уже верно сопоставленной строки. Допуск 0.001мм — заведомо
-    // меньше разницы между любыми двумя реальными толщинами в справочнике.
     const matchingSku = skusQuery.data?.find(
       (s) =>
         s.material.name === line.material &&
-        s.color.name === line.color &&
-        Math.abs(s.thickness.value_mm - line.thickness) < 0.001,
+        s.color.name === line.color,
     );
     editRowForm.setFieldsValue({ ...line, sku_id: matchingSku?.id });
     setEditingIndex(index);

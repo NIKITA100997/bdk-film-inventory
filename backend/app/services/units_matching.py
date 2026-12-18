@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from sqlalchemy.orm import Session
 
+from app.services.film_identity import film_sku_ids
+from app.models.dictionaries import MaterialSku
 from app.models.units import MaterialUnit, UnitStatus
 from app.services.illiquid import only as illiquid_only
 from app.services.warehouses import filter_by_warehouse
@@ -39,9 +41,12 @@ def find_exact_stock_match(
     группы аналогов (290/285/287мм у "Стоевой" и т.п.); сортировка ставит
     точное совпадение раньше аналога, чтобы аналог расходовался только
     когда точного остатка действительно нет."""
+    sku = db.get(MaterialSku, material_sku_id)
+    if sku is None:
+        return None
     query = db.query(MaterialUnit).filter(
         MaterialUnit.status == UnitStatus.NA_KHRANENII,
-        MaterialUnit.material_sku_id == material_sku_id,
+        MaterialUnit.material_sku_id.in_(film_sku_ids(sku)),
         MaterialUnit.length_m >= length_m,
     )
     # any_width — участок режет плёнку сам (прессы): годится рулон любой

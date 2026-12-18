@@ -40,8 +40,7 @@ def validate_matches_task_line(
     if line.material_id is None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Строка задания без плёнки — рулон на неё не выдаётся")
     different_material = (sku.material_id, sku.color_id) != (line.material_id, line.color_id)
-    different_thickness = sku.thickness_id != line.thickness_id
-    if different_material or (different_thickness and not linking_issued_unit):
+    if different_material:
         if not allow_material_override:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Плёнка не соответствует материалу строки задания")
         line.material_id = sku.material_id

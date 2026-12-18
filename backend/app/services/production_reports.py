@@ -6,6 +6,7 @@ from fastapi import HTTPException, status
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from app.services.film_identity import film_spec
 from app.core.security import sees_all_areas
 from app.models.areas import Area
 from app.models.dictionaries import PartStage
@@ -73,7 +74,7 @@ def _roll_mismatch_reason(db: Session, unit: MaterialUnit | None, line: Producti
     src_task = db.get(ProductionTask, src_line.task_id) if src_line is not None else None
     if src_task is None or src_task.area != db.get(ProductionTask, line.task_id).area:
         return f"Рулон {no} выдан другому участку"
-    if (src_line.material_id, src_line.color_id, src_line.thickness_id) != (line.material_id, line.color_id, line.thickness_id):
+    if film_spec(src_line) != film_spec(line):
         return f"Рулон {no} — {unit_film}, а строка «{line.part_name}» — {line_film}. Выберите строку этой плёнки или рулон {line_film}"
     sw = effective_strip_width(line)
     return (
@@ -113,8 +114,8 @@ def _validate_selected_film_unit(
             line_ok = (
                 unit.area == task_area
                 and sku is not None
-                and (sku.material_id, sku.color_id, sku.thickness_id)
-                == (line.material_id, line.color_id, line.thickness_id)
+                and film_spec(sku)
+                == film_spec(line)
                 and (
                     cut_on_site
                     or strip_width_fits(
@@ -131,8 +132,8 @@ def _validate_selected_film_unit(
                 and src_task is not None
                 # Общий рулон участка: любое задание того же участка.
                 and src_task.area == db.get(ProductionTask, line.task_id).area
-                and (src_line.material_id, src_line.color_id, src_line.thickness_id)
-                == (line.material_id, line.color_id, line.thickness_id)
+                and film_spec(src_line)
+                == film_spec(line)
                 and (
                     cut_on_site
                     or strip_width_fits(

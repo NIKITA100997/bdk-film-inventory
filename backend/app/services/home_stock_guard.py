@@ -14,6 +14,7 @@ from fastapi import HTTPException, status
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from app.services.film_identity import film_sku_ids
 from app.core.security import get_permission_codes
 from app.models.areas import Area
 from app.models.dictionaries import MaterialSku
@@ -55,7 +56,6 @@ def home_stock_block_reason(db: Session, *, sku_id: int, width_mm: float, to_war
             ProductionTask.area.in_(area_codes),
             ProductionTaskLine.material_id == sku.material_id,
             ProductionTaskLine.color_id == sku.color_id,
-            ProductionTaskLine.thickness_id == sku.thickness_id,
             ProductionTaskLine.is_closed.is_(False),
             ProductionTaskLine.production_closed.is_(False),
         )
@@ -80,7 +80,7 @@ def home_stock_block_reason(db: Session, *, sku_id: int, width_mm: float, to_war
         return None
     stock_q = db.query(MaterialUnit).filter(
         MaterialUnit.status == UnitStatus.NA_KHRANENII,
-        MaterialUnit.material_sku_id == sku.id,
+        MaterialUnit.material_sku_id.in_(film_sku_ids(sku)),
         MaterialUnit.width_mm.in_(list(widths)),
         # неликвид (23.10): строки «из неликвида» — только он, остальные — без него
         MaterialUnit.marked_illiquid.is_(all(ln.use_illiquid for ln in lines)),

@@ -1,10 +1,10 @@
+import { operationalFilmLabel, operationalSkus } from "../../mobile/issue/model";
 import { useEffect } from "react";
 import { Form, InputNumber, Modal, Select, Typography, message } from "antd";
 import { isAxiosError } from "axios";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { updateTaskLineSpec, type ProductionTaskLine, type ProductionTaskLineSpecUpdate } from "../../../api/production";
 import { listMaterialSkus } from "../../../api/dictionaries";
-import { skuLabel } from "../../../api/units";
 
 /** Правка размера/материала строки задания (пока размеры ещё тестируются):
  * ширина детали, длина, штрипс, номенклатура плёнки. */
@@ -13,8 +13,8 @@ export default function LineSpecModal({ taskId, line, onClose }: { taskId: numbe
   const [form] = Form.useForm<ProductionTaskLineSpecUpdate>();
   const skusQuery = useQuery({ queryKey: ["material-skus"], queryFn: () => listMaterialSkus() });
   useEffect(() => {
-    const current = skusQuery.data?.find(
-      (s) => s.material.name === line.material && s.color.name === line.color && Math.abs(s.thickness.value_mm - (line.thickness ?? NaN)) < 0.001,
+    const current = operationalSkus(skusQuery.data ?? []).find(
+      (s) => s.material.name === line.material && s.color.name === line.color,
     );
     form.setFieldsValue({ width_mm: line.width_mm, length_m: line.length_m, strip_width_mm: line.strip_width_mm ?? undefined, sku_id: current?.id });
   }, [form, line, skusQuery.data]);
@@ -50,7 +50,7 @@ export default function LineSpecModal({ taskId, line, onClose }: { taskId: numbe
             placeholder="Оставить как есть"
             allowClear
             optionFilterProp="label"
-            options={(skusQuery.data ?? []).map((s) => ({ value: s.id, label: skuLabel(s) }))}
+            options={operationalSkus(skusQuery.data ?? []).map((s) => ({ value: s.id, label: operationalFilmLabel(s) }))}
           />
         </Form.Item>
         <Form.Item name="width_mm" label="Ширина детали (заготовки), мм" rules={[{ required: true }]}>

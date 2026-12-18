@@ -78,7 +78,7 @@ export default function IssueRollModal({
         if (!sku) return false;
         if (targetLine.specKey) {
           // точное совпадение материала, цвета и толщины
-          if (`${sku.material.id}-${sku.color.id}-${sku.thickness.id}` !== targetLine.specKey) return false;
+          if (`${sku.material.id}-${sku.color.id}` !== targetLine.specKey.split("-").slice(0, 2).join("-")) return false;
         } else if (targetLine.film) {
           // без структурного ключа — запасная проверка по названию «материал цвет»
           const filmTitle = `${sku.material.name} ${sku.color.name}`.trim().toLowerCase();

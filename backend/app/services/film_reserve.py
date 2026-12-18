@@ -107,7 +107,7 @@ def _candidates(db: Session, need: Need) -> list[MaterialUnit]:
     from app.services.width_analogs import equivalent_widths
 
     skus = [s for (s,) in db.query(MaterialSku.id).filter(
-        MaterialSku.material_id == need.material_id, MaterialSku.color_id == need.color_id, MaterialSku.thickness_id == need.thickness_id
+        MaterialSku.material_id == need.material_id, MaterialSku.color_id == need.color_id
     )]
     if not skus:
         return []
@@ -218,11 +218,11 @@ def reserve_customer_order(db: Session, co, user_id: int) -> dict:
     for r in db.query(FilmReservation).filter(FilmReservation.customer_order_id == co.id, FilmReservation.status == RES_ACTIVE):
         u = db.get(MaterialUnit, r.unit_id)
         sku = u.material_sku
-        key = (sku.material_id, sku.color_id, sku.thickness_id, float(r.strip_width_mm or 0))
+        key = (sku.material_id, sku.color_id, None, float(r.strip_width_mm or 0))
         have[key] = have.get(key, 0.0) + float(r.area_m2) * 1000 / float(r.strip_width_mm or u.width_mm)
     out = {"reserved_m2": 0.0, "short_m2": 0.0, "lines": 0}
     for n in needs:
-        key = (n.material_id, n.color_id, n.thickness_id, n.strip_w)
+        key = (n.material_id, n.color_id, None, n.strip_w)
         already = min(have.get(key, 0.0), n.meters)
         have[key] = have.get(key, 0.0) - already
         n.meters -= already

@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session, joinedload, selectinload
 
+from app.services.film_identity import film_spec
 from app.api.production import (
     _can_see_all_areas,
     _line_issued_units_map,
@@ -204,7 +205,7 @@ def _area_shortfalls(db: Session, area: str, pool: dict) -> dict[int, float]:
     by_spec: dict[tuple[int | None, int | None, int | None], dict[int, GroupShortfallLine]] = {}
     for line in lines_by_id.values():
         _good, defect = reports.get(line.id, (0.0, 0.0))
-        by_spec.setdefault((line.material_id, line.color_id, line.thickness_id), {})[line.id] = GroupShortfallLine(
+        by_spec.setdefault(film_spec(line), {})[line.id] = GroupShortfallLine(
             line_id=line.id,
             width_key=width_key(line),
             needed_length_m=(float(line.quantity_pieces) + defect) * float(line.length_m),
@@ -237,7 +238,7 @@ def _area_shortfalls(db: Session, area: str, pool: dict) -> dict[int, float]:
         if source_active or source_line.id in lines_by_id:
             continue
         group = by_spec.setdefault(
-            (source_line.material_id, source_line.color_id, source_line.thickness_id), {}
+            film_spec(source_line), {}
         )
         previous = group.get(source_line.id)
         group[source_line.id] = GroupShortfallLine(
@@ -506,9 +507,9 @@ def film_issue_board(db: Session = Depends(get_db), user: User = Depends(view)) 
     names: dict[tuple, str] = {}
 
     def film(m: int, c: int, t: int) -> str:
-        if (m, c, t) not in names:
-            names[(m, c, t)] = f"{db.get(Material, m).name} {db.get(Color, c).name} {float(db.get(Thickness, t).value_mm):g} мм"
-        return names[(m, c, t)]
+        if (m, c, None) not in names:
+            names[(m, c, None)] = f"{db.get(Material, m).name} {db.get(Color, c).name}"
+        return names[(m, c, None)]
 
     tasks = [
         t for t in db.query(ProductionTask).options(joinedload(ProductionTask.lines)).filter(ProductionTask.is_active.is_(True))
@@ -536,8 +537,8 @@ def film_issue_board(db: Session = Depends(get_db), user: User = Depends(view)) 
         need, issued, covered, to_issue, sw, status = fs.need_m, fs.issued_m, fs.covered_m, fs.to_issue_m, fs.strip_width_mm, fs.status
         by_area[t.area].append(FilmIssueLineOut(
             task_id=t.id, task_name=out.name or out.product_model_name or f"Задание №{t.id}", order_name=out.production_order_name,
-            line_id=l.id, part_name=l.part_name, film=film(l.material_id, l.color_id, l.thickness_id),
-            spec_key=f"{l.material_id}-{l.color_id}-{l.thickness_id}", strip_width_mm=sw,
+            line_id=l.id, part_name=l.part_name, film=film(*film_spec(l)),
+            spec_key=f"{l.material_id}-{l.color_id}", strip_width_mm=sw,
             quantity_pieces=float(l.quantity_pieces), produced_pieces=float(lo.produced_good_pieces),
             need_m=need, issued_m=issued, covered_by_area_m=covered, to_issue_m=to_issue,
             to_issue_m2=round(to_issue * sw / 1000, 3), reserved_m=round(reserved_m2.get(l.id, 0.0) * 1000 / sw, 2), need_by=first_slot.get(l.id), status=status,
@@ -584,7 +585,7 @@ def film_issue_board(db: Session = Depends(get_db), user: User = Depends(view)) 
         rem = remaining_by_unit[u.id]
         rolls.append(AreaRollOut(
             unit_id=u.id, area=u.area, area_name=areas[u.area].name if u.area in areas else u.area,
-            film=film(sku.material_id, sku.color_id, sku.thickness_id), spec_key=f"{sku.material_id}-{sku.color_id}-{sku.thickness_id}",
+            film=film(*film_spec(sku)), spec_key=f"{sku.material_id}-{sku.color_id}",
             width_mm=float(u.width_mm), remaining_m=rem, remaining_m2=round(rem * float(u.width_mm) / 1000, 3), is_strip=bool(u.is_strip),
             issued_at=issued_at.get(u.id), task_name=(line.task.name or f"Задание №{line.task.id}") if line is not None else None,
             leftover=line is None or line.is_closed or not line.task.is_active,
@@ -619,7 +620,7 @@ def film_issue_board(db: Session = Depends(get_db), user: User = Depends(view)) 
                 sku = u.material_sku
                 # закреплённое под заказ — не свободно (резерв, 15.10)
                 left_m = float(u.length_m) - (film_reserve.reserved_m(db, u.id) if reserve_on else 0.0)
-                free[f"{sku.material_id}-{sku.color_id}-{sku.thickness_id}"] += float(u.width_mm) * max(0.0, left_m) / 1000
+                free[f"{sku.material_id}-{sku.color_id}"] += float(u.width_mm) * max(0.0, left_m) / 1000
         fabrika = sorted(
             (
                 SiteStockOut(spec_key=k, film=labels[k], need_m2=round(v, 2), free_stock_m2=round(free.get(k, 0.0), 2),
@@ -765,7 +766,7 @@ def film_issue_factory_fact(
     labels: dict[tuple, str] = {}
     result = []
     for row in factory_film_fact(db, day, last_day):
-        spec = (row.material_id, row.color_id, row.thickness_id)
+        spec = film_spec(row)
         if spec not in labels:
             labels[spec] = film_label(db, *spec)
         result.append(FactoryFilmFactOut(film=labels[spec], **asdict(row)))
@@ -783,7 +784,7 @@ def film_issue_factory_fact_details(
     _require_area_access(user, "fabrika")
     rows = factory_film_fact(
         db, day, _factory_fact_last_day(day, day_to),
-        detail_key=(material_id, color_id, thickness_id, width_mm),
+        detail_key=(material_id, color_id, None, width_mm),
     )
     return sorted(rows[0].entries or [], key=lambda row: (row.at, row.kind, row.id), reverse=True) if rows else []
 
@@ -893,7 +894,7 @@ def film_issue_area_basket_journal(
         (
             b
             for b in area_baskets(db, area)
-            if b.spec == (material_id, color_id, thickness_id) and abs(b.width_key - width_key) < 0.01
+            if b.spec == (material_id, color_id, None) and abs(b.width_key - width_key) < 0.01
         ),
         None,
     )

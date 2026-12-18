@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 
+from app.services.film_identity import film_spec
 from app.models.dictionaries import MaterialSku
 from app.models.events import EventType
 from app.models.production import ProductionTask, ProductionTaskLine
@@ -79,7 +80,7 @@ def get_area_matching_strips(
                 or_(*(MaterialUnit.location_code.startswith(f"{code}-", autoescape=True) for code in racks)),
             ))
 
-    def _build_query(filter_thickness: bool):
+    def _build_query():
         q = (
             db.query(MaterialUnit)
             .join(MaterialSku, MaterialUnit.material_sku_id == MaterialSku.id)
@@ -89,8 +90,6 @@ def get_area_matching_strips(
                 MaterialSku.color_id == color_id,
             )
         )
-        if filter_thickness and thickness_id is not None:
-            q = q.filter(MaterialSku.thickness_id == thickness_id)
         if not is_cut_on_site:
             if equiv_widths:
                 q = q.filter(MaterialUnit.width_mm.in_(equiv_widths))
@@ -99,10 +98,7 @@ def get_area_matching_strips(
         q = q.order_by(MaterialUnit.created_at.asc(), MaterialUnit.id.asc())
         return (q.with_for_update(of=MaterialUnit) if lock else q).all()
 
-    candidates = _build_query(filter_thickness=True)
-    if not candidates and thickness_id is not None and stock_source != "area_and_home":
-        candidates = _build_query(filter_thickness=False)
-    return candidates
+    return _build_query()
 
 
 def get_strip_remaining_m(db: Session, unit: MaterialUnit) -> float:
@@ -494,7 +490,7 @@ def pool_unit_spec(unit: MaterialUnit, skus: dict[int, MaterialSku]) -> tuple[in
     sku = skus.get(unit.material_sku_id)
     if sku is None:
         return (None, None, None)
-    return (sku.material_id, sku.color_id, sku.thickness_id)
+    return film_spec(sku)
 
 
 def loose_unit_width_key(
@@ -513,7 +509,7 @@ def loose_unit_width_key(
     spec = pool_unit_spec(unit, skus)
     best: float | None = None
     for line in open_lines:
-        if (line.material_id, line.color_id, line.thickness_id) != spec:
+        if film_spec(line) != spec:
             continue
         sw = effective_strip_width(line)
         if sw is None:
