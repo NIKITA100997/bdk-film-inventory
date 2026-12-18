@@ -23,6 +23,7 @@ export default function DetailModalBody({ s, row }: { s: IssueState; row: NeedTa
           <GroupDecisionPanel
             sku={findSku(skusQuery.data, row.line.material, row.line.color, row.line.thickness)}
             rows={groupRows}
+            currentLineId={row.line.id}
             cutOnSite={!!areasQuery.data?.find((a) => a.code === row.task.area)?.film_cut_on_site}
             onOpenManualPicker={() => {
               const sku = findSku(skusQuery.data, row.line.material, row.line.color, row.line.thickness);

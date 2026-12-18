@@ -88,11 +88,13 @@ export function GroupStatusReporter({
 export function GroupDecisionPanel({
   sku,
   rows,
+  currentLineId,
   onOpenManualPicker,
   cutOnSite = false,
 }: {
   sku: MaterialSku | undefined;
   rows: QueueRowData[];
+  currentLineId: number;
   onOpenManualPicker: () => void;
   // Участок режет плёнку сам (прессы): выдаётся рулон целиком, не штрипс.
   cutOnSite?: boolean;
@@ -101,7 +103,7 @@ export function GroupDecisionPanel({
   const manualLink = <a onClick={onOpenManualPicker}>🔧 Свой донор и раскрой</a>;
 
   if (!sku || !planQuery.data) return <Typography.Text type="secondary">Подбираем план резки…</Typography.Text>;
-  const { donor, covered_widths_mm, uncovered_widths_mm, waste_mm } = planQuery.data;
+  const { donor, covered_widths_mm, uncovered_widths_mm, stock_matches, waste_mm } = planQuery.data;
 
   if (cutOnSite) {
     return (
@@ -114,23 +116,29 @@ export function GroupDecisionPanel({
     );
   }
 
-  if (!donor) {
-    return (
-      <Typography.Text type="secondary" style={{ fontSize: 12.5, display: "block" }}>
-        {uncovered_widths_mm.length > 0 && "✂️ Подходящего донора для резки на оставшиеся ширины среди остатков нет — резать новый рулон."}
-        {" · "}
-        {manualLink}
-      </Typography.Text>
-    );
-  }
+  const currentIndex = rows.findIndex((row) => row.line.id === currentLineId);
+  const readyStrip = stock_matches.find((match) => match.index === currentIndex);
+  const uncoveredWidths = [...new Set(uncovered_widths_mm)];
 
   return (
-    <Typography.Text type="secondary" style={{ fontSize: 12.5, display: "block" }}>
-      ✂️ План резки: донор {rollNo(donor.unit_id)} ({donor.width_mm} мм, {donor.length_m} м) → режем{" "}
-      {covered_widths_mm.join(" + ")} мм, отход {waste_mm} мм
-      {uncovered_widths_mm.length > 0 && <> · ещё нет донора на {uncovered_widths_mm.join(", ")} мм</>}
-      {" · "}
+    <div>
+      {readyStrip && (
+        <Typography.Text type="success" style={{ display: "block" }}>
+          Для этой строки есть готовый штрипс {rollNo(readyStrip.unit_id)}. Раскрой не нужен.
+        </Typography.Text>
+      )}
+      {donor && (
+        <Typography.Text type="secondary" style={{ display: "block" }}>
+          План раскроя по группе: донор {rollNo(donor.unit_id)} ({donor.width_mm} мм × {donor.length_m} м),
+          раскрой {covered_widths_mm.join(" + ")} мм, отход {waste_mm} мм.
+        </Typography.Text>
+      )}
+      {uncoveredWidths.length > 0 && (
+        <Typography.Text type="warning" style={{ display: "block" }}>
+          По группе не найден донор на ширины: {uncoveredWidths.join(", ")} мм.
+        </Typography.Text>
+      )}
       {manualLink}
-    </Typography.Text>
+    </div>
   );
 }
