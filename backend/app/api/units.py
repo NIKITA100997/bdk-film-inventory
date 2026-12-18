@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi import Query as FastAPIQuery
 from pydantic import BaseModel
-from sqlalchemy import false, func, or_
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Query, Session, joinedload
 
 from app.services.film_identity import film_sku_ids
@@ -1185,22 +1185,8 @@ def _compute_single_cutting_plan(db: Session, payload: CuttingPlanRequest) -> Cu
         MaterialUnit.width_mm >= min(remaining_widths),
         MaterialUnit.marked_illiquid.is_(payload.illiquid),  # неликвид (23.10)
     )
-    if len(remaining_widths) == 1:
-        eligible_widths = {
-            float(r.width_mm)
-            for r in db.query(WidthAbcClass.width_mm)
-            .filter(
-                WidthAbcClass.material_id == sku.material_id,
-                WidthAbcClass.color_id == sku.color_id,
-                WidthAbcClass.thickness_id == sku.thickness_id,
-                WidthAbcClass.width_class.in_([WidthClass.B, WidthClass.C]),
-                WidthAbcClass.width_mm > remaining_widths[0],
-            )
-            .all()
-        }
-        candidate_query = candidate_query.filter(MaterialUnit.width_mm.in_(eligible_widths)) if eligible_widths else candidate_query.filter(false())
     candidate_query = filter_by_warehouse(candidate_query, MaterialUnit.location_code, db, home_id)
-    candidates = candidate_query.all()
+    candidates = candidate_query.options(joinedload(MaterialUnit.material_sku)).all()
     now = datetime.now(timezone.utc)
 
     def _days(u: MaterialUnit) -> int:
@@ -1211,7 +1197,30 @@ def _compute_single_cutting_plan(db: Session, payload: CuttingPlanRequest) -> Cu
         DonorCandidate(unit_id=u.id, width_mm=float(u.width_mm), length_m=float(u.length_m), days_in_storage=_days(u))
         for u in candidates
     ]
-    plan = build_cutting_plan(remaining_widths, donors, min_useful_width)
+    if len(remaining_widths) == 1:
+        width = remaining_widths[0]
+        length = payload.needed_lengths_m[remaining_to_original[0]]
+        width_classes = {
+            (row.thickness_id, float(row.width_mm)): row.width_class
+            for row in db.query(WidthAbcClass).filter_by(
+                material_id=sku.material_id, color_id=sku.color_id
+            )
+        }
+        classes_by_unit = {
+            unit.id: width_classes.get((unit.material_sku.thickness_id, float(unit.width_mm)))
+            for unit in candidates
+        }
+        available = [donor for donor in donors if donor.width_mm > width and donor.length_m >= length]
+        preferred = [
+            donor for donor in available
+            if classes_by_unit[donor.unit_id] in (WidthClass.B, WidthClass.C)
+        ]
+        plan = build_cutting_plan(remaining_widths, preferred, min_useful_width)
+        if plan.donor is None:
+            unclassified = [donor for donor in available if classes_by_unit[donor.unit_id] is None]
+            plan = build_cutting_plan(remaining_widths, unclassified, min_useful_width)
+    else:
+        plan = build_cutting_plan(remaining_widths, donors, min_useful_width)
 
     if plan.donor is None:
         return CuttingPlanOut(
