@@ -49,7 +49,7 @@ export interface NetworkPrinter {
 
 export const NETWORK_PRINTERS: NetworkPrinter[] = [
   { id: "film_warehouse", name: "Godex G500 — Склад плёнки (192.168.1.49)", ip: "192.168.1.49", port: 9100 },
-  { id: "factory", name: "Godex G500 — Фабрика (192.168.1.37)", ip: "192.168.1.37", port: 9100 },
+  { id: "factory", name: "Godex G500 — Фабрика (192.168.20.37)", ip: "192.168.20.37", port: 9100 },
 ];
 
 const PRINTER_IP_KEY = "bdk-printer-ip";
@@ -57,7 +57,12 @@ const PRINTER_IP_KEY = "bdk-printer-ip";
 export function getSelectedPrinterIp(): string | null {
   try {
     const val = localStorage.getItem(PRINTER_IP_KEY);
-    return val ? val : null;
+    const factory = NETWORK_PRINTERS.find((printer) => printer.id === "factory");
+    if (val === "192.168.1.37" && factory) {
+      localStorage.setItem(PRINTER_IP_KEY, factory.ip);
+      return factory.ip;
+    }
+    return val || null;
   } catch {
     return null;
   }
