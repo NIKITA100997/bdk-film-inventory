@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Modal, Alert, Button, Input } from "antd";
 import { Html5Qrcode } from "html5-qrcode";
 import { cameraAvailabilityError } from "../utils/cameraAvailability";
@@ -10,6 +10,7 @@ interface QrScanModalProps {
   onScan: (decodedText: string) => void | boolean;
   title?: string;
   continuous?: boolean;
+  children?: ReactNode;
 }
 
 export default function QrScanModal({
@@ -18,6 +19,7 @@ export default function QrScanModal({
   onScan,
   title = "Сканирование QR-кода камерой",
   continuous = false,
+  children,
 }: QrScanModalProps) {
   const [manualCode, setManualCode] = useState("");
   const qrRegionId = "html5qr-code-full-region";
@@ -129,6 +131,7 @@ export default function QrScanModal({
         />
       )}
       <div id={qrRegionId} style={{ width: "100%", borderRadius: 8, overflow: "hidden", minHeight: errorMessage ? 0 : 280 }} />
+      {children}
     </Modal>
   );
 }

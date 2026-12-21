@@ -41,7 +41,7 @@ import {
   RollbackOutlined,
   ThunderboltOutlined,
 } from "@ant-design/icons";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import dayjs from "dayjs";
 import { useAuth } from "../../auth/AuthContext";
@@ -160,6 +160,7 @@ export default function ExpressInventory() {
 
       {detailQuery.data && (
         <ExpressSessionBoard
+          key={detailQuery.data.id}
           detail={detailQuery.data}
           onUpdate={(updated) => {
             qc.setQueryData(["part-count", updated.id], updated);
@@ -199,9 +200,17 @@ function ExpressSessionBoard({
   const [kindFilter, setKindFilter] = useState<"all" | CountKind>("all");
   const [scanInput, setScanInput] = useState("");
   const scanField = useRef<InputRef>(null);
-  const scanBusy = useRef(false);
+  const scanKey = ["part-count-scan", detail.id];
+  const pendingScans = useIsMutating({ mutationKey: scanKey, exact: true });
+  const scanCell = useRef(selectedCell);
+  scanCell.current = selectedCell;
+  const [recentScanIds, setRecentScanIds] = useState<number[]>([]);
+  const [failedScans, setFailedScans] = useState<string[]>([]);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [continuousScan, setContinuousScan] = useState(true);
+  const [awaitingFact, setAwaitingFact] = useState(false);
+  const cameraLineId = useRef<number | undefined>(undefined);
+  const [cameraQty, setCameraQty] = useState<number | null>(null);
   const [summaryOpen, setSummaryOpen] = useState(false);
   const [editLine, setEditLine] = useState<PartCountLine | null>(null);
   const [scannedLineId, setScannedLineId] = useState<number>();
@@ -320,22 +329,34 @@ function ExpressSessionBoard({
 
   // Мутация быстрого сканирования
   const scanMutation = useMutation({
+    mutationKey: scanKey,
+    scope: { id: `part-count-scan-${detail.id}` },
     mutationFn: (barcode: string) =>
       scanPartCountCode(detail.id, {
         barcode,
-        current_cell: selectedCell !== "ALL" && selectedCell !== "БЕЗ ЯЧЕЙКИ" ? selectedCell : undefined,
-        auto_confirm: detail.place_type !== "warehouse",
+        current_cell: scanCell.current !== "ALL" && scanCell.current !== "БЕЗ ЯЧЕЙКИ" ? scanCell.current : undefined,
+        auto_confirm: !cameraOpen && detail.place_type !== "warehouse",
       }),
     onSuccess: (res) => {
       onUpdate(res.session);
       const found = res.session.lines.find((line) => line.id === res.line_id);
+      if (found?.material_unit_id != null) {
+        setRecentScanIds((ids) => [found.id, ...ids.filter((id) => id !== found.id)]);
+      }
       if (res.action !== "cell_selected") {
-        setScannedLineId(found?.material_unit_id != null ? found.id : undefined);
+        if (!cameraOpen || !continuousScan || cameraLineId.current == null) {
+          const lineId = found?.material_unit_id != null ? found.id : undefined;
+          cameraLineId.current = lineId;
+          setCameraQty(found?.counted_qty ?? null);
+          setScannedLineId(lineId);
+        }
+        setAwaitingFact(cameraOpen && !continuousScan && found?.material_unit_id != null);
         setMoveOpen(false);
         setDestination(undefined);
       }
       if (res.action === "cell_selected" && res.cell_code) {
         setListLimit(48);
+        scanCell.current = res.cell_code;
         setSelectedCell(res.cell_code);
         message.info(`📍 Выбрана ячейка ${res.cell_code}`);
         triggerScanFeedback(true);
@@ -352,12 +373,10 @@ function ExpressSessionBoard({
         message.success(res.message);
         triggerScanFeedback(true);
       }
-      setScanInput("");
       if (!cameraOpen) scanField.current?.focus();
     },
-    onSettled: () => { scanBusy.current = false; },
     onError: (err, barcode) => {
-      setScanInput(barcode);
+      setFailedScans((codes) => [...codes, barcode]);
       setCameraOpen(false);
       message.error(apiErrorMessage(err, "Скан не подтверждён сервером. Повторите отправку"));
       triggerScanFeedback(false);
@@ -366,11 +385,13 @@ function ExpressSessionBoard({
 
   // Мутация подтверждения одного рулона (1 тап)
   const setLineMutation = useMutation({
+    scope: { id: `part-count-scan-${detail.id}` },
     mutationFn: ({ lineId, qty }: { lineId: number; qty: number | null }) =>
       setPartCountLine(detail.id, lineId, qty),
     onSuccess: (updated) => {
       onUpdate(updated);
       message.success("Факт зафиксирован");
+      setAwaitingFact(false);
       setEditLine(null);
     },
     onError: (err) => message.error(apiErrorMessage(err, "Не удалось сохранить факт")),
@@ -409,12 +430,11 @@ function ExpressSessionBoard({
   });
 
   const handleScanCode = (code: string) => {
-    if (!code.trim() || moveOpen || detail.closed_at || scanBusy.current) return false;
-    scanBusy.current = true;
+    if (!code.trim() || moveOpen || detail.closed_at || closeMutation.isPending) return false;
+    if (cameraOpen && !continuousScan && (awaitingFact || queryClient.isMutating({ mutationKey: scanKey, exact: true }))) return false;
+    setScanInput("");
     scanMutation.mutate(code.trim());
-    if (!continuousScan) {
-      setCameraOpen(false);
-    }
+
     return true;
   };
 
@@ -483,7 +503,6 @@ function ExpressSessionBoard({
               enterButton="Сканировать"
               ref={scanField}
               value={scanInput}
-              loading={scanMutation.isPending}
               onChange={(e) => setScanInput(e.target.value)}
               onSearch={handleScanCode}
               prefix={<QrcodeOutlined style={{ color: "#1890ff", fontSize: 18 }} />}
@@ -494,7 +513,12 @@ function ExpressSessionBoard({
               type="primary"
               size="large"
               icon={<CameraOutlined />}
-              onClick={() => setCameraOpen(true)}
+              onClick={() => {
+                cameraLineId.current = undefined;
+                setScannedLineId(undefined);
+                setCameraQty(null);
+                setCameraOpen(true);
+              }}
               style={{ width: "100%" }}
             >
               Камера
@@ -517,6 +541,29 @@ function ExpressSessionBoard({
         </Row>
       </Card>
 
+      {pendingScans > 0 && <Typography.Text>Сканы в обработке — {pendingScans}</Typography.Text>}
+      {failedScans.length > 0 && (
+        <Alert type="error" title="Не удалось сохранить сканы"
+          description={failedScans.join(", ")}
+          action={<Button disabled={!!pendingScans || moveOpen || !!detail.closed_at} onClick={() => {
+            setFailedScans([]);
+            failedScans.forEach(handleScanCode);
+          }}>Повторить</Button>} />
+      )}
+      {recentScanIds.length > 0 && (
+        <Space wrap>
+          <Typography.Text>Сканы в этой серии</Typography.Text>
+          {recentScanIds.map((id) => {
+            const line = detail.lines.find((item) => item.id === id);
+            if (!line?.material_unit_id) return null;
+            return <Button key={id} disabled={!!pendingScans || moveOpen}
+              type={scannedLineId === id ? "primary" : "default"}
+              onClick={() => setScannedLineId(id)}>
+              {rollNo(line.material_unit_id)}
+            </Button>;
+          })}
+        </Space>
+      )}
       {!detail.closed_at && scannedLine && scannedUnitId != null && (
         <Card size="small" title={`${rollNo(scannedUnitId)} · ${scannedLine.name}`}>
           <Space orientation="vertical" style={{ width: "100%" }}>
@@ -533,7 +580,7 @@ function ExpressSessionBoard({
               )}
               <Button size="large" onClick={() => setEditLine(scannedLine)}>Ввести метраж</Button>
               {hasPerm(user, "units.place") && !moveOpen && (
-                <Button type="primary" size="large" onClick={() => setMoveOpen(true)}>Переместить</Button>
+                <Button type="primary" size="large" disabled={pendingScans > 0} onClick={() => setMoveOpen(true)}>Переместить</Button>
               )}
             </Space>
             {moveOpen && (
@@ -729,6 +776,7 @@ function ExpressSessionBoard({
                 onOpenEdit={() => setEditLine(line)}
                 onOpenMove={!detail.closed_at && !moveOpen && line.material_unit_id != null && hasPerm(user, "units.place")
                   ? () => {
+                      if (pendingScans) return;
                       setScannedLineId(line.id);
                       setDestination(undefined);
                       setMoveOpen(true);
@@ -752,11 +800,67 @@ function ExpressSessionBoard({
       {/* Модалка камеры (QR сканер) */}
       <QrScanModal
         open={cameraOpen}
-        continuous={continuousScan}
-        onClose={() => setCameraOpen(false)}
+        continuous
+        onClose={() => { setCameraOpen(false); setAwaitingFact(false); }}
         onScan={handleScanCode}
         title="Сканирование ячейки или бирки рулона"
-      />
+      >
+        <Space orientation="vertical" style={{ width: "100%" }}>
+          <Segmented
+            block
+            options={[{ label: "Сканировать и сверять", value: "verify" }, { label: "Сканировать серию", value: "series" }]}
+            value={continuousScan ? "series" : "verify"}
+            disabled={pendingScans > 0 || setLineMutation.isPending}
+            onChange={(mode) => {
+              setContinuousScan(mode === "series");
+              setAwaitingFact(false);
+            }}
+          />
+          {pendingScans > 0 && <Typography.Text>Сканы в обработке — {pendingScans}</Typography.Text>}
+          {continuousScan && recentScanIds.length > 0 && (
+            <div style={{ maxHeight: 160, overflowY: "auto" }}>
+              <Space wrap>
+                {recentScanIds.map((id) => {
+                  const line = detail.lines.find((item) => item.id === id);
+                  if (line?.material_unit_id == null) return null;
+                  return (
+                    <Button key={id} type={scannedLineId === id ? "primary" : "default"}
+                      disabled={setLineMutation.isPending}
+                      onClick={() => { cameraLineId.current = id; setScannedLineId(id); setCameraQty(line.counted_qty); }}>
+                      {rollNo(line.material_unit_id)} · {line.counted_qty == null ? "Без метража" : `${fmt(line.counted_qty)} м`}
+                    </Button>
+                  );
+                })}
+              </Space>
+            </div>
+          )}
+          {scannedLine && scannedUnitId != null && (
+            <Card size="small" title={`${rollNo(scannedUnitId)} · ${scannedLine.name}`}>
+              <Space orientation="vertical" style={{ width: "100%" }}>
+                <Typography.Text>Ячейка {scannedLine.location_code ?? "не указана"} · По учёту {fmt(scannedLine.expected_qty)} м</Typography.Text>
+                <InputNumber min={0} step={0.001} value={cameraQty} onChange={setCameraQty}
+                  placeholder="Фактический метраж" aria-label="Фактический метраж"
+                  disabled={setLineMutation.isPending} style={{ width: "100%" }}
+                  onFocus={() => { if (!continuousScan) setAwaitingFact(true); }}
+                />
+                <Space wrap>
+                  <Button disabled={pendingScans > 0 || setLineMutation.isPending || scannedLine.expected_qty <= 0}
+                    onClick={() => {
+                      setCameraQty(scannedLine.expected_qty);
+                      setLineMutation.mutate({ lineId: scannedLine.id, qty: scannedLine.expected_qty });
+                    }}>Как по учёту</Button>
+                  <Button type="primary" loading={setLineMutation.isPending}
+                    disabled={pendingScans > 0 || cameraQty == null}
+                    onClick={() => { if (cameraQty != null) setLineMutation.mutate({ lineId: scannedLine.id, qty: cameraQty }); }}>
+                    Сохранить метраж
+                  </Button>
+                  {awaitingFact && <Button disabled={setLineMutation.isPending} onClick={() => setAwaitingFact(false)}>Пропустить</Button>}
+                </Space>
+              </Space>
+            </Card>
+          )}
+        </Space>
+      </QrScanModal>
 
       {/* Сенсорная цифровая клавиатура / модалка уточнения остатка */}
       {editLine && (
@@ -772,7 +876,13 @@ function ExpressSessionBoard({
         <SummaryModal
           detail={detail}
           onClose={() => setSummaryOpen(false)}
-          onCloseSession={() => closeMutation.mutate()}
+          onCloseSession={() => {
+            if (pendingScans || failedScans.length) {
+              message.warning("Дождитесь сохранения сканов и повторите неудачные перед закрытием ревизии");
+              return;
+            }
+            closeMutation.mutate();
+          }}
           closing={closeMutation.isPending}
         />
       )}
@@ -1141,7 +1251,10 @@ function SummaryModal({
 }) {
   const diffs = detail.lines.filter((l) => l.counted_qty != null && l.diff !== 0);
   const left = detail.lines_total - detail.lines_counted;
-  const found = Object.keys(detail.scope?.found_film ?? {}).length;
+  const foundFilm = detail.scope?.found_film ?? {};
+  const found = Object.keys(foundFilm).length;
+  const foundWithoutQty = detail.lines.filter((line) => line.counted_qty == null && Object.hasOwn(foundFilm, String(line.id))).length;
+  const unchecked = left - foundWithoutQty;
   const moved = Object.keys(detail.scope?.moved_film ?? {}).length;
   const unknown = Object.keys(detail.scope?.unknown_barcodes ?? {}).length;
   const missing = detail.lines.filter((line) => line.expected_qty > 0 && line.counted_qty === 0).length;
@@ -1160,7 +1273,7 @@ function SummaryModal({
           key="close"
           title={
             left > 0
-              ? `Осталось ${left} непроверенных позиций. По ним остаток останется прежним. Закрыть ревизию?`
+              ? `Найдены без метража: ${foundWithoutQty}. Не проверены: ${unchecked}. Расхождений: ${diffs.length}. Закрыть ревизию?`
               : "Закрыть инвентаризацию? После закрытия сформируются акты расхождений."
           }
           okText="Да, закрыть"
@@ -1197,7 +1310,8 @@ function SummaryModal({
 
         <Space wrap>
           <UiBadge>Найдено по бирке {found}</UiBadge>
-          <UiBadge>Без подтверждённого количества {left}</UiBadge>
+          <UiBadge>Найдены без метража {foundWithoutQty}</UiBadge>
+          <UiBadge>Не проверены {unchecked}</UiBadge>
           <UiBadge>Не найдено {missing}</UiBadge>
           <UiBadge>Перемещено {moved}</UiBadge>
           <UiBadge>Неизвестные бирки {unknown}</UiBadge>
