@@ -1,10 +1,10 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Alert, Button, Card, DatePicker, Form, Input, InputNumber, List, Modal, Select, Space, Table, Tabs, Typography, message } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import dayjs from "dayjs";
 import { apiClient } from "../../api/client";
 import { useAuth } from "../../auth/AuthContext";
-import { exportBook } from "../../utils/excel";
+import { createBookBlob } from "../../utils/excel";
 
 type Position = { id: number; name: string; balance: number };
 type Request = { id: number; position_id: number; quantity: number; received: number; need_by: string; status: string };
@@ -75,10 +75,15 @@ export default function MdfNorth() {
     },
     onSettled: () => { submitLock.current = false; },
   });
-  const exportReport = async () => {
-    if (!report.data) return;
-    await exportBook(`МДФ Северный ${start} — ${end}.xlsx`, [
-      { name: "Остатки", rows: (stock.data ?? []).filter((p) => selected == null || p.id === selected),
+  const [excel, setExcel] = useState<{ href?: string; error?: boolean }>({});
+  const [excelAttempt, setExcelAttempt] = useState(0);
+  useEffect(() => {
+    setExcel({});
+    if (tab !== "report" || !report.data || !stock.data) return;
+    let active = true;
+    let href: string | undefined;
+    void createBookBlob([
+      { name: "Остатки", rows: stock.data.filter((p) => selected == null || p.id === selected),
         columns: [{ key: "name", header: "Позиция" }, { key: "balance", header: "Остаток, листов" }] },
       { name: "Движения", rows: report.data.moves.map((m) => ({ ...m, kind: m.reversal_of ? "Отмена" : movementLabels[m.kind] })),
         columns: [{ key: "day", header: "Дата" }, { key: "name", header: "Позиция" }, { key: "kind", header: "Операция" },
@@ -86,8 +91,19 @@ export default function MdfNorth() {
       { name: "Расход по неделям", rows: report.data.weeks,
         columns: [{ key: "week", header: "Начало недели" }, { key: "name", header: "Позиция" },
           { key: "used", header: "Расход, листов" }, { key: "days", header: "Календарных дней" }, { key: "average", header: "Листов в день" }] },
-    ]);
-  };
+    ]).then((file) => {
+      if (active) {
+        href = URL.createObjectURL(file);
+        setExcel({ href });
+      }
+    }).catch(() => {
+      if (active) setExcel({ error: true });
+    });
+    return () => {
+      active = false;
+      if (href) URL.revokeObjectURL(href);
+    };
+  }, [tab, report.data, stock.data, selected, start, end, excelAttempt]);
   const amount = <InputNumber min={1} max={1000000} precision={0} inputMode="numeric" style={{ width: "100%" }} />;
   return (
     <Space direction="vertical" size="middle" style={{ display: "flex" }}>
@@ -116,8 +132,10 @@ export default function MdfNorth() {
           <DatePicker.RangePicker value={range} allowClear={false} format="DD.MM.YYYY" disabledDate={(d) => d.isAfter(dayjs(), "day")}
             onChange={(v) => { if (v?.[0] && v[1]) setRange([v[0], v[1]]); }} />
           <Select aria-label="Позиция МДФ" allowClear placeholder="Все позиции" value={selected} onChange={setSelected} options={options} style={{ minWidth: 170 }} />
-          <Button onClick={() => void exportReport().catch(() => message.error("Не удалось выгрузить Excel"))} disabled={!report.data}>Excel</Button>
+          <Button href={excel.href} download={`МДФ Северный ${start} — ${end}.xlsx`}
+            disabled={!excel.href || report.isFetching || stock.isFetching}>Скачать Excel</Button>
         </Space>
+        {excel.error && <Alert type="error" message="Не удалось подготовить файл Excel" action={<Button onClick={() => setExcelAttempt((attempt) => attempt + 1)}>Повторить</Button>} />}
         {report.isError && <Alert type="error" message="Не удалось загрузить отчёт. Проверьте период." action={<Button onClick={() => void report.refetch()}>Повторить</Button>} />}
         <Typography.Title level={5}>Расход по неделям</Typography.Title>
         <Table size="small" loading={report.isFetching} rowKey={(row) => row.week + row.name} scroll={{ x: 550 }}

@@ -29,12 +29,24 @@ export async function exportToExcel<T>(filename: string, rows: T[], columns: { k
 
 /** Книга из нескольких листов (07.10, «Производительность участков»): каждый
  * лист — свои колонки. Имя листа Excel — до 31 символа. */
-export async function exportBook(filename: string, sheets: { name: string; rows: Record<string, unknown>[]; columns: { key: string; header: string }[] }[]): Promise<void> {
-  const XLSX = await loadXlsx();
+type BookSheet = { name: string; rows: Record<string, unknown>[]; columns: { key: string; header: string }[] };
+
+function buildBook(XLSX: XlsxModule, sheets: BookSheet[]) {
   const book = XLSX.utils.book_new();
   for (const s of sheets) {
     const data = s.rows.map((r) => s.columns.map((c) => r[c.key] ?? ""));
     XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([s.columns.map((c) => c.header), ...data]), s.name.slice(0, 31));
   }
-  XLSX.writeFile(book, filename.replace(/\.xlsx$/i, "") + ".xlsx");
+  return book;
+}
+
+export async function exportBook(filename: string, sheets: BookSheet[]): Promise<void> {
+  const XLSX = await loadXlsx();
+  XLSX.writeFile(buildBook(XLSX, sheets), filename.replace(/\.xlsx$/i, "") + ".xlsx");
+}
+
+export async function createBookBlob(sheets: BookSheet[]): Promise<Blob> {
+  const XLSX = await loadXlsx();
+  const bytes: ArrayBuffer = XLSX.write(buildBook(XLSX, sheets), { bookType: "xlsx", type: "array" });
+  return new Blob([bytes], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
 }
