@@ -69,6 +69,7 @@ def test_scoped_express_inventory(monkeypatch):
         destination = api.RelocateLineIn(new_location_code="R-1-03")
         for _ in range(2):
             api.relocate_line_unit(session.id, line.id, destination, db, user)
+        assert session.scope["moved_film_from"] == {str(line.id): "R-1-01"}
         assert units[0].location_code == "R-1-03"
         assert units[0].length_m == 25
         event = db.query(MaterialEvent).filter_by(event_type=EventType.INVENTARIZATSIYA_PEREMESHCHENO).one()

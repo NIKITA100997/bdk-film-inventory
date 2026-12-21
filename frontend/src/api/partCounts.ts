@@ -53,7 +53,7 @@ export interface PartCountSession {
   area: string | null;
   area_name: string;
   kinds: CountKind[];
-  scope: { group_ids?: number[]; stages?: string[]; rack_id?: number; rack_code?: string; cell_codes?: string[]; only_selected_cells?: boolean; found_film?: Record<string, string | null>; unknown_barcodes?: Record<string, string | null>; moved_film?: Record<string, string> } | null;
+  scope: { group_ids?: number[]; stages?: string[]; rack_id?: number; rack_code?: string; cell_codes?: string[]; only_selected_cells?: boolean; found_film?: Record<string, string | null>; unknown_barcodes?: Record<string, string | null>; moved_film?: Record<string, string>; moved_film_from?: Record<string, string | null> } | null;
   status: "in_progress" | "closed";
   note: string | null;
   started_by: number;

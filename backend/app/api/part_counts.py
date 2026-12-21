@@ -974,6 +974,9 @@ def relocate_line_unit(
             scope = dict(s.scope or {})
             moved = dict(scope.get("moved_film") or {})
             moved[str(line.id)] = new_loc
+            sources = dict(scope.get("moved_film_from") or {})
+            sources.setdefault(str(line.id), from_cell)
+            scope["moved_film_from"] = sources
             scope["moved_film"] = moved
             s.scope = scope
             if svc.film_is_here(db, s, unit):

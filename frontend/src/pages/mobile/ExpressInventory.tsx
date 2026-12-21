@@ -884,6 +884,12 @@ function ExpressSessionBoard({
             closeMutation.mutate();
           }}
           closing={closeMutation.isPending}
+          actionsBusy={!!pendingScans || relocateMutation.isPending || setLineMutation.isPending || closeMutation.isPending}
+          onMoveFound={hasPerm(user, "units.place")
+            ? (lineId, newCell) => relocateMutation.mutate({ lineId, newCell })
+            : undefined}
+          onEditFact={(line) => { setSummaryOpen(false); setEditLine(line); }}
+          onUndoMissing={(lineId) => setLineMutation.mutate({ lineId, qty: null })}
         />
       )}
     </Space>
@@ -1243,11 +1249,19 @@ function SummaryModal({
   onClose,
   onCloseSession,
   closing,
+  actionsBusy,
+  onMoveFound,
+  onEditFact,
+  onUndoMissing,
 }: {
   detail: PartCountDetail;
   onClose: () => void;
   onCloseSession: () => void;
   closing: boolean;
+  actionsBusy: boolean;
+  onMoveFound?: (lineId: number, newCell: string) => void;
+  onEditFact: (line: PartCountLine) => void;
+  onUndoMissing: (lineId: number) => void;
 }) {
   const diffs = detail.lines.filter((l) => l.counted_qty != null && l.diff !== 0);
   const left = detail.lines_total - detail.lines_counted;
@@ -1257,7 +1271,15 @@ function SummaryModal({
   const unchecked = left - foundWithoutQty;
   const moved = Object.keys(detail.scope?.moved_film ?? {}).length;
   const unknown = Object.keys(detail.scope?.unknown_barcodes ?? {}).length;
-  const missing = detail.lines.filter((line) => line.expected_qty > 0 && line.counted_qty === 0).length;
+  const missingLines = detail.lines.filter((line) => line.expected_qty > 0 && line.counted_qty === 0);
+  const foundElsewhere = detail.lines.filter((line) => {
+    const id = String(line.id);
+    const cell = foundFilm[id];
+    return line.material_unit_id != null && (
+      Object.hasOwn(detail.scope?.moved_film ?? {}, id) ||
+      (Object.hasOwn(foundFilm, id) && (line.elsewhere || (cell && cell !== line.location_code?.toUpperCase())))
+    );
+  });
 
   return (
     <Modal
@@ -1312,10 +1334,66 @@ function SummaryModal({
           <UiBadge>Найдено по бирке {found}</UiBadge>
           <UiBadge>Найдены без метража {foundWithoutQty}</UiBadge>
           <UiBadge>Не проверены {unchecked}</UiBadge>
-          <UiBadge>Не найдено {missing}</UiBadge>
+          <UiBadge>Не найдено {missingLines.length}</UiBadge>
           <UiBadge>Перемещено {moved}</UiBadge>
           <UiBadge>Неизвестные бирки {unknown}</UiBadge>
         </Space>
+        {foundElsewhere.length > 0 && (
+          <section>
+            <Typography.Title level={5}>Найдены по другому адресу ({foundElsewhere.length})</Typography.Title>
+            <div style={{ maxHeight: 320, overflowY: "auto" }}>
+              {foundElsewhere.map((line) => {
+                const id = String(line.id);
+                const cell = foundFilm[id];
+                const movedTo = detail.scope?.moved_film?.[id];
+                const source = movedTo ? detail.scope?.moved_film_from?.[id] : line.location_code;
+                const canMove = cell && cell !== line.location_code?.toUpperCase() && !detail.closed_at;
+                return (
+                  <Card key={line.id} size="small" style={{ marginBottom: 8 }}>
+                    <Space orientation="vertical">
+                      <Typography.Text strong>{rollNo(line.material_unit_id)} · {line.name}</Typography.Text>
+                      <Typography.Text>По учёту до сверки — {source ?? line.elsewhere ?? "адрес не записан"}</Typography.Text>
+                      <Typography.Text>Найден — {cell ?? "ячейка не указана при скане"}</Typography.Text>
+                      {movedTo && <UiBadge>Перемещён в {movedTo}</UiBadge>}
+                      {!detail.closed_at && (
+                        <Space wrap>
+                          {canMove && onMoveFound && (
+                            <Popconfirm title={`Переместить ${rollNo(line.material_unit_id)} в ${cell}?`}
+                              disabled={actionsBusy} onConfirm={() => onMoveFound(line.id, cell)}>
+                              <Button disabled={actionsBusy}>Переместить в найденную ячейку</Button>
+                            </Popconfirm>
+                          )}
+                          <Button disabled={actionsBusy} onClick={() => onEditFact(line)}>Уточнить метраж</Button>
+                        </Space>
+                      )}
+                    </Space>
+                  </Card>
+                );
+              })}
+            </div>
+          </section>
+        )}
+        {missingLines.length > 0 && (
+          <section>
+            <Typography.Title level={5}>Отмечены как ненайденные ({missingLines.length})</Typography.Title>
+            <div style={{ maxHeight: 320, overflowY: "auto" }}>
+              {missingLines.map((line) => (
+                <Card key={line.id} size="small" style={{ marginBottom: 8 }}>
+                  <Space orientation="vertical">
+                    <Typography.Text strong>{line.material_unit_id != null ? `${rollNo(line.material_unit_id)} · ` : ""}{line.name}</Typography.Text>
+                    <Typography.Text>Искать в {line.location_code ?? "ячейке по учёту"} · По учёту {fmt(line.expected_qty)} {line.unit} · Факт 0</Typography.Text>
+                    {!detail.closed_at && (
+                      <Space wrap>
+                        <Button disabled={actionsBusy} onClick={() => onUndoMissing(line.id)}>Вернуть в непроверенные</Button>
+                        <Button disabled={actionsBusy} onClick={() => onEditFact(line)}>Уточнить факт</Button>
+                      </Space>
+                    )}
+                  </Space>
+                </Card>
+              ))}
+            </div>
+          </section>
+        )}
         <Divider style={{ margin: "12px 0" }} />
 
         {diffs.length === 0 && detail.lines_counted > 0 ? (
