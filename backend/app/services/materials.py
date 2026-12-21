@@ -96,10 +96,17 @@ def consume(
     db: Session, *, item: Item, qty: float, user_id: int, task_line_id: int | None, note: str | None
 ) -> MaterialMove | None:
     """Расход по отчёту операции. Складской баланс сырья может быть отрицательным."""
-    if qty <= 0:
+    if qty <= 0 or is_mdf(item):
         return None
     lock_material_items(db, [item.id])
     return record(db, item=item, kind=MOVE_CONSUMPTION, qty=-qty, user_id=user_id, task_line_id=task_line_id, note=note)
+
+
+def is_mdf(item: Item) -> bool:
+    """Existing BOM items use МДФ in the material name."""
+    from re import search
+
+    return search(r"\bмдф\b", item.name.casefold()) is not None
 
 
 def demand_by_item(db: Session, task_ids: set[int] | None = None) -> dict[int, list[tuple[int, str, int | None, float]]]:

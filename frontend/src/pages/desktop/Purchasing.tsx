@@ -398,7 +398,7 @@ export default function Purchasing() {
                       title: "Происхождение",
                       dataIndex: "origin",
                       render: (v: string) =>
-                        v === "shop_floor" ? <Tag color="blue">С цеха</Tag> : v === "cart" ? <Tag color="cyan">Из остатков (корзина)</Tag> : v === "needs" ? <Tag color="purple">Дефицит по заказам</Tag> : <Tag>Плановая</Tag>,
+                        v === "mdf_north" ? <Tag>МДФ Северный</Tag> : v === "shop_floor" ? <Tag color="blue">С цеха</Tag> : v === "cart" ? <Tag color="cyan">Из остатков (корзина)</Tag> : v === "needs" ? <Tag color="purple">Дефицит по заказам</Tag> : <Tag>Плановая</Tag>,
                     },
                     {
                       title: "Заказ",
@@ -448,7 +448,8 @@ export default function Purchasing() {
                           >
                             Поставщик/цена
                           </Button>
-                          {r.status === "open" && r.item_name && (
+                          {r.status === "open" && r.origin === "mdf_north" && <Button size="small" href="/stock/mdf-north">Приёмка на Северном</Button>}
+                          {r.status === "open" && r.item_name && r.origin !== "mdf_north" && (
                             <Button
                               size="small"
                               type="primary"

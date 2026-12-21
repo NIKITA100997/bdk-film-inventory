@@ -60,6 +60,15 @@ def _out(db: Session, req: PurchaseRequest) -> PurchaseRequestOut:
             "current_stock": round(float(mat.balances(db, [req.item_id]).get(req.item_id, 0.0)), 3),
             "price_per_unit": float(req.price_per_unit) if req.price_per_unit is not None else None,
         }
+        if req.mdf_position_id is not None:
+            from app.api.mdf_north import label
+            from app.models.mdf_north import MdfMove, MdfPosition
+
+            position = db.get(MdfPosition, req.mdf_position_id)
+            balance = db.query(func.coalesce(func.sum(MdfMove.quantity), 0)).filter(
+                MdfMove.position_id == position.id
+            ).scalar()
+            film.update(item_name=f"Северный · {label(position, it)}", unit="лист", current_stock=balance)
     else:
         film = {
             "material": db.get(Material, req.material_id).name,
@@ -660,6 +669,8 @@ def receive_item_request(
     req = db.get(PurchaseRequest, request_id)
     if req is None or req.item_id is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Заявка на позицию не найдена")
+    if req.mdf_position_id is not None:
+        raise HTTPException(409, "Приёмку по этой заявке проводит мастер в разделе «МДФ Северный»")
     if req.status == "closed":
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Заявка уже закрыта")
     item = db.get(Item, req.item_id)

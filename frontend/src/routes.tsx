@@ -13,6 +13,7 @@ const UnitCard = lazyPage(() => import("./pages/mobile/UnitCard"));
 const PartUnitCard = lazyPage(() => import("./pages/mobile/PartUnitCard"));
 
 const Stock = lazyPage(() => import("./pages/desktop/Stock"));
+const MdfNorth = lazyPage(() => import("./pages/desktop/MdfNorth"));
 const StockRedirect = lazyPage(() => import("./pages/desktop/Stock").then((m) => ({ default: m.StockRedirect })));
 const Reports = lazyPage(() => import("./pages/desktop/Reports"));
 const OrderPage = lazyPage(() => import("./pages/desktop/production/OrderPage"));
@@ -110,6 +111,7 @@ const appPageRoutes = (
     поэтому доступ держим таким же широким, как у самого /stock. */}
     {/* Единые «Остатки» (плёнка и п/ф); старые адреса ведут сюда же. */}
     <Route path="/stock" element={<Stock />} />
+    <Route path="/stock/mdf-north" element={<MdfNorth />} />
     <Route path="/search" element={<SearchPage />} />
     {/* 14.10: сроки и готовность — вкладками «Заказов клиентов» */}
     <Route path="/order-deadlines" element={<RedirectToSection to="/customer-orders" section="deadlines" />} />

@@ -48,6 +48,7 @@ class PurchaseRequest(Base):
     __tablename__ = "purchase_requests"
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    mdf_position_id: Mapped[int | None] = mapped_column(ForeignKey("mdf_north_positions.id"))
     # плёнка — материал+цвет+толщина и м²; любая другая позиция (14.10) —
     # item_id, quantity в её единице, price_per_unit; поля плёнки тогда пусты
     material_id: Mapped[int | None] = mapped_column(ForeignKey("materials.id"), nullable=True)

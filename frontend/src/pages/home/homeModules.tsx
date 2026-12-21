@@ -58,6 +58,7 @@ const QUICK: { label: string; path: string; perms: string[] }[] = [
   { label: "Новый заказ покупателя", path: "/customer-orders", perms: ["orders.request", "production_tasks.manage"] },
   { label: "Заявки и заказы поставщикам", path: "/purchasing", perms: ["purchasing.manage"] },
   { label: "Остатки", path: "/stock", perms: [] },
+  { label: "МДФ Северный", path: "/stock/mdf-north", perms: ["production_tasks.report", "production_tasks.manage", "materials.manage", "purchasing.manage"] },
 ];
 
 function QuickActions({ user }: { user: User }) {

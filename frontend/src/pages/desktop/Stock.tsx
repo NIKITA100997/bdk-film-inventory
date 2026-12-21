@@ -111,7 +111,13 @@ export default function Stock() {
   let content: React.ReactNode;
   if (tab === "items") {
     if (kind === "pf") content = <PartStock />;
-    else if (kind === "materials") content = <MaterialsStockTab />;
+    else if (kind === "materials") content = (
+      <>
+        {has("production_tasks.report", "production_tasks.manage", "materials.manage", "purchasing.manage") &&
+          <Button size="large" onClick={() => navigate("/stock/mdf-north")}>МДФ Северный</Button>}
+        <MaterialsStockTab />
+      </>
+    );
     else if (kind === "fg") content = <FgStockTab />;
     else content = <MaterialsExplorer mode="positions" />;
   } else if (tab === "lots") {

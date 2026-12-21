@@ -172,7 +172,8 @@ def test_reject_duplicate_fg_count_rows(warehouse):
         assert fg.balances(db, item_ids=[item])[0].qty == 10
 
 
-def test_admin_close_and_report_with_untracked_material(warehouse):
+@pytest.mark.parametrize(("raw_name", "expected_balance"), [("QA Foam", -6), ("QA МДФ Беларусь", 0)])
+def test_admin_close_and_report_with_untracked_material(warehouse, raw_name, expected_balance):
     session, (user, item, line, part, lot) = warehouse
     with session() as db:
         area = Area(code="qa", name="QA", requires_daily_plan=False)
@@ -182,7 +183,7 @@ def test_admin_close_and_report_with_untracked_material(warehouse):
         raw_type = ItemType(name="QA MDF", kind_id=raw_kind.id)
         db.add(raw_type)
         db.flush()
-        raw = Item(name="QA MDF", type_id=raw_type.id, kind_id=raw_kind.id)
+        raw = Item(name=raw_name, type_id=raw_type.id, kind_id=raw_kind.id)
         stage = PartStage(name="QA packing", code="pack", item_id=item, sequence_order=1, area=area.code)
         task = ProductionTask(area=area.code, created_by=user)
         db.add_all([raw, stage, task])
@@ -231,7 +232,7 @@ def test_admin_close_and_report_with_untracked_material(warehouse):
         db.flush()
         [produced] = report()
         assert float(produced.good_pieces) == 3
-        assert materials.balances(db, [raw.id])[raw.id] == -6
+        assert materials.balances(db, [raw.id])[raw.id] == expected_balance
         assert db.query(FgMove).filter_by(report_id=produced.id).one().qty == 3
         assert db.query(PartUnitEvent).count() == 1
 
@@ -408,3 +409,51 @@ def test_glue_ignores_foam_balance_but_limits_shared_panels(warehouse, monkeypat
         )
         assert materials.balances(db, [foam.id])[foam.id] == pytest.approx(-3 * (0.57 + 0.475))
         assert float(db.get(PartUnit, lot_id).quantity_pieces) == 4
+
+
+def test_mdf_north_receipt_weekly_balance_and_partial_purchase(warehouse, monkeypatch):
+    from datetime import date
+
+    from app.api import mdf_north as mdf
+
+    monday = date(2026, 12, 14)
+    sunday = date(2026, 12, 20)
+    monkeypatch.setattr(mdf, "today", lambda: sunday)
+    session, (user_id, *_rest) = warehouse
+    with session() as db:
+        user = db.get(User, user_id)
+        raw_kind = ItemKind(code="material", name="Materials", unit="m2")
+        db.add(raw_kind)
+        db.flush()
+        raw = Item(name="МДФ 6 мм Беларусь", kind_id=raw_kind.id)
+        db.add(raw)
+        db.flush()
+        position = mdf.add_position(mdf.PositionIn(
+            item_id=raw.id, thickness_mm=6, width_mm=1830, length_mm=2440,
+        ), db, user)["id"]
+        request = mdf.add_request(mdf.RequestIn(
+            position_id=position, quantity=20, need_by=sunday,
+        ), db, user)["id"]
+
+        def post(kind, quantity, day, request_id=None):
+            return mdf.add_move(mdf.MoveIn(
+                kind=kind, day=day, lines=[mdf.LineIn(position_id=position, quantity=quantity, request_id=request_id)],
+            ), db, user)
+
+        post("receipt", 12, monday, request)
+        assert mdf.requests(db, user)[0]["status"] == "open"
+        assert mdf.requests(db, user)[0]["received"] == 12
+        post("receipt", 8, sunday, request)
+        assert mdf.requests(db, user)[0]["status"] == "closed"
+        post("issue", 7, sunday)
+        assert mdf.stock(db, user)[0]["balance"] == 13
+        with pytest.raises(HTTPException) as problem:
+            post("issue", 14, sunday)
+        assert problem.value.status_code == 409
+        db.rollback()
+        result = mdf.report(monday, sunday, None, db, user)
+        assert [(row["used"], row["days"], row["average"]) for row in result["weeks"]] == [(7, 7, 1)]
+        issue = next(row for row in result["moves"] if row["kind"] == "issue")
+        mdf.reverse_move(issue["id"], mdf.ReverseIn(reason="QA"), db, user)
+        assert mdf.stock(db, user)[0]["balance"] == 20
+        assert mdf.report(monday, sunday, None, db, user)["weeks"][0]["used"] == 0

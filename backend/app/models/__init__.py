@@ -101,3 +101,4 @@ from app.models.area_supply import AreaRequest, AreaStockNorm
 from app.models.audit import EntityAuditLog, DeadLetterEvent
 
 from app.models.production_trace import ProductionReportMovement
+from app.models.mdf_north import MdfMove, MdfPosition
