@@ -36,7 +36,7 @@ export default function MdfNorth() {
   const stock = useQuery({ queryKey: ["mdf-north", "stock"], queryFn: async () => (await apiClient.get<Position[]>("/mdf-north")).data });
   const requests = useQuery({ queryKey: ["mdf-north", "requests"], queryFn: async () => (await apiClient.get<Request[]>("/mdf-north/requests")).data });
   const catalog = useQuery({ queryKey: ["mdf-north", "catalog"], enabled: operation === "position",
-    queryFn: async () => (await apiClient.get<{ id: number; name: string }[]>("/mdf-north/catalog")).data });
+    queryFn: async () => (await apiClient.get<{ id: number; name: string; thickness_mm: string | null }[]>("/mdf-north/catalog")).data });
   const start = range[0].format("YYYY-MM-DD");
   const end = range[1].format("YYYY-MM-DD");
   const report = useQuery({ queryKey: ["mdf-north", "report", start, end, selected], enabled: tab === "report",
@@ -178,9 +178,20 @@ export default function MdfNorth() {
           {operation === "position" && <>
             {catalog.isError && <Alert type="error" message="Не удалось загрузить список МДФ" action={<Button onClick={() => void catalog.refetch()}>Повторить</Button>} />}
             <Form.Item name="item_id" label="Позиция МДФ" rules={[{ required: true }]}>
-              <Select showSearch optionFilterProp="label" loading={catalog.isFetching} options={catalog.data?.map((i) => ({ value: i.id, label: i.name }))} />
+              <Select showSearch optionFilterProp="label" loading={catalog.isFetching} options={catalog.data?.map((i) => ({ value: i.id, label: i.name }))}
+                onChange={() => form.setFieldValue("thickness_mm", undefined)} />
             </Form.Item>
-            <Form.Item name="thickness_mm" label="Толщина, мм" rules={[{ required: true }]}><InputNumber min={0.01} max={1000} precision={2} inputMode="decimal" /></Form.Item>
+            <Form.Item noStyle shouldUpdate={(before, after) => before.item_id !== after.item_id}>
+              {() => {
+                const item = catalog.data?.find((row) => row.id === form.getFieldValue("item_id"));
+                if (!item) return null;
+                return item.thickness_mm == null
+                  ? <Form.Item name="thickness_mm" label="Толщина, мм" preserve={false} rules={[{ required: true }]}>
+                      <InputNumber min={0.01} max={1000} precision={2} inputMode="decimal" />
+                    </Form.Item>
+                  : <Form.Item label="Толщина, мм"><Typography.Text>{Number(item.thickness_mm).toLocaleString("ru-RU")}</Typography.Text></Form.Item>;
+              }}
+            </Form.Item>
             <Form.Item name="width_mm" label="Ширина листа, мм" rules={[{ required: true }]}>{amount}</Form.Item>
             <Form.Item name="length_mm" label="Длина листа, мм" rules={[{ required: true }]}>{amount}</Form.Item>
           </>}

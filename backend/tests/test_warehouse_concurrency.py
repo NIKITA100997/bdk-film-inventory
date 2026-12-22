@@ -429,7 +429,7 @@ def test_mdf_north_receipt_weekly_balance_and_partial_purchase(warehouse, monkey
         db.add(raw)
         db.flush()
         position = mdf.add_position(mdf.PositionIn(
-            item_id=raw.id, thickness_mm=6, width_mm=1830, length_mm=2440,
+            item_id=raw.id, width_mm=1830, length_mm=2440,
         ), db, user)["id"]
         request = mdf.add_request(mdf.RequestIn(
             position_id=position, quantity=20, need_by=sunday,
@@ -457,3 +457,32 @@ def test_mdf_north_receipt_weekly_balance_and_partial_purchase(warehouse, monkey
         mdf.reverse_move(issue["id"], mdf.ReverseIn(reason="QA"), db, user)
         assert mdf.stock(db, user)[0]["balance"] == 20
         assert mdf.report(monday, sunday, None, db, user)["weeks"][0]["used"] == 0
+
+
+@pytest.mark.parametrize(("name", "manual", "expected"), [
+    ("МДФ 6 мм Беларусь", None, 6),
+    ("МДФ 8 мм Kastamonu", None, 8),
+    ("МДФ без толщины", 10, 10),
+    ("МДФ без толщины", None, None),
+])
+def test_mdf_position_uses_thickness_from_catalog(warehouse, name, manual, expected):
+    from app.api import mdf_north as mdf
+    from app.models.mdf_north import MdfPosition
+
+    session, (user_id, *_rest) = warehouse
+    with session() as db:
+        user = db.get(User, user_id)
+        kind = ItemKind(code="material", name="Materials", unit="m2")
+        db.add(kind)
+        db.flush()
+        item = Item(name=name, kind_id=kind.id)
+        db.add(item)
+        db.flush()
+        payload = mdf.PositionIn(item_id=item.id, width_mm=1830, length_mm=2440, thickness_mm=manual)
+        if expected is None:
+            with pytest.raises(HTTPException) as error:
+                mdf.add_position(payload, db, user)
+            assert error.value.status_code == 422
+        else:
+            position = mdf.add_position(payload, db, user)
+            assert db.get(MdfPosition, position["id"]).thickness_mm == expected

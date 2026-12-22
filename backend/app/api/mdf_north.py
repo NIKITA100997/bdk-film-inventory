@@ -36,6 +36,11 @@ def label(position: MdfPosition, item: Item) -> str:
     return f"{item.name} · {position.thickness_mm.normalize():f} × {position.width_mm} × {position.length_mm} мм"
 
 
+def thickness_from_name(name: str) -> Decimal | None:
+    match = search(r"(\d+(?:[.,]\d+)?)\s*мм\b", name, flags=IGNORECASE)
+    return Decimal(match.group(1).replace(",", ".")) if match else None
+
+
 def positions(db: Session):
     return db.execute(
         select(MdfPosition, Item).join(Item, Item.id == MdfPosition.item_id)
@@ -59,12 +64,13 @@ def stock(db: Session = Depends(get_db), user: User = Depends(view)):
 def catalog(db: Session = Depends(get_db), user: User = Depends(manage)):
     items = db.scalars(select(Item).join(ItemKind, ItemKind.id == Item.kind_id)
                        .where(ItemKind.code == "material", Item.is_active.is_(True)).order_by(Item.name))
-    return [{"id": item.id, "name": item.name} for item in items if is_mdf(item)]
+    return [{"id": item.id, "name": item.name, "thickness_mm": thickness_from_name(item.name)}
+            for item in items if is_mdf(item)]
 
 
 class PositionIn(BaseModel):
     item_id: int
-    thickness_mm: Decimal = Field(gt=0, le=1000, max_digits=8, decimal_places=2)
+    thickness_mm: Decimal | None = Field(None, gt=0, le=1000, max_digits=8, decimal_places=2)
     width_mm: Positive
     length_mm: Positive
 
@@ -74,10 +80,13 @@ def add_position(payload: PositionIn, db: Session = Depends(get_db), user: User 
     item = db.get(Item, payload.item_id)
     if not item or item.kind.code != "material" or not item.is_active or not is_mdf(item):
         raise HTTPException(422, "Выберите действующую позицию МДФ")
-    thickness = search(r"(\d+(?:[.,]\d+)?)\s*мм\b", item.name, flags=IGNORECASE)
-    if thickness and payload.thickness_mm != Decimal(thickness.group(1).replace(",", ".")):
+    thickness = thickness_from_name(item.name)
+    if thickness is not None and payload.thickness_mm is not None and payload.thickness_mm != thickness:
         raise HTTPException(422, f"Толщина должна совпадать с позицией «{item.name}»")
-    position = MdfPosition(**payload.model_dump())
+    thickness = thickness if thickness is not None else payload.thickness_mm
+    if thickness is None:
+        raise HTTPException(422, "Укажите толщину листа")
+    position = MdfPosition(**payload.model_dump(exclude={"thickness_mm"}), thickness_mm=thickness)
     db.add(position)
     try:
         db.flush()
