@@ -274,9 +274,16 @@ def _check_editable(co: CustomerOrder, user: User) -> None:
 
 
 @router.get("", response_model=list[OrderOut])
-def list_orders(include_closed: bool = Query(default=False), db: Session = Depends(get_db), user: User = Depends(view)) -> list[OrderOut]:
+def list_orders(include_closed: bool = Query(default=False), db: Session = Depends(get_db), user: User = Depends(view),
+                sales_view: bool = False) -> list[OrderOut]:
+    archived = shipping_capacity.archived_order_ids(db) if sales_view else set()
     orders = db.query(CustomerOrder).order_by(CustomerOrder.id.desc()).all()
+    if not include_closed:
+        orders = [order for order in orders if order.id not in archived]
     out = [_out(db, co, full=False) for co in orders]
+    for order in out:
+        if order.id in archived:
+            order.stage_label = "Закрыт в продажах"
     if not include_closed:
         out = [o for o in out if o.stage not in ("shipped", "cancelled")]
     return out
@@ -286,6 +293,7 @@ def list_orders(include_closed: bool = Query(default=False), db: Session = Depen
 def list_sales_shipping_orders(db: Session = Depends(get_db), user: User = Depends(view)):
     orders = db.query(CustomerOrder).options(selectinload(CustomerOrder.lines)).filter(
         CustomerOrder.status != CO_CANCELLED,
+        CustomerOrder.id.not_in(shipping_capacity.archived_order_ids(db)),
     ).order_by(CustomerOrder.id.desc()).all()
     directions = shipping_capacity.item_directions(db, {line.item_id for order in orders for line in order.lines})
     return [{
@@ -351,6 +359,8 @@ def _sales_order_for_update(db: Session, order_id: int, user: User) -> CustomerO
         raise HTTPException(403, "График заказа может менять его менеджер")
     if order.status == CO_CANCELLED:
         raise HTTPException(409, "Заказ отменён")
+    if order.id in shipping_capacity.archived_order_ids(db):
+        raise HTTPException(409, "Заказ закрыт в продажах")
     return order
 
 

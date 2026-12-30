@@ -58,7 +58,7 @@ export default function CustomerOrders() {
   const [drawerOrderId, setDrawerOrderId] = useState<number | null>(null);
   const [cleanupOpen, setCleanupOpen] = useState(false);
   const [launchName, setLaunchName] = useState<string | null>(null);
-  const query = useQuery({ queryKey: ["customer-orders", includeClosed], queryFn: () => listCustomerOrders(includeClosed) });
+  const query = useQuery({ queryKey: ["customer-orders", "sales", includeClosed], queryFn: () => listCustomerOrders(includeClosed, true) });
   const all = useMemo(() => query.data ?? [], [query.data]);
   const needle = q.trim().toLowerCase();
   const shown = all

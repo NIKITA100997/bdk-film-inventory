@@ -237,8 +237,8 @@ export const setBitrixDeal = async (
 ): Promise<CustomerOrder> =>
   (await apiClient.post<CustomerOrder>(`/customer-orders/${orderId}/bitrix-deal`, payload)).data;
 
-export const listCustomerOrders = async (includeClosed = false): Promise<CustomerOrder[]> =>
-  (await apiClient.get<CustomerOrder[]>(base, { params: { include_closed: includeClosed } })).data;
+export const listCustomerOrders = async (includeClosed = false, salesView = false): Promise<CustomerOrder[]> =>
+  (await apiClient.get<CustomerOrder[]>(base, { params: { include_closed: includeClosed, sales_view: salesView } })).data;
 export const getCustomerOrder = async (id: number): Promise<CustomerOrder> => (await apiClient.get<CustomerOrder>(`${base}/${id}`)).data;
 export const createCustomerOrder = async (p: CustomerOrderInput): Promise<CustomerOrder> => (await apiClient.post<CustomerOrder>(base, p)).data;
 export const updateCustomerOrder = async (id: number, p: CustomerOrderInput): Promise<CustomerOrder> =>

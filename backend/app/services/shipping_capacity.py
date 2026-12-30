@@ -10,8 +10,14 @@ from app.models.items import Item, ItemType
 from app.services.item_attrs import effective_direction
 
 KEY = "sales_shipping_capacity"
+ARCHIVE_KEY = "sales_shipping_archived_orders"
 DIRECTIONS = ("tsarg", "shield", "trim")
 DEFAULT_LIMITS = {"tsarg": None, "shield": 300, "trim": None}
+
+
+def archived_order_ids(db: Session) -> set[int]:
+    row = db.get(AppSetting, ARCHIVE_KEY)
+    return set(row.value) if row and isinstance(row.value, list) else set()
 
 
 def lock_schedule(db: Session) -> None:
@@ -43,6 +49,7 @@ def usage(db: Session, first: date, last: date, exclude: tuple[int, str] | None 
     totals: dict[str, dict[str, Decimal]] = {}
     orders = db.query(CustomerOrder).filter(
         CustomerOrder.status != CO_CANCELLED, CustomerOrder.shipping_slots.is_not(None),
+        CustomerOrder.id.not_in(archived_order_ids(db)),
     ).all()
     for order in orders:
         slots = [slot for slot in order.shipping_slots or [] if start <= slot["day"] <= end]
