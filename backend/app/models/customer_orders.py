@@ -35,6 +35,7 @@ class CustomerOrder(Base):
     ship_to: Mapped[date | None] = mapped_column(Date, nullable=True)
     promised_ready: Mapped[date | None] = mapped_column(Date, nullable=True)
     ship_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    shipping_slots: Mapped[list[dict] | None] = mapped_column(JSON, nullable=True)
     ready_at: Mapped[date | None] = mapped_column(Date, nullable=True)
     status: Mapped[str] = mapped_column(String(16), default=CO_DRAFT, server_default=CO_DRAFT)
     request_comment: Mapped[str | None] = mapped_column(String(500), nullable=True)

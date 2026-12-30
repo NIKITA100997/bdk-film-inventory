@@ -5,10 +5,13 @@
 заказы начальник производства собирает в заказ на производство."""
 
 from datetime import date, datetime, timezone
+from decimal import Decimal
+from typing import Literal
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from pydantic import BaseModel, Field
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.core.security import get_permission_codes, require_permission
 from app.db.session import get_db
@@ -22,12 +25,14 @@ from app.models.customer_orders import (
     CustomerOrderLine,
 )
 from app.models.items import Item, ItemType
+from app.models.integrations import AppSetting
 from app.models.production_orders import OrderDateChange
 from app.models.users import User
 from app.services import bitrix
 from app.services import bitrix_deals as deals
 from app.services import customer_orders as cos
 from app.services import line_options
+from app.services import shipping_capacity
 from app.services.components import live_item_names
 
 router = APIRouter(prefix="/customer-orders", tags=["customer-orders"])
@@ -81,6 +86,7 @@ class LineOut(BaseModel):
     direction: str | None = None  # код вида: trim / shield / tsarg / panel (сделки по видам)
     kind_name: str | None = None
     received: float = 0  # принято на склад ГП (по запуску или «Готово…» без запуска)  # вид позиции — запуск по видам (погонаж отдельно от дверей, 20.10)
+    shipped: float = 0
     # исполнение (26.10): [{code, name, value, op}] и какие выборы есть у типа позиции
     options: list[dict] = []
     option_fields: list[dict] = []
@@ -97,6 +103,37 @@ class ChangeOut(BaseModel):
     created_at: datetime
 
 
+ShippingDirection = Literal["tsarg", "shield", "trim"]
+
+
+class ShippingSlotOut(BaseModel):
+    id: str
+    day: date
+    quantity: float
+    reason: str | None = None
+    direction: ShippingDirection | None = None
+
+
+class ShippingSlotInput(BaseModel):
+    id: str | None = None
+    direction: ShippingDirection
+    day: date
+    quantity: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
+    reason: str | None = Field(default=None, max_length=500)
+    fit_capacity: bool = False
+
+
+class ShippingCapacityInput(BaseModel):
+    direction: ShippingDirection
+    day: date | None = None
+    quantity: int | None = Field(ge=0, le=1_000_000)
+
+
+class SalesReadinessInput(BaseModel):
+    direction: ShippingDirection
+    quantity: Decimal = Field(ge=0, max_digits=12, decimal_places=2)
+
+
 class OrderOut(BaseModel):
     id: int
     invoice_no: str
@@ -104,6 +141,8 @@ class OrderOut(BaseModel):
     customer: str | None
     manager_id: int | None
     manager_name: str | None
+    shipping_owner_id: int
+    shipping_slots: list[ShippingSlotOut]
     amount_rub: float | None
     priority: int
     ship_from: date | None
@@ -177,6 +216,7 @@ def _out(db: Session, co: CustomerOrder, full: bool = True) -> OrderOut:
     return OrderOut(
         id=co.id, invoice_no=co.invoice_no, invoice_date=co.invoice_date, customer=co.customer, manager_id=co.manager_id,
         manager_name=_name(db, co.manager_id or co.created_by),
+        shipping_owner_id=co.manager_id or co.created_by, shipping_slots=co.shipping_slots or [],
         amount_rub=float(co.amount_rub) if co.amount_rub is not None else None, priority=co.priority or 0,
         ship_from=co.ship_from, ship_to=co.ship_to, promised_ready=co.promised_ready, ship_date=co.ship_date,
         status=co.status, stage=p.stage, stage_label=cos.STAGE_LABEL.get(p.stage, p.stage),
@@ -188,6 +228,7 @@ def _out(db: Session, co: CustomerOrder, full: bool = True) -> OrderOut:
         lines=[LineOut(id=ln.id, item_id=ln.item_id, item_name=names.get(ln.item_id, "?"), quantity=float(ln.quantity),
                        launched=round(p.line_launched.get(ln.id, 0.0), 2), note=ln.note, kind_name=kind_of.get(ln.item_id), direction=dir_of.get(ln.item_id),
                        received=round(p.line_received.get(ln.id, 0.0), 2), options=ln.options or [],
+                       shipped=round(p.line_shipped.get(ln.id, 0.0), 2),
                        option_fields=line_options.option_fields(db, db.get(Item, ln.item_id)) if full else [],
                        source_text=ln.source_text) for ln in co.lines],
         date_changes=changes,
@@ -239,6 +280,168 @@ def list_orders(include_closed: bool = Query(default=False), db: Session = Depen
     if not include_closed:
         out = [o for o in out if o.stage not in ("shipped", "cancelled")]
     return out
+
+
+@router.get("/sales-shipping-orders")
+def list_sales_shipping_orders(db: Session = Depends(get_db), user: User = Depends(view)):
+    orders = db.query(CustomerOrder).options(selectinload(CustomerOrder.lines)).filter(
+        CustomerOrder.status != CO_CANCELLED,
+    ).order_by(CustomerOrder.id.desc()).all()
+    directions = shipping_capacity.item_directions(db, {line.item_id for order in orders for line in order.lines})
+    return [{
+        "id": order.id, "invoice_no": order.invoice_no, "customer": order.customer,
+        "shipping_owner_id": order.manager_id or order.created_by,
+        "invoice_date": order.invoice_date,
+        "ship_date": order.ship_date, "ship_to": order.ship_to,
+        "shipping_slots": [ShippingSlotOut(**slot) for slot in order.shipping_slots or []],
+        "lines": [{"quantity": float(line.quantity), "direction": directions.get(line.item_id)} for line in order.lines],
+    } for order in orders]
+
+
+@router.get("/shipping-capacity")
+def get_shipping_capacity(
+    first: date, last: date, db: Session = Depends(get_db), user: User = Depends(view),
+):
+    if not 0 <= (last - first).days <= 31:
+        raise HTTPException(422, "Выберите период до 32 дней")
+    _, config = shipping_capacity.settings(db)
+    return {
+        "defaults": config["defaults"],
+        "days": {day: limits for day, limits in config["days"].items() if first.isoformat() <= day <= last.isoformat()},
+        "used": {day: {kind: float(qty) for kind, qty in totals.items()}
+                 for day, totals in shipping_capacity.usage(db, first, last).items()},
+        "readiness": {
+            row.key.removeprefix("sales_ready:"): row.value
+            for row in db.query(AppSetting).filter(AppSetting.key.startswith("sales_ready:", autoescape=True))
+        },
+    }
+
+
+@router.put("/shipping-capacity")
+def set_shipping_capacity(
+    payload: ShippingCapacityInput, db: Session = Depends(get_db), user: User = Depends(manage),
+):
+    shipping_capacity.lock_schedule(db)
+    row, config = shipping_capacity.settings(db)
+    if row is None:
+        row = AppSetting(key=shipping_capacity.KEY)
+        db.add(row)
+    if payload.day is None:
+        config["defaults"][payload.direction] = payload.quantity
+    else:
+        day = payload.day.isoformat()
+        overrides = config["days"].setdefault(day, {})
+        if payload.quantity is None:
+            overrides.pop(payload.direction, None)
+        else:
+            overrides[payload.direction] = payload.quantity
+        if not overrides:
+            config["days"].pop(day)
+    row.value = config
+    row.updated_by = user.id
+    db.commit()
+    return {"ok": True}
+
+
+def _sales_order_for_update(db: Session, order_id: int, user: User) -> CustomerOrder:
+    order = db.query(CustomerOrder).filter_by(id=order_id).with_for_update().one_or_none()
+    if order is None:
+        raise HTTPException(404, "Заказ не найден")
+    if not _is_production(user) and (order.manager_id or order.created_by) != user.id:
+        raise HTTPException(403, "График заказа может менять его менеджер")
+    if order.status == CO_CANCELLED:
+        raise HTTPException(409, "Заказ отменён")
+    return order
+
+
+@router.put("/{order_id}/shipping-readiness")
+def set_sales_readiness(
+    order_id: int, payload: SalesReadinessInput, db: Session = Depends(get_db), user: User = Depends(edit),
+):
+    order = _sales_order_for_update(db, order_id, user)
+    directions = shipping_capacity.item_directions(db, {line.item_id for line in order.lines})
+    total = sum((Decimal(str(line.quantity)) for line in order.lines
+                 if directions.get(line.item_id) == payload.direction), Decimal(0))
+    if not total or payload.quantity > total:
+        raise HTTPException(409, "Готовность должна быть в пределах объёма направления по заказу")
+    key = f"sales_ready:{order_id}"
+    row = db.get(AppSetting, key)
+    if row is None:
+        row = AppSetting(key=key)
+        db.add(row)
+    row.value = {**(row.value or {}), payload.direction: float(payload.quantity)}
+    row.updated_by = user.id
+    db.commit()
+    return row.value
+
+
+@router.delete("/{order_id}/shipping-slot/{slot_id}", response_model=list[ShippingSlotOut])
+def remove_shipping_slot(
+    order_id: int, slot_id: str, db: Session = Depends(get_db), user: User = Depends(edit),
+):
+    shipping_capacity.lock_schedule(db)
+    order = _sales_order_for_update(db, order_id, user)
+    order.shipping_slots = [slot for slot in order.shipping_slots or [] if slot["id"] != slot_id]
+    db.commit()
+    return order.shipping_slots
+
+
+@router.put("/{order_id}/shipping-slot", response_model=list[ShippingSlotOut])
+def save_shipping_slot(
+    order_id: int, payload: ShippingSlotInput, db: Session = Depends(get_db), user: User = Depends(edit),
+):
+    shipping_capacity.lock_schedule(db)
+    order = _sales_order_for_update(db, order_id, user)
+
+    slots = list(order.shipping_slots or [])
+    previous = next((slot for slot in slots if slot["id"] == payload.id), None)
+    reason = (payload.reason or "").strip()
+    if payload.id and previous is None:
+        raise HTTPException(409, "Запись графика не найдена")
+    if previous and previous["day"] != payload.day.isoformat() and not reason:
+        raise HTTPException(422, "Укажите причину переноса")
+    directions = shipping_capacity.item_directions(db, {line.item_id for line in order.lines})
+    order_directions = {directions.get(line.item_id) for line in order.lines}
+    inferred = next(iter(order_directions)) if len(order_directions) == 1 else None
+    other_slots = [slot for slot in slots if slot["id"] != payload.id]
+    direction_planned = sum(
+        (Decimal(slot["quantity"]) for slot in other_slots
+         if (slot.get("direction") or inferred) == payload.direction),
+        Decimal(0),
+    )
+    direction_qty = sum(
+        (Decimal(str(line.quantity)) for line in order.lines if directions.get(line.item_id) == payload.direction),
+        Decimal(0),
+    )
+    planned = sum((Decimal(slot["quantity"]) for slot in other_slots), Decimal(0))
+    order_qty = sum((Decimal(str(line.quantity)) for line in order.lines), Decimal(0))
+    direction_remaining = direction_qty - direction_planned
+    remaining = min(direction_remaining, order_qty - planned)
+    day = payload.day.isoformat()
+    _, config = shipping_capacity.settings(db)
+    limit = config["days"].get(day, {}).get(payload.direction, config["defaults"][payload.direction])
+    quantity = payload.quantity
+    if limit is not None:
+        used = shipping_capacity.usage(db, payload.day, payload.day, (order.id, payload.id) if payload.id else None)
+        free = Decimal(limit) - used.get(day, {}).get(payload.direction, Decimal(0))
+        if not payload.fit_capacity and quantity > free:
+            raise HTTPException(409, f"В графике на эту дату свободно {max(Decimal(0), free):g} шт.")
+        quantity = min(quantity, free)
+    if payload.fit_capacity:
+        quantity = min(quantity, remaining)
+    if quantity <= 0:
+        raise HTTPException(409, "На эту дату нет свободного места или объём уже распределён")
+    if quantity > remaining:
+        raise HTTPException(409, "Количество превышает нераспределённый объём направления по заказу")
+    order.shipping_slots = other_slots + [{
+        "id": payload.id or uuid4().hex,
+        "day": payload.day.isoformat(),
+        "quantity": str(quantity),
+        "direction": payload.direction,
+        "reason": reason or (previous or {}).get("reason"),
+    }]
+    db.commit()
+    return order.shipping_slots
 
 
 class CalendarAreaOut(BaseModel):

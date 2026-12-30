@@ -6,8 +6,7 @@ import { hasPerm } from "../../../auth/permissions";
 import CustomerOrders from "./CustomerOrders";
 import IntakeTab from "./IntakeTab";
 import ProductionOrders from "../production/ProductionOrders";
-import OrderReadiness from "../OrderReadiness";
-import OrderDeadlines from "../production/OrderDeadlines";
+import SalesShippingSchedule from "./SalesShippingSchedule";
 import { ShipmentsBody } from "../Shipments";
 import BitrixDeals from "./BitrixDeals";
 
@@ -51,7 +50,9 @@ export default function CustomerOrdersHub() {
         "sales_calculator.view",
         "production_tasks.manage",
         "production_tasks.view",
-        "production_tasks.report"
+        "production_tasks.report",
+        "orders.request",
+        "plan.approve"
       )
         ? [
             {
@@ -59,7 +60,7 @@ export default function CustomerOrdersHub() {
               label: "Готовность к отгрузке",
               shortLabel: "Готовность",
               icon: "📊",
-              children: <OrderReadiness />,
+              children: <SalesShippingSchedule readinessOnly />,
             },
           ]
         : []),
@@ -77,7 +78,7 @@ export default function CustomerOrdersHub() {
               label: "Сроки и риски отгрузки",
               shortLabel: "Сроки",
               icon: "⏳",
-              children: <OrderDeadlines />,
+              children: <SalesShippingSchedule />,
             },
           ]
         : []),
@@ -132,7 +133,9 @@ export default function CustomerOrdersHub() {
   const wanted = params.get("section") ?? params.get("tab");
   const activeKey = sections.some((s) => s.key === wanted)
     ? (wanted as string)
-    : sections[0]?.key;
+    : hasPerm(user, "orders.request") && sections.some((s) => s.key === "deadlines")
+      ? "deadlines"
+      : sections[0]?.key;
 
   const setSection = (key: string) => {
     setParams(

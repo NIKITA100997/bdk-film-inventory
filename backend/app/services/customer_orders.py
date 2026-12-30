@@ -43,6 +43,7 @@ class Progress:
     production_orders: list[tuple[int, str, str]] = field(default_factory=list)  # (id, название, статус)
     line_launched: dict[int, float] = field(default_factory=dict)
     line_received: dict[int, float] = field(default_factory=dict)  # принято на склад ГП по строке
+    line_shipped: dict[int, float] = field(default_factory=dict)
 
 
 def progress(db: Session, co: CustomerOrder, only: set[int] | None = None) -> Progress:
@@ -78,6 +79,8 @@ def progress(db: Session, co: CustomerOrder, only: set[int] | None = None) -> Pr
                 last_rec = max(last_rec, m.occurred_at) if last_rec else m.occurred_at
             elif m.kind in ("shipment", "unship", "return"):
                 p.shipped -= q
+                line_id = to_co[m.order_line_id]
+                p.line_shipped[line_id] = p.line_shipped.get(line_id, 0.0) - q
                 if m.kind == "shipment":
                     d = m.occurred_at.astimezone().date()
                     p.last_shipped_at = max(p.last_shipped_at, d) if p.last_shipped_at else d
@@ -289,11 +292,13 @@ def mark_ready_without_launch(db: Session, co: CustomerOrder, line: CustomerOrde
     from datetime import datetime, timezone
 
     from app.models.finished_goods import FG_RECEIPT, FgMove
+    from app.services.finished_goods import lock_fg_items
 
     if co.status != CO_ACCEPTED:
         raise ValueError("Отметить готовность можно у принятого заказа")
     if line.order_id != co.id:
         raise ValueError("Строка не из этого заказа")
+    lock_fg_items(db, [line.item_id])
     left = round(float(line.quantity) - progress(db, co).line_launched.get(line.id, 0.0), 2)
     if qty <= 0 or qty > left + 1e-9:
         raise ValueError(f"Можно отметить не больше {left:g} шт — остальное уже готово или в запуске" if left > 0 else "Строка уже готова или запущена целиком")

@@ -45,6 +45,7 @@ export interface CustomerOrderLine {
   direction?: string | null;
   /** принято на склад ГП: по запуску или «Готово…» без запуска (20.10) */
   received?: number;
+  shipped?: number;
   /** исполнение (26.10): цвет кромки, тип стекла, уплотнитель… */
   options?: LineOption[];
   option_fields?: OptionField[];
@@ -80,6 +81,56 @@ export interface CustomerDateChange {
   created_at: string;
 }
 
+export type ShippingDirection = "tsarg" | "shield" | "trim";
+
+export interface ShippingSlot {
+  id: string;
+  day: string;
+  quantity: number;
+  reason: string | null;
+  direction?: ShippingDirection | null;
+}
+
+export const saveShippingSlot = async (
+  orderId: number,
+  slot: { id?: string; day: string; quantity: number; reason?: string; direction: ShippingDirection; fit_capacity?: boolean },
+) => (await apiClient.put<ShippingSlot[]>(`/customer-orders/${orderId}/shipping-slot`, slot)).data;
+
+type DirectionValues<T> = Partial<Record<ShippingDirection, T>>;
+export interface ShippingCapacity {
+  defaults: DirectionValues<number | null>;
+  days: Record<string, DirectionValues<number>>;
+  used: Record<string, DirectionValues<number>>;
+  readiness: Record<string, DirectionValues<number>>;
+}
+
+export interface SalesShippingOrder {
+  id: number;
+  invoice_no: string;
+  invoice_date: string | null;
+  customer: string | null;
+  shipping_owner_id: number;
+  ship_date: string | null;
+  ship_to: string | null;
+  shipping_slots: ShippingSlot[];
+  lines: { quantity: number; direction: string | null }[];
+}
+
+export const listSalesShippingOrders = async () =>
+  (await apiClient.get<SalesShippingOrder[]>("/customer-orders/sales-shipping-orders")).data;
+
+export const returnShippingSlot = async (orderId: number, slotId: string) =>
+  (await apiClient.delete<ShippingSlot[]>(`/customer-orders/${orderId}/shipping-slot/${slotId}`)).data;
+
+export const setSalesShippingReadiness = async (orderId: number, direction: ShippingDirection, quantity: number) =>
+  (await apiClient.put<DirectionValues<number>>(`/customer-orders/${orderId}/shipping-readiness`, { direction, quantity })).data;
+
+export const getShippingCapacity = async (first: string, last: string) =>
+  (await apiClient.get<ShippingCapacity>("/customer-orders/shipping-capacity", { params: { first, last } })).data;
+
+export const setShippingCapacity = async (value: { day?: string; direction: ShippingDirection; quantity: number | null }) =>
+  apiClient.put("/customer-orders/shipping-capacity", value);
+
 export interface CustomerOrder {
   id: number;
   invoice_no: string;
@@ -87,6 +138,8 @@ export interface CustomerOrder {
   customer: string | null;
   manager_id: number | null;
   manager_name: string | null;
+  shipping_owner_id?: number;
+  shipping_slots?: ShippingSlot[];
   amount_rub: number | null;
   priority: number;
   ship_from: string | null;
